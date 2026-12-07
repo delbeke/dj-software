@@ -1,0 +1,181 @@
+//! The engine is driven here the way the sound card will drive it later:
+//! hand it a buffer, check the samples. No device is opened.
+
+use std::f64::consts::PI;
+
+use dj_engine::{decode, Audio, Deck};
+
+fn sine(frequency: f64, sample_rate: u32, frames: u32) -> Audio {
+    let frames = frames as usize;
+    let mut samples = Vec::with_capacity(frames);
+    for i in 0..frames {
+        let value = (2.0 * PI * frequency * i as f64 / sample_rate as f64).sin() as f32;
+        samples.push([value, value]);
+    }
+    Audio {
+        sample_rate,
+        frames: samples,
+    }
+}
+
+fn render(deck: &mut Deck, frames: u32, rate: u32) -> Vec<[f32; 2]> {
+    let mut out = vec![[0.0; 2]; frames as usize];
+    deck.process(&mut out, rate);
+    out
+}
+
+/// Power of `frequency` in `samples`, via the Goertzel algorithm. Compared
+/// against another bin, this says which pitch is actually in the buffer.
+fn goertzel_power(samples: &[f32], sample_rate: u32, frequency: f64) -> f64 {
+    let n = samples.len() as f64;
+    let k = (0.5 + n * frequency / sample_rate as f64).floor();
+    let coeff = 2.0 * (2.0 * PI * k / n).cos();
+    let mut s1 = 0.0;
+    let mut s2 = 0.0;
+    for &sample in samples {
+        let s0 = sample as f64 + coeff * s1 - s2;
+        s2 = s1;
+        s1 = s0;
+    }
+    s1 * s1 + s2 * s2 - coeff * s1 * s2
+}
+
+fn max_step(samples: &[[f32; 2]]) -> f32 {
+    samples
+        .windows(2)
+        .map(|pair| (pair[1][0] - pair[0][0]).abs())
+        .fold(0.0, f32::max)
+}
+
+/// Largest sample-to-sample jump a pure sine of this frequency can make.
+fn sine_max_step(frequency: f64, sample_rate: u32) -> f32 {
+    (2.0 * (PI * frequency / sample_rate as f64).sin()) as f32
+}
+
+#[test]
+fn normal_speed_copies_the_recording() {
+    let rate = 48_000;
+    let audio = sine(440.0, rate, rate);
+    let mut deck = Deck::new();
+    deck.load(audio.clone());
+    deck.play();
+
+    let out = render(&mut deck, 1_000, rate);
+    for (got, want) in out.iter().zip(audio.frames.iter()) {
+        assert!((got[0] - want[0]).abs() < 1e-5, "{got:?} != {want:?}");
+        assert!((got[1] - want[1]).abs() < 1e-5);
+    }
+    assert!((deck.position_frames() - 1_000.0).abs() < 1e-6);
+}
+
+#[test]
+fn double_tempo_doubles_the_frequency() {
+    let rate = 48_000;
+    let mut deck = Deck::new();
+    deck.load(sine(440.0, rate, rate * 4));
+    deck.set_tempo(2.0);
+    deck.play();
+
+    let out = render(&mut deck, rate, rate);
+    let left: Vec<f32> = out.iter().map(|frame| frame[0]).collect();
+    let at_880 = goertzel_power(&left, rate, 880.0);
+    let at_440 = goertzel_power(&left, rate, 440.0);
+    assert!(
+        at_880 > at_440 * 100.0,
+        "expected 880 Hz to dominate, 880={at_880} 440={at_440}"
+    );
+}
+
+#[test]
+fn a_loop_stays_inside_and_does_not_click() {
+    let rate = 48_000;
+    // 1000 frames is not a whole number of 440 Hz cycles, so a hard wrap
+    // splices two unrelated parts of the wave and clicks.
+    let loop_start = 500.0;
+    let loop_end = 1_500.0;
+    let mut deck = Deck::new();
+    deck.load(sine(440.0, rate, rate));
+    assert!(deck.set_loop(loop_start, loop_end));
+    deck.play();
+
+    let out = render(&mut deck, rate, rate);
+    let (start, end) = deck.loop_region().unwrap();
+    let position = deck.position_frames();
+    assert!(
+        position >= start && position < end,
+        "playhead {position} left the loop {start}..{end}"
+    );
+
+    let biggest = max_step(&out);
+    let allowed = sine_max_step(440.0, rate) * 4.0;
+    assert!(
+        biggest < allowed,
+        "loop click: step {biggest} exceeded {allowed}"
+    );
+    assert!(out.iter().any(|frame| frame[0].abs() > 0.5));
+}
+
+#[test]
+fn seeking_past_a_loop_clears_it() {
+    let mut deck = Deck::new();
+    deck.load(sine(440.0, 48_000, 48_000));
+    assert!(deck.set_loop(100.0, 2_000.0));
+    deck.seek_frames(10_000.0);
+    assert!(deck.loop_region().is_none());
+    assert!((deck.position_frames() - 10_000.0).abs() < 1e-6);
+}
+
+#[test]
+fn a_paused_deck_is_silent() {
+    let mut deck = Deck::new();
+    deck.load(sine(440.0, 48_000, 1_000));
+    let out = render(&mut deck, 64, 48_000);
+    assert!(out.iter().all(|frame| *frame == [0.0, 0.0]));
+}
+
+#[test]
+fn a_decoded_file_plays_back_its_pitch() {
+    let rate = 48_000;
+    let audio = sine(440.0, rate, rate);
+    let bytes = pcm16_wav(&audio);
+    let decoded = decode(&bytes).expect("wav should decode");
+    assert_eq!(decoded.sample_rate, rate);
+    assert!(decoded.frames.len() > (rate / 2) as usize);
+
+    let mut deck = Deck::new();
+    deck.load(decoded);
+    deck.play();
+    let out = render(&mut deck, rate, rate);
+    let left: Vec<f32> = out.iter().map(|frame| frame[0]).collect();
+    let at_440 = goertzel_power(&left, rate, 440.0);
+    let at_880 = goertzel_power(&left, rate, 880.0);
+    assert!(at_440 > at_880 * 100.0, "440={at_440} 880={at_880}");
+}
+
+/// A stereo 16-bit PCM WAV, so the decoder test does not depend on a fixture file.
+fn pcm16_wav(audio: &Audio) -> Vec<u8> {
+    let mut data = Vec::with_capacity(audio.frames.len() * 4);
+    for frame in &audio.frames {
+        for sample in frame {
+            let scaled = (sample.clamp(-1.0, 1.0) * i16::MAX as f32).round() as i16;
+            data.extend_from_slice(&scaled.to_le_bytes());
+        }
+    }
+    let data_len = data.len() as u32;
+    let mut out = Vec::with_capacity(44 + data.len());
+    out.extend_from_slice(b"RIFF");
+    out.extend_from_slice(&(36 + data_len).to_le_bytes());
+    out.extend_from_slice(b"WAVE");
+    out.extend_from_slice(b"fmt ");
+    out.extend_from_slice(&16u32.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&2u16.to_le_bytes());
+    out.extend_from_slice(&audio.sample_rate.to_le_bytes());
+    out.extend_from_slice(&(audio.sample_rate * 4).to_le_bytes());
+    out.extend_from_slice(&4u16.to_le_bytes());
+    out.extend_from_slice(&16u16.to_le_bytes());
+    out.extend_from_slice(b"data");
+    out.extend_from_slice(&data_len.to_le_bytes());
+    out.extend_from_slice(&data);
+    out
+}

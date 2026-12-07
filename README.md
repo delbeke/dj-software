@@ -6,6 +6,15 @@ How Mixxx and openDJ solve the engine problems is in [docs/research](docs/resear
 
 This project is released under the [MIT licence](LICENSE).
 
+## Build
+
+The engine renders into a buffer and is tested without a sound card:
+
+```sh
+cargo test
+cargo run -p dj-host
+```
+
 Local clones used for the research sit in `vendor/` and are gitignored. Refresh them with `scripts/clone-research-repos.ps1`.
 
 Both projects are GPL. These notes describe mechanisms in our own words and cite their files. They do not copy source.

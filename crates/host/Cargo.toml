@@ -1,0 +1,15 @@
+[package]
+name = "dj-host"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Starts the blocks and is the program a DJ runs."
+
+[[bin]]
+name = "dj-host"
+path = "src/main.rs"
+
+[dependencies]
+dj-protocol = { workspace = true }
+dj-engine = { workspace = true }

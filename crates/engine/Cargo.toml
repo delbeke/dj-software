@@ -1,0 +1,10 @@
+[package]
+name = "dj-engine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Realtime decks and mixer. No sockets, no database, no files of its own."
+
+[dependencies]
+symphonia.workspace = true

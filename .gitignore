@@ -1,2 +1,5 @@
 # Local study clones of GPL projects. Do not commit.
 vendor/
+
+# Rust build output
+/target/

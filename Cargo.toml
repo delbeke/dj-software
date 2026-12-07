@@ -1,0 +1,14 @@
+[workspace]
+resolver = "2"
+members = ["crates/protocol", "crates/engine", "crates/host"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+
+[workspace.dependencies]
+dj-protocol = { path = "crates/protocol" }
+dj-engine = { path = "crates/engine" }
+symphonia = { version = "0.5", default-features = false, features = ["wav", "mp3", "flac", "pcm", "ogg", "vorbis"] }
