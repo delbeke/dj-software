@@ -1,0 +1,11 @@
+# DJ software
+
+Research notes on how [Mixxx](https://github.com/mixxxdj/mixxx) and [openDJ](https://github.com/openwave-studio/opendj) solve the hard parts of a DJ engine: the audio callback, seamless loops, pitch lock, waveforms, analysis, sync, cues, and controllers.
+
+How Mixxx and openDJ solve the engine problems is in [docs/research](docs/research/README.md). What we are building on top of that is in [docs/direction.md](docs/direction.md), and the languages and libraries are in [docs/stack.md](docs/stack.md).
+
+This project is released under the [MIT licence](LICENSE).
+
+Local clones used for the research sit in `vendor/` and are gitignored. Refresh them with `scripts/clone-research-repos.ps1`.
+
+Both projects are GPL. These notes describe mechanisms in our own words and cite their files. They do not copy source.

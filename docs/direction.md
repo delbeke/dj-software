@@ -1,0 +1,169 @@
+# Product direction
+
+Decisions for our player. The engine research in [docs/research](research/README.md) is the evidence underneath them. This file is the product. It does not pick a programming language.
+
+Where a sentence below was incomplete in the brief, it is marked as an open question instead of being filled in.
+
+## What this is
+
+A two-deck DJ player whose screen is waveforms and a library, whose hands are a controller, and whose engine is a headless process other programs can drive. The reason to build it, beyond wanting our own layout, is so lighting and other show tools can follow the music: what is playing, and exactly where in the bar we are.
+
+Mixxx and openDJ are references for the hard audio problems (loop wrap, pitch lock, grids, sync). We take the contracts in [09-lessons](research/09-lessons.md). We do not take their UI, their toolkit, or their source. Both are GPL.
+
+## Engine and UI are different programs
+
+The engine has no window. It owns the sound card, the decks, and the mixer. The library, the analyser, the controller host, and the show publisher are separate blocks next to it, each replaceable by another implementation ([stack.md](stack.md#blocks)). A UI is a client. A controller is a client. A lighting tool is a client. They all speak the same API, on the machine or across the network.
+
+Audio does not travel over that API. The callback stays in the engine process, on the local device. The network carries commands, state, and timecode. A late UI must never glitch the mix. This is the same split as [01-audio-callback](research/01-audio-callback.md): the callback owns playback; everyone else writes a control or reads a snapshot.
+
+Two surfaces, on purpose:
+
+| Surface | Direction | Who uses it | What moves |
+|---|---|---|---|
+| Control | Both ways | Our UI, a custom UI, a controller host | Load, seek, cues, loops, tempo, quantize mode, library queries |
+| Show | Engine to listeners only | Lighting, visuals, a broadcast overlay | Now playing, BPM, key, cue, beat phase, bar, position |
+
+The show stream is not a back door into the mixer. A lighting tool can listen without being allowed to hit play. Control binds to localhost unless the config file opens it. The show stream can be opened on its own, so a venue can see timecode while control stays on the booth machine.
+
+Publish timecode from the callback into a lock-free snapshot. A network thread sends it. The callback does not open a socket. Position and velocity are already the right payload: listeners extrapolate between packets the way our waveform extrapolates between buffers ([04-waveforms](research/04-waveforms.md)).
+
+What a show listener gets, at a steady rate (on the order of 30–50 Hz is enough for lights; the snapshot itself is per audio buffer):
+
+- Deck id, playing or not, tempo, effective BPM, key
+- Position in the track (seconds and beat index)
+- Beat phase in `[0, 1)` and bar phase
+- Active loop, and the next cue ahead of the playhead
+- Track identity: title, artist, and the library id
+
+Track metadata is repeated in the snapshot so a listener that joins mid-set does not need a second request. A change (new track, new cue) is also an event, so a tool that only cares about "what song" does not have to diff the stream.
+
+Industry shape for this, when we choose the wire format: OSC for show data (lighting and visual tools already speak it), and a small documented control protocol on a socket. Ableton Link is the right extra for tempo and phase with other music software, not a replacement for track identity and cue position. MIDI clock is easy to add later and too poor to be the only timecode (no bar, no title, no position in the track).
+
+Our own UI is the first client of this API, not a special case that reaches into the engine. If the UI needs a shortcut the API does not have, the API is wrong.
+
+## Screen
+
+We assume a controller is plugged in. The screen does not repeat the controller.
+
+A play button is not drawn. If the waveform is moving, the deck is playing. If it is still, it is not. The same rule covers cue, loop, sync, and the mixer: those controls live on the hardware. The screen shows things the hardware cannot show well — the wave, the grid, the cues, the library.
+
+Each deck is one horizontal strip. The strips are stacked, one above the other. The left of a strip is a narrow column of facts. The right is the waveform, and it gets the rest of the width.
+
+```text
+┌──────────┬────────────────────────────────────────────┐
+│ title    │                                            │
+│ bpm  key │              waveform (deck 1)             │
+│ time     │                                            │
+├──────────┼────────────────────────────────────────────┤
+│ title    │                                            │
+│ bpm  key │              waveform (deck 2)             │
+│ time     │                                            │
+├──────────┴────────────────────────────────────────────┤
+│  library: search, playlist, filters                   │
+└───────────────────────────────────────────────────────┘
+```
+
+The left column stays small: title, artist, BPM, key, time. Cues and loops are marks on the waveform, not a second widget. The library fills whatever is left under the decks. No EQ, no crossfader, no pad grid, no transport row.
+
+Zoom, search, and loading a track still need a way to happen from the laptop when a hand is not on the controller. Those are keyboard shortcuts and direct manipulation of the waveform and the list, not a copied mixer.
+
+The look is modern, and it is not skeuomorphic. No fake platters, knobs, metal, or wood. A deck on screen is type and a waveform. The hardware already is the physical object.
+
+## Library
+
+Tracks and their metadata live in SQLite. Playlists, search, and filters are queries, not a private file format.
+
+Stored with the track, in the database, not only in a side cache:
+
+- Path, tags, duration, musical key
+- Beat grid and which grid mode produced it (fixed or flexible)
+- Cues and loops, as exact positions ([07-cues-quantize-slip](research/07-cues-quantize-slip.md))
+- Loudness, so replay gain is not recomputed every launch
+- Waveform summary, so the library can paint a row without opening the audio file
+
+A file cache for the heavy waveform is fine as an extra. The database is what gets backed up and what a filter runs against. Mixxx's split (beats and cues in SQLite, waveform blobs beside it) is the lesson; a cache keyed only by mtime is not enough on its own ([05-analysis](research/05-analysis.md)).
+
+## Config
+
+Many options, one file, and a default for every key so a new install mixes without editing it. Changing a default is a file edit or a control write. Restart is only required for things that open a device: sound card, sample rate, buffer size, and whether a network port is bound.
+
+Live during a set, because a DJ will change them with a hand on the controller:
+
+- Quantize division and what it applies to
+- Key lock
+- Start-on-next-cue arming
+- Align-track view
+- Which deck is master
+
+Defaults aimed at a booth with a DDJ-FLX4:
+
+- Two decks
+- Key lock on
+- Quantize on, one beat, snapping cue set, cue jump, loop in, and play-from-cue
+- Sync bends; it does not seek on every buffer
+- FLX4 is the audio device when it is present: main on channels 1–2, headphones on 3–4
+- Tempo fader follows Pioneer: up is slower
+- Control API on localhost only; show stream off until asked
+- Analysis yields while a deck is playing, and a loaded track is analysed before the batch queue
+
+## Quantize
+
+Snap is a runtime control, not a preference buried in a dialog. The engine reads it every buffer from the control table, so a controller button can change it mid-phrase.
+
+The config file sets the value at launch. From then on the live control wins.
+
+Axes, all independent:
+
+| Axis | Range | Default |
+|---|---|---|
+| Division | Off, 1/16, 1/8, 1/4, 1/2, 1 beat, 2 beats, 1 bar (4), phrase | 1 beat |
+| What snaps | Cue set, cue jump, loop in/out, play start, beat jump | All of those on |
+| Phase source | This deck's grid, or the master's phase | Master, when sync is on |
+
+Stored cue positions stay exact. Quantize applies at the gesture. A press in the second half of the division schedules the jump and lets the current audio finish ([07-cues-quantize-slip](research/07-cues-quantize-slip.md)).
+
+## Start on next cue
+
+An arm, not a mode that runs all night.
+
+The master deck is the sync leader. The other deck is armed. When the master's playhead reaches the next cue after its current position, the armed deck starts.
+
+"Next cue" means the next stored cue with a position greater than the playhead. The config chooses which cue types count (hot cues, memory cues). If nothing is ahead, the arm waits; it does not wrap to the first cue unless the config says so.
+
+The armed deck starts from its own cue (the main cue, or the cue it was waiting on — the default is its main cue), in phase with the master at that instant. It uses the same one-time align as sync engage, then the normal bend ([06-sync](research/06-sync.md)).
+
+The arm is a control. The controller can set it. The screen can show it as a mark on the master's waveform (the cue that will fire) and a waiting state on the other deck. It does not need its own button if the controller has one; the mark is information, which the screen is for.
+
+## Align track mode
+
+A view mode. Playback does not change when it is turned on.
+
+Both waveforms zoom out until each full track is visible, so the two arrangements can be compared. Cues, the grid, and both playheads stay drawn. The strips stay stacked; align mode does not replace the layout, it changes the zoom.
+
+"Align" means a gesture on one waveform shifts that track's beat-grid offset against the other, so downbeats line up. It writes the grid, the same way a grid nudge does. It does not slip the audio and it does not start a deck. Leaving the mode restores the previous zoom.
+
+If align later needs to mean something else (slide the view only, or move a cue rather than the grid), the view zoom still stands. The grid write is the part to revisit.
+
+## Controllers
+
+The first controller is the Pioneer DDJ-FLX4. It is a two-deck USB MIDI controller, and it is also the sound card (main 1–2, headphones 3–4). Further controllers are more mapping files, not more engine code.
+
+A mapping is data: a hardware message in, a control write out, and the reverse for LEDs. Jog touch, jog turn, and jog nudge stay three different gestures. The engine decides the rate ([08-controllers](research/08-controllers.md)). Soft takeover applies when a physical fader and the engine disagree.
+
+We write our own FLX4 map by reading the device. We do not copy Mixxx's or openDJ's mapping files. Those files are GPL. The control names can look familiar (`play`, `loop_in`, a beat-loop size) because that is a good vocabulary, not because we import their table.
+
+The engine does not mention "FLX4". It mentions controls. Which device is plugged in is config, with the FLX4 as the default match when that USB device is present.
+
+## What we are not taking from the references
+
+- A window full of pads, EQ, and a play button.
+- Qt skins or a copied openDJ layout.
+- Their source, shaders, or controller scripts.
+- Analysis that can lock the audio thread, or a stretcher that resets on a loop wrap.
+- A library that only exists as a cache file.
+
+## Open questions
+
+- Wire format for control (custom socket versus OSC for both surfaces). Show data should be OSC either way.
+- Whether phrase-length quantize ships in the first version or waits until phrase detection exists. The division list can include it before the detector does; until then it behaves as one bar.
+- How many decks the engine allows beyond the two the FLX4 and the first screen show. The control API should number them so a later client can open deck 3 without a protocol change. The first screen draws two.
