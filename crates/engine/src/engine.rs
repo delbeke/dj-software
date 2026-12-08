@@ -1,0 +1,490 @@
+//! Two or more decks summed into one stereo buffer.
+//!
+//! The master deck is rendered first, then everyone following it. Sync seeks
+//! once, when it is engaged, and after that only bends the follower by a few
+//! percent. A cue the master has not reached yet can start another deck.
+
+use crate::command::{Command, CueSlot};
+use crate::deck::Deck;
+use crate::grid::{phase_error, Playhead, Quantize};
+
+const CHUNK: usize = 256;
+/// Largest speed change sync will apply while already locked, as a fraction.
+const MAX_BEND: f64 = 0.03;
+/// Phase error, in beats, that is left alone so the fader does not hunt.
+const BEND_DEADZONE: f64 = 0.01;
+
+struct PendingPlay {
+    deck: usize,
+    /// Master source frame at which the paused deck may start.
+    at: f64,
+}
+
+/// The mix. Decks are numbered from 0 so a later client can open deck 3
+/// without a new engine.
+pub struct Engine {
+    decks: Vec<Deck>,
+    buffers: Vec<Vec<[f32; 2]>>,
+    gains: Vec<f32>,
+    /// 0 is all deck 0, 1 is all deck 1. Ignored when there is only one deck.
+    crossfader: f32,
+    output_rate: u32,
+    quantize: Quantize,
+    master: Option<usize>,
+    /// Deck waiting for the master's next cue.
+    armed: Option<usize>,
+    /// The master cue that will launch `armed`. Empty while none is ahead.
+    armed_at: Option<f64>,
+    pending_plays: Vec<PendingPlay>,
+}
+
+impl Engine {
+    /// Two decks, key lock on, crossfader in the centre.
+    pub fn new(output_rate: u32) -> Self {
+        Self::with_decks(2, output_rate)
+    }
+
+    pub fn with_decks(count: usize, output_rate: u32) -> Self {
+        let count = count.max(1);
+        let mut decks = Vec::with_capacity(count);
+        for _ in 0..count {
+            let mut deck = Deck::new();
+            deck.set_key_lock(true);
+            decks.push(deck);
+        }
+        Self {
+            buffers: (0..count).map(|_| vec![[0.0; 2]; CHUNK]).collect(),
+            gains: vec![1.0; count],
+            decks,
+            crossfader: 0.5,
+            output_rate,
+            quantize: Quantize::default(),
+            master: None,
+            armed: None,
+            armed_at: None,
+            pending_plays: Vec::new(),
+        }
+    }
+
+    pub fn deck(&self, index: usize) -> Option<&Deck> {
+        self.decks.get(index)
+    }
+
+    pub fn deck_mut(&mut self, index: usize) -> Option<&mut Deck> {
+        self.decks.get_mut(index)
+    }
+
+    pub fn deck_count(&self) -> usize {
+        self.decks.len()
+    }
+
+    pub fn set_gain(&mut self, index: usize, gain: f32) {
+        if let Some(slot) = self.gains.get_mut(index) {
+            *slot = gain.max(0.0);
+        }
+    }
+
+    pub fn set_crossfader(&mut self, position: f32) {
+        self.crossfader = position.clamp(0.0, 1.0);
+    }
+
+    pub fn crossfader(&self) -> f32 {
+        self.crossfader
+    }
+
+    pub fn set_master(&mut self, index: Option<usize>) {
+        self.master = index.filter(|index| *index < self.decks.len());
+    }
+
+    pub fn master(&self) -> Option<usize> {
+        self.master
+    }
+
+    pub fn set_quantize(&mut self, quantize: Quantize) {
+        self.quantize = quantize;
+        for deck in &mut self.decks {
+            deck.set_quantize(quantize);
+        }
+    }
+
+    /// Arm `deck` to start from its main cue when the master reaches the next
+    /// stored cue. The arm waits if nothing is ahead; it does not wrap.
+    pub fn arm_start_on_next_cue(&mut self, deck: usize) -> bool {
+        if deck >= self.decks.len() {
+            return false;
+        }
+        let Some(master) = self.resolve_master(deck) else {
+            return false;
+        };
+        self.master = Some(master);
+        self.armed = Some(deck);
+        self.armed_at = self.decks[master].next_cue_after(self.decks[master].position_frames());
+        true
+    }
+
+    pub fn armed_deck(&self) -> Option<usize> {
+        self.armed
+    }
+
+    pub fn apply(&mut self, deck: usize, command: Command) {
+        if deck >= self.decks.len() {
+            return;
+        }
+        match command {
+            Command::Sync => self.engage_sync(deck),
+            Command::Play => {
+                if let Some(at) = self.delayed_play_at(deck) {
+                    self.pending_plays.push(PendingPlay { deck, at });
+                } else {
+                    self.decks[deck].apply(Command::Play);
+                }
+            }
+            Command::JumpCue(slot) => self.jump_cue(deck, slot),
+            Command::SetQuantize(quantize) => self.set_quantize(quantize),
+            other => self.decks[deck].apply(other),
+        }
+    }
+
+    /// Fill `output`. The master is rendered before the decks that follow it,
+    /// and a cue crossed in this buffer can start an armed deck on that same
+    /// sample.
+    pub fn process(&mut self, output: &mut [[f32; 2]]) {
+        let mut offset = 0;
+        while offset < output.len() {
+            self.refresh_armed_cue();
+            self.fire_master_events();
+            let room = (output.len() - offset).min(CHUNK);
+            let mut take = self.frames_until_master_event(room);
+            if take == 0 {
+                self.fire_master_events();
+                take = self.frames_until_master_event(room);
+                if take == 0 {
+                    take = room;
+                }
+            }
+            self.render_chunk(&mut output[offset..offset + take]);
+            offset += take;
+        }
+    }
+
+    fn render_chunk(&mut self, output: &mut [[f32; 2]]) {
+        self.update_bends();
+        let count = output.len();
+        let rate = self.output_rate;
+        if let Some(master) = self.master {
+            if master < self.decks.len() {
+                self.decks[master].process(&mut self.buffers[master][..count], rate);
+            }
+        }
+        for index in 0..self.decks.len() {
+            if Some(index) == self.master {
+                continue;
+            }
+            self.decks[index].process(&mut self.buffers[index][..count], rate);
+        }
+        self.mix(output);
+    }
+
+    fn mix(&self, output: &mut [[f32; 2]]) {
+        let angle = self.crossfader * std::f32::consts::FRAC_PI_2;
+        let deck0 = angle.cos();
+        let deck1 = angle.sin();
+        let crossed = self.decks.len() >= 2;
+        for (index, frame) in output.iter_mut().enumerate() {
+            let mut mixed = [0.0f32; 2];
+            for deck in 0..self.decks.len() {
+                let mut gain = self.gains[deck];
+                if crossed && deck == 0 {
+                    gain *= deck0;
+                } else if crossed && deck == 1 {
+                    gain *= deck1;
+                }
+                mixed[0] += self.buffers[deck][index][0] * gain;
+                mixed[1] += self.buffers[deck][index][1] * gain;
+            }
+            *frame = mixed;
+        }
+    }
+
+    fn update_bends(&mut self) {
+        let master = self.master;
+        for index in 0..self.decks.len() {
+            if !self.decks[index].is_following() || self.decks[index].is_nudging() {
+                // A held nudge is the whole rate change. Sync does not add a bend on top.
+                self.decks[index].set_rate_bend(1.0);
+                continue;
+            }
+            let Some(master) = master else {
+                self.decks[index].set_rate_bend(1.0);
+                continue;
+            };
+            if master == index || self.loop_blocks_bend(index) {
+                self.decks[index].set_rate_bend(1.0);
+                continue;
+            }
+            let error = self.follower_error(index, master);
+            let correction = if error.abs() < BEND_DEADZONE {
+                0.0
+            } else {
+                (error * 0.25).clamp(-MAX_BEND, MAX_BEND)
+            };
+            self.decks[index].set_rate_bend(1.0 + correction);
+        }
+    }
+
+    fn loop_blocks_bend(&self, deck: usize) -> bool {
+        let Some((start, end)) = self.decks[deck].loop_region() else {
+            return false;
+        };
+        let Some(grid) = self.decks[deck].grid() else {
+            return false;
+        };
+        let Some(rate) = self.decks[deck].sample_rate() else {
+            return false;
+        };
+        end - start < grid.beat_frames(rate)
+    }
+
+    fn follower_error(&self, deck: usize, master: usize) -> f64 {
+        let Some(leader_grid) = self.decks[master].grid() else {
+            return 0.0;
+        };
+        let Some(follower_grid) = self.decks[deck].grid() else {
+            return 0.0;
+        };
+        let Some(leader_rate) = self.decks[master].sample_rate() else {
+            return 0.0;
+        };
+        let Some(follower_rate) = self.decks[deck].sample_rate() else {
+            return 0.0;
+        };
+        phase_error(
+            Playhead {
+                grid: &leader_grid,
+                position: self.decks[master].position_frames(),
+                tempo: self.decks[master].tempo(),
+                sample_rate: leader_rate,
+            },
+            Playhead {
+                grid: &follower_grid,
+                position: self.decks[deck].position_frames(),
+                tempo: self.decks[deck].tempo(),
+                sample_rate: follower_rate,
+            },
+        )
+    }
+
+    fn engage_sync(&mut self, deck: usize) {
+        let Some(master) = self.resolve_master(deck) else {
+            return;
+        };
+        self.master = Some(master);
+        self.match_tempo(deck, master);
+        self.align_phase(deck, master);
+        self.decks[deck].set_following(true);
+    }
+
+    fn match_tempo(&mut self, deck: usize, master: usize) {
+        let Some(leader) = self.decks[master].grid() else {
+            return;
+        };
+        let Some(follower) = self.decks[deck].grid() else {
+            return;
+        };
+        let tempo =
+            crate::grid::matched_tempo(leader.bpm, self.decks[master].tempo(), follower.bpm);
+        self.decks[deck].set_tempo(tempo);
+    }
+
+    fn align_phase(&mut self, deck: usize, master: usize) {
+        let error = self.follower_error(deck, master);
+        let Some(grid) = self.decks[deck].grid() else {
+            return;
+        };
+        let Some(rate) = self.decks[deck].sample_rate() else {
+            return;
+        };
+        let target = self.decks[deck].position_frames() + error * grid.beat_frames(rate);
+        self.decks[deck].seek_frames(target);
+    }
+
+    fn jump_cue(&mut self, deck: usize, slot: CueSlot) {
+        let Some(mut target) = self.decks[deck].cue(slot) else {
+            return;
+        };
+        target = self.slide_onto_master(deck, target);
+        let snap = self.decks[deck].quantize().cue_jump;
+        self.decks[deck].jump_to(target, snap);
+    }
+
+    /// Move a landing by at most half a division so it shares the master's phase.
+    fn slide_onto_master(&self, deck: usize, target: f64) -> f64 {
+        if !self.quantize.use_master_phase || !self.decks[deck].is_following() {
+            return target;
+        }
+        let Some(master) = self.master else {
+            return target;
+        };
+        if master == deck {
+            return target;
+        }
+        let Some(grid) = self.decks[deck].grid() else {
+            return target;
+        };
+        let Some(rate) = self.decks[deck].sample_rate() else {
+            return target;
+        };
+        let Some((prev, next)) = grid.neighbours(target, rate, self.quantize.division) else {
+            return target;
+        };
+        let half = (next - prev) * 0.5;
+        let error = {
+            let Some(leader_grid) = self.decks[master].grid() else {
+                return target;
+            };
+            let Some(leader_rate) = self.decks[master].sample_rate() else {
+                return target;
+            };
+            phase_error(
+                Playhead {
+                    grid: &leader_grid,
+                    position: self.decks[master].position_frames(),
+                    tempo: self.decks[master].tempo(),
+                    sample_rate: leader_rate,
+                },
+                Playhead {
+                    grid: &grid,
+                    position: target,
+                    tempo: self.decks[deck].tempo(),
+                    sample_rate: rate,
+                },
+            )
+        };
+        let delta = (error * grid.beat_frames(rate)).clamp(-half, half);
+        target + delta
+    }
+
+    fn delayed_play_at(&self, deck: usize) -> Option<f64> {
+        if !self.quantize.play_start || self.decks[deck].is_playing() {
+            return None;
+        }
+        let master = self.master.filter(|master| *master != deck)?;
+        let leader = &self.decks[master];
+        if !leader.is_playing() {
+            return None;
+        }
+        let grid = leader.grid()?;
+        let rate = leader.sample_rate()?;
+        if !grid.in_second_half(leader.position_frames(), rate, self.quantize.division) {
+            return None;
+        }
+        grid.neighbours(leader.position_frames(), rate, self.quantize.division)
+            .map(|(_, next)| next)
+    }
+
+    fn resolve_master(&self, deck: usize) -> Option<usize> {
+        if let Some(master) = self.master {
+            if master != deck && master < self.decks.len() {
+                return Some(master);
+            }
+        }
+        (0..self.decks.len()).find(|index| *index != deck)
+    }
+
+    fn refresh_armed_cue(&mut self) {
+        if self.armed.is_none() || self.armed_at.is_some() {
+            return;
+        }
+        let Some(master) = self.master else {
+            return;
+        };
+        let position = self.decks[master].position_frames();
+        self.armed_at = self.decks[master].next_cue_after(position);
+    }
+
+    fn frames_until_master_event(&self, room: usize) -> usize {
+        let Some(at) = self.next_event_at() else {
+            return room;
+        };
+        let Some(master) = self.master else {
+            return room;
+        };
+        let deck = &self.decks[master];
+        if !deck.is_playing() {
+            return room;
+        }
+        let step = deck.playback_step(self.output_rate);
+        if step <= 1e-12 {
+            return room;
+        }
+        let dist = at - deck.position_frames();
+        if dist <= 0.0 {
+            return 0;
+        }
+        let frames = (dist / step).ceil() as usize;
+        frames.clamp(1, room)
+    }
+
+    fn next_event_at(&self) -> Option<f64> {
+        let master = self.master?;
+        let position = self.decks[master].position_frames();
+        let mut at = None;
+        if self.armed.is_some() {
+            if let Some(cue) = self.armed_at {
+                if cue > position + 1e-9 {
+                    at = Some(cue);
+                }
+            }
+        }
+        for play in &self.pending_plays {
+            if play.at > position + 1e-9 {
+                at = Some(at.map_or(play.at, |current| current.min(play.at)));
+            }
+        }
+        at
+    }
+
+    fn fire_master_events(&mut self) {
+        let Some(master) = self.master else {
+            return;
+        };
+        let position = self.decks[master].position_frames();
+        if let (Some(deck), Some(at)) = (self.armed, self.armed_at) {
+            if position + 1e-6 >= at {
+                self.armed = None;
+                self.armed_at = None;
+                self.launch_aligned(deck, master);
+            }
+        }
+        let mut index = 0;
+        while index < self.pending_plays.len() {
+            if position + 1e-6 >= self.pending_plays[index].at {
+                let deck = self.pending_plays[index].deck;
+                self.pending_plays.swap_remove(index);
+                if deck < self.decks.len() {
+                    self.decks[deck].play();
+                }
+            } else {
+                index += 1;
+            }
+        }
+    }
+
+    fn launch_aligned(&mut self, deck: usize, master: usize) {
+        if deck >= self.decks.len() || deck == master {
+            return;
+        }
+        let start = self.decks[deck].cue(CueSlot::Main).unwrap_or(0.0);
+        self.decks[deck].seek_frames(start);
+        self.match_tempo(deck, master);
+        self.align_phase(deck, master);
+        self.decks[deck].set_following(true);
+        self.decks[deck].play();
+    }
+
+    /// Heard BPM of a deck, or nothing when it has no grid.
+    pub fn heard_bpm(&self, index: usize) -> Option<f64> {
+        let deck = self.decks.get(index)?;
+        Some(deck.grid()?.bpm * deck.tempo())
+    }
+}

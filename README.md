@@ -8,7 +8,7 @@ This project is released under the [MIT licence](LICENSE).
 
 ## Build
 
-The engine renders into a buffer and is tested without a sound card:
+The engine renders into a buffer and is tested without a sound card. The tests cover one deck, and a two-deck mix: key lock, quantize, sync, loop rolls, and a first beat-grid estimate.
 
 ```sh
 cargo test

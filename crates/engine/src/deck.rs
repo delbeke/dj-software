@@ -1,35 +1,92 @@
-//! One deck. Playback position, tempo, and loop live here. Pitch lock is not
-//! here yet: tempo currently changes pitch as well, the way a turntable does.
-//! The stretcher will split those later.
+//! One deck. Playback position, tempo, pitch, loops, and cues live here.
+//! The mixer and the sync leader live on [`crate::Engine`], because they need
+//! every deck at once.
 
 use crate::audio::Audio;
-use crate::command::Command;
+use crate::command::{Command, CueSlot};
+use crate::grid::{BeatGrid, Quantize};
+use crate::keylock::KeyLock;
 
 /// How long the loop join is crossfaded, in seconds. Long enough to hide a
 /// splice, short enough that a one-beat loop still has a clean middle.
 const LOOP_FADE_SECONDS: f64 = 0.006;
 
+/// Tempos outside this range skip the stretcher. A scratch is much faster
+/// than a fader, and it sounds better as a turntable than as overlap-add.
+/// 2× stays inside: syncing a 70 BPM track up to 140 is a normal move.
+const STRETCH_MIN: f64 = 0.25;
+const STRETCH_MAX: f64 = 4.0;
+
+const HOT_CUES: usize = 8;
+
+/// Something the deck promised to do at a later source frame.
+#[derive(Debug, Clone, Copy)]
+struct Scheduled {
+    at: f64,
+    action: ScheduledAction,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum ScheduledAction {
+    Jump(f64),
+    StoreCue(CueSlot),
+    BeatJump(f64),
+}
+
 /// A playing deck. `process` fills an output buffer and is the only way audio
-/// leaves. It allocates nothing, so the same call can later run on the
-/// sound-card callback.
-#[derive(Debug, Default)]
+/// leaves. The stretcher and its buffers are built in `load`, so a later
+/// callback does not have to construct them.
+#[derive(Debug)]
 pub struct Deck {
     audio: Option<Audio>,
     /// Position in source frames. Fractional because tempo is not always 1.
     position: f64,
-    /// Source seconds per output second. 1 plays as recorded, 2 plays an
-    /// octave up until key lock exists.
+    /// Fader. Source seconds per output second at the recorded pitch.
     tempo: f64,
+    /// Extra multiplier from sync. Not the fader, and cleared when sync is off.
+    rate_bend: f64,
+    /// Set while the platter or the nudge button is held. Sync does not fight it.
+    nudge: Option<f64>,
     playing: bool,
+    key_lock: bool,
+    key: KeyLock,
     /// Inclusive start, exclusive end, in source frames.
     loop_region: Option<(f64, f64)>,
+    loop_in: Option<f64>,
+    rolling: bool,
+    roll_previous: Option<Option<(f64, f64)>>,
+    /// Where the track would be if the current trick had not happened.
+    slip: Option<f64>,
+    grid: Option<BeatGrid>,
+    quantize: Quantize,
+    main_cue: Option<f64>,
+    hot_cues: [Option<f64>; HOT_CUES],
+    scheduled: Option<Scheduled>,
+    following: bool,
 }
 
 impl Deck {
     pub fn new() -> Self {
         Self {
+            audio: None,
+            position: 0.0,
             tempo: 1.0,
-            ..Self::default()
+            rate_bend: 1.0,
+            nudge: None,
+            playing: false,
+            key_lock: false,
+            key: KeyLock::new(),
+            loop_region: None,
+            loop_in: None,
+            rolling: false,
+            roll_previous: None,
+            slip: None,
+            grid: None,
+            quantize: Quantize::default(),
+            main_cue: None,
+            hot_cues: [None; HOT_CUES],
+            scheduled: None,
+            following: false,
         }
     }
 
@@ -38,6 +95,14 @@ impl Deck {
         self.position = 0.0;
         self.playing = false;
         self.loop_region = None;
+        self.loop_in = None;
+        self.rolling = false;
+        self.roll_previous = None;
+        self.slip = None;
+        self.scheduled = None;
+        self.following = false;
+        self.rate_bend = 1.0;
+        self.key.reset();
     }
 
     /// Apply a command from the audio thread. Callers outside that thread
@@ -45,9 +110,34 @@ impl Deck {
     pub fn apply(&mut self, command: Command) {
         match command {
             Command::Play => self.play(),
-            Command::Pause => self.pause(),
-            Command::SeekFrames(frames) => self.seek_frames(frames),
+            Command::Pause => {
+                self.playing = false;
+                self.scheduled = None;
+            }
+            Command::SeekFrames(frames) => {
+                self.slip = None;
+                self.rolling = false;
+                self.seek_frames(frames);
+            }
             Command::SetTempo(tempo) => self.set_tempo(tempo),
+            Command::SetKeyLock(enabled) => self.set_key_lock(enabled),
+            Command::SetCue(slot) => self.set_cue(slot),
+            Command::JumpCue(slot) => self.jump_cue(slot),
+            Command::ClearCue(slot) => self.clear_cue(slot),
+            Command::LoopIn => self.loop_in(),
+            Command::LoopOut => self.loop_out(),
+            Command::ClearLoop => self.clear_loop(),
+            Command::LoopRoll(beats) => self.loop_roll(beats),
+            Command::LoopRollRelease => self.loop_roll_release(),
+            Command::BeatJump(beats) => self.beat_jump(beats),
+            Command::Sync => self.following = true,
+            Command::SyncOff => {
+                self.following = false;
+                self.rate_bend = 1.0;
+            }
+            Command::Nudge(amount) => self.nudge = Some(amount),
+            Command::NudgeRelease => self.nudge = None,
+            Command::SetQuantize(quantize) => self.quantize = quantize,
         }
     }
 
@@ -75,8 +165,74 @@ impl Deck {
         self.tempo
     }
 
+    pub fn set_key_lock(&mut self, enabled: bool) {
+        if enabled != self.key_lock {
+            self.key.reset();
+        }
+        self.key_lock = enabled;
+    }
+
+    pub fn key_lock(&self) -> bool {
+        self.key_lock
+    }
+
+    pub(crate) fn set_rate_bend(&mut self, bend: f64) {
+        self.rate_bend = if bend.is_finite() { bend.max(0.0) } else { 1.0 };
+    }
+
+    pub fn is_following(&self) -> bool {
+        self.following
+    }
+
+    pub fn set_following(&mut self, following: bool) {
+        self.following = following;
+        if !following {
+            self.rate_bend = 1.0;
+        }
+    }
+
+    pub fn is_nudging(&self) -> bool {
+        self.nudge.is_some()
+    }
+
+    /// Tempo actually used to move the playhead, including the sync bend and
+    /// a held nudge.
+    pub fn playback_tempo(&self) -> f64 {
+        let nudge = self.nudge.unwrap_or(0.0);
+        (self.tempo * self.rate_bend * (1.0 + nudge)).max(0.0)
+    }
+
+    /// Source frames advanced by one output frame.
+    pub fn playback_step(&self, output_rate: u32) -> f64 {
+        if output_rate == 0 {
+            return 0.0;
+        }
+        let source_rate = self.sample_rate().unwrap_or(output_rate);
+        self.playback_tempo() * source_rate as f64 / output_rate as f64
+    }
+
     pub fn position_frames(&self) -> f64 {
         self.position
+    }
+
+    pub fn sample_rate(&self) -> Option<u32> {
+        self.audio.as_ref().map(|audio| audio.sample_rate)
+    }
+
+    pub fn set_grid(&mut self, grid: Option<BeatGrid>) {
+        self.grid = grid.filter(|grid| grid.bpm.is_finite() && grid.bpm > 0.0);
+    }
+
+    pub fn grid(&self) -> Option<BeatGrid> {
+        self.grid
+    }
+
+    pub fn set_quantize(&mut self, quantize: Quantize) {
+        self.quantize = quantize;
+    }
+
+    pub fn quantize(&self) -> Quantize {
+        self.quantize
     }
 
     /// A seek that lands outside the active loop clears it. The loop should
@@ -93,6 +249,8 @@ impl Deck {
                 self.loop_region = None;
             }
         }
+        self.scheduled = None;
+        self.key.reset();
     }
 
     /// Loop from `start` up to (not including) `end`, in source frames.
@@ -112,10 +270,42 @@ impl Deck {
 
     pub fn clear_loop(&mut self) {
         self.loop_region = None;
+        self.loop_in = None;
+        self.rolling = false;
     }
 
     pub fn loop_region(&self) -> Option<(f64, f64)> {
         self.loop_region
+    }
+
+    pub fn is_rolling(&self) -> bool {
+        self.rolling
+    }
+
+    pub fn slip_position(&self) -> Option<f64> {
+        self.slip
+    }
+
+    pub fn cue(&self, slot: CueSlot) -> Option<f64> {
+        match slot {
+            CueSlot::Main => self.main_cue,
+            CueSlot::Hot(index) => self.hot_cues.get(index as usize).copied().flatten(),
+        }
+    }
+
+    /// The earliest stored cue strictly after `position`.
+    pub fn next_cue_after(&self, position: f64) -> Option<f64> {
+        let mut best = None;
+        for cue in self
+            .main_cue
+            .into_iter()
+            .chain(self.hot_cues.into_iter().flatten())
+        {
+            if cue > position + 1e-6 {
+                best = Some(best.map_or(cue, |current: f64| current.min(cue)));
+            }
+        }
+        best
     }
 
     pub fn duration_frames(&self) -> f64 {
@@ -143,18 +333,121 @@ impl Deck {
             return;
         }
 
-        let step = self.tempo * (audio.sample_rate as f64 / output_rate as f64);
-        let loop_region = self.loop_region;
+        if self.wants_stretch() && !self.stretch_would_end(output.len(), output_rate) {
+            self.process_stretched(output, output_rate);
+        } else {
+            self.process_linear(output, output_rate);
+        }
+    }
+
+    fn wants_stretch(&self) -> bool {
+        if !self.key_lock {
+            return false;
+        }
+        let tempo = self.playback_tempo();
+        (STRETCH_MIN..=STRETCH_MAX).contains(&tempo) && (tempo - 1.0).abs() > 0.001
+    }
+
+    fn stretch_would_end(&self, frames: usize, output_rate: u32) -> bool {
+        if self.loop_region.is_some() {
+            return false;
+        }
+        let need = frames as f64 * self.playback_step(output_rate);
+        self.position + need >= self.duration_frames()
+    }
+
+    fn process_linear(&mut self, output: &mut [[f32; 2]], output_rate: u32) {
+        let step = self.playback_step(output_rate);
         for frame in output.iter_mut() {
             if !self.playing {
                 *frame = [0.0, 0.0];
                 continue;
             }
-            // The borrow of the audio ends before the playhead moves, so the
-            // wrap can update the deck.
+            self.fire_if_due();
+            if !self.playing {
+                *frame = [0.0, 0.0];
+                continue;
+            }
+            // Copy the region first: a cue that just fired may have cleared it,
+            // and the audio borrow cannot be held across that update.
+            let loop_region = self.loop_region;
             *frame = read(self.audio.as_ref().unwrap(), self.position, loop_region);
-            self.position += step;
-            self.wrap_or_stop();
+            self.advance(step);
+        }
+    }
+
+    fn process_stretched(&mut self, output: &mut [[f32; 2]], output_rate: u32) {
+        let mut offset = 0;
+        while offset < output.len() && self.playing {
+            let room = (output.len() - offset).min(256);
+            let take = self.frames_until_scheduled(room, output_rate);
+            if take == 0 {
+                self.fire_if_due();
+                continue;
+            }
+            self.stretch_chunk(&mut output[offset..offset + take], output_rate);
+            offset += take;
+            self.fire_if_due();
+        }
+        if offset < output.len() {
+            output[offset..].fill([0.0, 0.0]);
+        }
+    }
+
+    fn frames_until_scheduled(&self, room: usize, output_rate: u32) -> usize {
+        let Some(scheduled) = self.scheduled else {
+            return room;
+        };
+        let step = self.playback_step(output_rate);
+        if step <= 1e-12 {
+            return room;
+        }
+        let dist = scheduled.at - self.position;
+        if dist <= 0.0 {
+            return 0;
+        }
+        let frames = (dist / step).ceil() as usize;
+        frames.clamp(1, room)
+    }
+
+    fn stretch_chunk(&mut self, output: &mut [[f32; 2]], output_rate: u32) {
+        let step = self.playback_step(output_rate);
+        let loop_region = self.loop_region;
+        let start = self.position;
+        let end = {
+            let Deck { audio, key, .. } = self;
+            key.render(output, start, step, |at| {
+                read(audio.as_ref().unwrap(), at, loop_region)
+            })
+        };
+        let advance = end - start;
+        self.position = end;
+        if let Some(slip) = &mut self.slip {
+            *slip += advance;
+        }
+        self.wrap_or_stop();
+    }
+
+    fn advance(&mut self, step: f64) {
+        self.position += step;
+        if let Some(slip) = &mut self.slip {
+            *slip += step;
+        }
+        self.wrap_or_stop();
+    }
+
+    fn fire_if_due(&mut self) {
+        let Some(scheduled) = self.scheduled else {
+            return;
+        };
+        if self.position + 1e-6 < scheduled.at {
+            return;
+        }
+        self.scheduled = None;
+        match scheduled.action {
+            ScheduledAction::Jump(target) => self.seek_frames(target),
+            ScheduledAction::StoreCue(slot) => self.store_cue(slot, self.position),
+            ScheduledAction::BeatJump(beats) => self.jump_beats_now(beats),
         }
     }
 
@@ -171,6 +464,181 @@ impl Deck {
             self.position = self.duration_frames();
             self.playing = false;
         }
+    }
+
+    fn set_cue(&mut self, slot: CueSlot) {
+        if self.should_wait(self.quantize.cue_set) {
+            let at = self.next_boundary().unwrap_or(self.position);
+            self.scheduled = Some(Scheduled {
+                at,
+                action: ScheduledAction::StoreCue(slot),
+            });
+            return;
+        }
+        self.store_cue(slot, self.position);
+    }
+
+    fn store_cue(&mut self, slot: CueSlot, position: f64) {
+        match slot {
+            CueSlot::Main => self.main_cue = Some(position),
+            CueSlot::Hot(index) => {
+                if let Some(slot) = self.hot_cues.get_mut(index as usize) {
+                    *slot = Some(position);
+                }
+            }
+        }
+    }
+
+    fn clear_cue(&mut self, slot: CueSlot) {
+        match slot {
+            CueSlot::Main => self.main_cue = None,
+            CueSlot::Hot(index) => {
+                if let Some(slot) = self.hot_cues.get_mut(index as usize) {
+                    *slot = None;
+                }
+            }
+        }
+    }
+
+    fn jump_cue(&mut self, slot: CueSlot) {
+        let Some(target) = self.cue(slot) else {
+            return;
+        };
+        self.jump_to(target, self.quantize.cue_jump);
+    }
+
+    /// Jump to `target`. When `snap` is on and the press is in the second half
+    /// of the division, the current audio keeps playing until that boundary.
+    pub fn jump_to(&mut self, target: f64, snap: bool) {
+        if self.should_wait(snap) {
+            let at = self.next_boundary().unwrap_or(self.position);
+            self.scheduled = Some(Scheduled {
+                at,
+                action: ScheduledAction::Jump(target),
+            });
+            return;
+        }
+        self.seek_frames(target);
+    }
+
+    fn beat_jump(&mut self, beats: f64) {
+        if self.should_wait(self.quantize.beat_jump) {
+            let at = self.next_boundary().unwrap_or(self.position);
+            self.scheduled = Some(Scheduled {
+                at,
+                action: ScheduledAction::BeatJump(beats),
+            });
+            return;
+        }
+        self.jump_beats_now(beats);
+    }
+
+    fn jump_beats_now(&mut self, beats: f64) {
+        let Some(grid) = self.grid else {
+            return;
+        };
+        let Some(rate) = self.sample_rate() else {
+            return;
+        };
+        if !beats.is_finite() {
+            return;
+        }
+        let target = self.position + beats * grid.beat_frames(rate);
+        self.seek_frames(target);
+    }
+
+    fn loop_in(&mut self) {
+        self.loop_in = Some(self.snapped(self.quantize.loop_in));
+    }
+
+    fn loop_out(&mut self) {
+        let Some(start) = self.loop_in else {
+            return;
+        };
+        let end = self.snapped(self.quantize.loop_out);
+        let _ = self.set_loop(start, end);
+    }
+
+    fn loop_roll(&mut self, beats: f64) {
+        let Some(grid) = self.grid else {
+            return;
+        };
+        let Some(rate) = self.sample_rate() else {
+            return;
+        };
+        if !beats.is_finite() || beats <= 0.0 {
+            return;
+        }
+        let start = self.snapped(self.quantize.loop_in);
+        let end = start + beats * grid.beat_frames(rate);
+        self.roll_previous = Some(self.loop_region);
+        self.slip = Some(self.position);
+        self.rolling = true;
+        let _ = self.set_loop(start, end);
+    }
+
+    fn loop_roll_release(&mut self) {
+        if !self.rolling {
+            return;
+        }
+        self.rolling = false;
+        let slip = self.slip.take();
+        let previous = self.roll_previous.take().flatten();
+        self.loop_region = None;
+        self.loop_in = None;
+        if let Some((start, end)) = previous {
+            let _ = self.set_loop(start, end);
+        }
+        if let Some(position) = slip {
+            self.seek_frames(position);
+        }
+    }
+
+    fn should_wait(&self, enabled: bool) -> bool {
+        if !enabled || !self.playing {
+            return false;
+        }
+        let Some(grid) = self.grid else {
+            return false;
+        };
+        let Some(rate) = self.sample_rate() else {
+            return false;
+        };
+        grid.in_second_half(self.position, rate, self.quantize.division)
+    }
+
+    fn next_boundary(&self) -> Option<f64> {
+        let grid = self.grid?;
+        let rate = self.sample_rate()?;
+        grid.neighbours(self.position, rate, self.quantize.division)
+            .map(|(_, next)| next)
+    }
+
+    fn snapped(&self, enabled: bool) -> f64 {
+        if !enabled {
+            return self.position;
+        }
+        let Some(grid) = self.grid else {
+            return self.position;
+        };
+        let Some(rate) = self.sample_rate() else {
+            return self.position;
+        };
+        let Some((prev, next)) = grid.neighbours(self.position, rate, self.quantize.division)
+        else {
+            return self.position;
+        };
+        if self.position - prev <= next - self.position {
+            prev
+        } else {
+            next
+        }
+    }
+}
+
+impl Default for Deck {
+    fn default() -> Self {
+        Self::new()
     }
 }
 

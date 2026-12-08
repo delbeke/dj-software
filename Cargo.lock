@@ -247,6 +247,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "dj-analyser"
+version = "0.1.0"
+
+[[package]]
 name = "dj-engine"
 version = "0.1.0"
 dependencies = [
