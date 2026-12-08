@@ -28,6 +28,21 @@ fn grid(bpm: f64) -> BeatGrid {
 }
 
 #[test]
+fn a_channel_fader_at_zero_silences_that_deck() {
+    let rate = 48_000;
+    let mut engine = Engine::new(rate);
+    engine.deck_mut(0).unwrap().load(tone(440.0, rate, rate));
+    engine.deck_mut(0).unwrap().play();
+    engine.set_crossfader(0.0);
+    engine.apply(0, Command::SetGain(0.0));
+
+    let mut output = vec![[0.0; 2]; 200];
+    engine.process(&mut output);
+    assert!(output.iter().all(|frame| *frame == [0.0, 0.0]));
+    assert_eq!(engine.gain(0), 0.0);
+}
+
+#[test]
 fn the_crossfader_pans_between_the_two_decks() {
     let rate = 48_000;
     let mut engine = Engine::new(rate);

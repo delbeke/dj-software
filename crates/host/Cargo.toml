@@ -13,6 +13,8 @@ path = "src/main.rs"
 [dependencies]
 dj-protocol = { workspace = true }
 dj-engine = { workspace = true }
+dj-controllers = { workspace = true }
 cpal.workspace = true
 rtrb.workspace = true
 ctrlc.workspace = true
+midir.workspace = true

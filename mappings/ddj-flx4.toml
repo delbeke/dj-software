@@ -1,0 +1,380 @@
+# Pioneer DDJ-FLX4. Bindings are filled by reading the device with
+# `dj-host listen --port FLX4`. They are not copied from another project.
+#
+# A row looks like this. Channel and deck are numbered from 1.
+#
+# [[input]]
+# message = "note"     # or "cc"
+# channel = 1
+# number = 11
+# deck = 1             # omit for the crossfader
+# action = "play"      # play, cue, sync, sync-off, loop-in, loop-out,
+#                      # loop-exit, tempo, crossfader, jog-touch, jog-ticks
+# edge = "press"       # press, release, or change
+# invert = true        # Pioneer tempo: up on the fader is slower
+# range = 0.08         # tempo throw, ±8% around 1.0
+# scale = 0.02         # one jog tick
+
+name = "DDJ-FLX4"
+match = "FLX4"
+
+# Left deck. Press starts or stops; the release is ignored.
+[[input]]
+message = "note"
+channel = 1
+number = 11
+deck = 1
+action = "play"
+
+# Right deck. Same note as the left deck, on channel 2.
+[[input]]
+message = "note"
+channel = 2
+number = 11
+deck = 2
+action = "play"
+
+# Right deck. Press stores the playhead while paused, and jumps back to it while playing.
+[[input]]
+message = "note"
+channel = 2
+number = 12
+deck = 2
+action = "cue"
+
+# Right deck. A short press follows the other deck.
+[[input]]
+message = "note"
+channel = 2
+number = 88
+deck = 2
+action = "sync"
+
+# Right deck. Holding Beat Sync drops the follow.
+[[input]]
+message = "note"
+channel = 2
+number = 92
+deck = 2
+action = "sync-off"
+
+# Right deck. Press marks the start of a loop.
+[[input]]
+message = "note"
+channel = 2
+number = 16
+deck = 2
+action = "loop-in"
+
+# Right deck. Press closes the loop and turns it on.
+[[input]]
+message = "note"
+channel = 2
+number = 17
+deck = 2
+action = "loop-out"
+
+# Right deck 4 BEAT is channel 2, note 77. Not bound, same as the left deck.
+# Shift is channel 2, note 63. Shift plus 4 BEAT sends note 80.
+[[input]]
+message = "note"
+channel = 2
+number = 80
+deck = 2
+action = "loop-exit"
+
+# Right deck. A finger on the platter holds it. Lifting resumes the fader.
+[[input]]
+message = "note"
+channel = 2
+number = 54
+deck = 2
+action = "jog-touch"
+
+# Right deck, top of the platter. 65 is one step clockwise, 63 is one step back.
+[[input]]
+message = "cc"
+channel = 2
+number = 34
+deck = 2
+action = "jog-ticks"
+ticks = "center"
+
+# Right deck, outer ring. Same step size as the platter top.
+[[input]]
+message = "cc"
+channel = 2
+number = 33
+deck = 2
+action = "jog-ticks"
+ticks = "center"
+
+# Right deck tempo. Same pair as the left deck. Toward + is faster.
+[[input]]
+message = "cc"
+channel = 2
+number = 0
+deck = 2
+action = "tempo"
+fine = 32
+range = 0.08
+
+# Left deck. Press stores the playhead while paused, and jumps back to it while playing.
+[[input]]
+message = "note"
+channel = 1
+number = 12
+deck = 1
+action = "cue"
+
+# Left deck. A short press follows the other deck. Holding it is a different note.
+[[input]]
+message = "note"
+channel = 1
+number = 88
+deck = 1
+action = "sync"
+
+# Left deck. Holding Beat Sync drops the follow. The controller sends this
+# instead of the short-press note.
+[[input]]
+message = "note"
+channel = 1
+number = 92
+deck = 1
+action = "sync-off"
+
+# Left deck. Press marks the start of a loop.
+[[input]]
+message = "note"
+channel = 1
+number = 16
+deck = 1
+action = "loop-in"
+
+# Left deck. Press closes the loop and turns it on.
+[[input]]
+message = "note"
+channel = 1
+number = 17
+deck = 1
+action = "loop-out"
+
+# Left deck 4 BEAT is channel 1, note 77. Not bound: the engine has no
+# latched beat-loop command yet. Shift is channel 1, note 63, and the
+# controller sends note 80 for shift plus 4 BEAT.
+[[input]]
+message = "note"
+channel = 1
+number = 80
+deck = 1
+action = "loop-exit"
+
+# Left deck. A finger on the platter holds it. Lifting resumes the fader.
+[[input]]
+message = "note"
+channel = 1
+number = 54
+deck = 1
+action = "jog-touch"
+
+# Left deck, top of the platter. 65 is one step clockwise, 63 is one step back.
+[[input]]
+message = "cc"
+channel = 1
+number = 34
+deck = 1
+action = "jog-ticks"
+ticks = "center"
+
+# Left deck, outer ring. Same step size as the platter top. A free wheel nudges.
+[[input]]
+message = "cc"
+channel = 1
+number = 33
+deck = 1
+action = "jog-ticks"
+ticks = "center"
+
+# Left deck tempo. CC 0 is the coarse position, CC 32 the fine one.
+# Toward + the value rises, so the plus end is faster. Full travel is ±8%.
+[[input]]
+message = "cc"
+channel = 1
+number = 0
+deck = 1
+action = "tempo"
+fine = 32
+range = 0.08
+
+# Left channel fader. CC 19 is the coarse position, CC 51 the fine one.
+# Bottom is 0. The top, pushed all the way up, is 127 on both.
+[[input]]
+message = "cc"
+channel = 1
+number = 19
+deck = 1
+action = "level"
+fine = 51
+
+# Right channel fader. Same pair as the left. Bottom is 0, top is 127 on both.
+[[input]]
+message = "cc"
+channel = 2
+number = 19
+deck = 2
+action = "level"
+fine = 51
+
+# Left HIGH EQ is channel 1, CC 7 and CC 39. Fully left is 0, fully right is
+# 127 on both, and 12 o'clock is 64 and 0. Not bound: the engine has no EQ.
+# Left MID EQ is channel 1, CC 11 and CC 43, with the same ends.
+# Left LOW EQ is channel 1, CC 15 and CC 47, with the same ends.
+# Right HIGH EQ is channel 2, CC 7 and CC 39, with the same ends.
+# Right MID EQ is channel 2, CC 11 and CC 43, with the same ends.
+# Right LOW EQ is channel 2, CC 15 and CC 47, with the same ends.
+# Browse knob is channel 7, CC 64. One clockwise click sends 1.
+# Not bound: there is no library yet.
+
+# Left deck, top-left pad. Press stores the cue while paused and jumps to it while playing.
+[[input]]
+message = "note"
+channel = 8
+number = 0
+deck = 1
+action = "hot-cue"
+slot = 1
+
+# Left deck, second pad on the top row.
+[[input]]
+message = "note"
+channel = 8
+number = 1
+deck = 1
+action = "hot-cue"
+slot = 2
+
+# Left deck, third pad on the top row.
+[[input]]
+message = "note"
+channel = 8
+number = 2
+deck = 1
+action = "hot-cue"
+slot = 3
+
+# Left deck, rightmost pad on the top row.
+[[input]]
+message = "note"
+channel = 8
+number = 3
+deck = 1
+action = "hot-cue"
+slot = 4
+
+# Left deck, bottom row, left to right.
+[[input]]
+message = "note"
+channel = 8
+number = 4
+deck = 1
+action = "hot-cue"
+slot = 5
+
+[[input]]
+message = "note"
+channel = 8
+number = 5
+deck = 1
+action = "hot-cue"
+slot = 6
+
+[[input]]
+message = "note"
+channel = 8
+number = 6
+deck = 1
+action = "hot-cue"
+slot = 7
+
+[[input]]
+message = "note"
+channel = 8
+number = 7
+deck = 1
+action = "hot-cue"
+slot = 8
+
+# Right deck pads, channel 10. Top row notes 0–3, then the bottom row 4–7.
+[[input]]
+message = "note"
+channel = 10
+number = 0
+deck = 2
+action = "hot-cue"
+slot = 1
+
+[[input]]
+message = "note"
+channel = 10
+number = 1
+deck = 2
+action = "hot-cue"
+slot = 2
+
+[[input]]
+message = "note"
+channel = 10
+number = 2
+deck = 2
+action = "hot-cue"
+slot = 3
+
+[[input]]
+message = "note"
+channel = 10
+number = 3
+deck = 2
+action = "hot-cue"
+slot = 4
+
+[[input]]
+message = "note"
+channel = 10
+number = 4
+deck = 2
+action = "hot-cue"
+slot = 5
+
+[[input]]
+message = "note"
+channel = 10
+number = 5
+deck = 2
+action = "hot-cue"
+slot = 6
+
+[[input]]
+message = "note"
+channel = 10
+number = 6
+deck = 2
+action = "hot-cue"
+slot = 7
+
+[[input]]
+message = "note"
+channel = 10
+number = 7
+deck = 2
+action = "hot-cue"
+slot = 8
+
+# Crossfader. CC 31 is the coarse position, CC 63 the fine one.
+# There is no centre click. The right-hand end is the top of the range.
+[[input]]
+message = "cc"
+channel = 7
+number = 31
+action = "crossfader"
+fine = 63

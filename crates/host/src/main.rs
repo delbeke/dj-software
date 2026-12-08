@@ -19,7 +19,10 @@ fn main() {
             Ok(())
         }
         dj_host::CommandLine::Devices => dj_host::print_devices(),
+        dj_host::CommandLine::Midi => dj_host::print_midi_inputs(),
+        dj_host::CommandLine::Listen(options) => dj_host::listen(&options),
         dj_host::CommandLine::Play(options) => dj_host::play(&options),
+        dj_host::CommandLine::Mix(options) => dj_host::mix(&options),
     };
     if let Err(err) = result {
         eprintln!("{err}");

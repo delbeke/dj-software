@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/protocol", "crates/engine", "crates/analyser", "crates/host"]
+members = ["crates/protocol", "crates/engine", "crates/analyser", "crates/controllers", "crates/host"]
 
 [workspace.package]
 version = "0.1.0"
@@ -12,7 +12,9 @@ publish = false
 dj-protocol = { path = "crates/protocol" }
 dj-engine = { path = "crates/engine" }
 dj-analyser = { path = "crates/analyser" }
+dj-controllers = { path = "crates/controllers" }
 symphonia = { version = "0.5", default-features = false, features = ["wav", "mp3", "flac", "pcm", "ogg", "vorbis"] }
 cpal = "0.15"
 rtrb = "0.3"
 ctrlc = "3"
+midir = "0.10"

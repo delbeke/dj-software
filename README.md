@@ -13,10 +13,13 @@ The engine renders into a buffer and is tested without a sound card. The tests c
 ```sh
 cargo test
 cargo run -p dj-host -- devices
+cargo run -p dj-host -- midi
+cargo run -p dj-host -- listen --port FLX4
 cargo run -p dj-host -- play path\to\track.flac --device FLX4
+cargo run -p dj-host -- mix path\to\a.flac path\to\b.flac --midi
 ```
 
-`play` uses the default output when `--device` is left off. Ctrl+C stops it. `--tempo` is a speed ratio and `--seek` is a start position in seconds.
+`play` and `mix` use the default output when `--device` is left off. Ctrl+C stops them. `--tempo` is a speed ratio and `--seek` is a start position in seconds. `midi` lists inputs. `listen` prints the messages a controller sends, which is how `mappings/ddj-flx4.toml` gets its note numbers. `mix --midi` plays two decks and applies that file.
 
 Local clones used for the research sit in `vendor/` and are gitignored. Refresh them with `scripts/clone-research-repos.ps1`.
 

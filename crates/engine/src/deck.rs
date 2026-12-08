@@ -45,8 +45,12 @@ pub struct Deck {
     tempo: f64,
     /// Extra multiplier from sync. Not the fader, and cleared when sync is off.
     rate_bend: f64,
-    /// Set while the platter or the nudge button is held. Sync does not fight it.
+    /// Set while a nudge button is held. Sync does not fight it.
     nudge: Option<f64>,
+    /// Jog-wheel offset added to the tempo. Fades on its own.
+    jog: f64,
+    /// Platter scratch. Replaces the fader while the hand is down.
+    scratch: Option<f64>,
     playing: bool,
     key_lock: bool,
     key: KeyLock,
@@ -73,6 +77,8 @@ impl Deck {
             tempo: 1.0,
             rate_bend: 1.0,
             nudge: None,
+            jog: 0.0,
+            scratch: None,
             playing: false,
             key_lock: false,
             key: KeyLock::new(),
@@ -137,6 +143,17 @@ impl Deck {
             }
             Command::Nudge(amount) => self.nudge = Some(amount),
             Command::NudgeRelease => self.nudge = None,
+            Command::Jog(amount) => {
+                if amount.is_finite() {
+                    self.jog = amount;
+                }
+            }
+            Command::Scratch(rate) => {
+                self.scratch = Some(if rate.is_finite() { rate } else { 0.0 });
+                self.key.reset();
+            }
+            Command::ScratchRelease => self.scratch = None,
+            Command::SetCrossfader(_) | Command::SetGain(_) => {}
             Command::SetQuantize(quantize) => self.quantize = quantize,
         }
     }
@@ -192,14 +209,17 @@ impl Deck {
     }
 
     pub fn is_nudging(&self) -> bool {
-        self.nudge.is_some()
+        self.nudge.is_some() || self.jog.abs() > 1e-4 || self.scratch.is_some()
     }
 
-    /// Tempo actually used to move the playhead, including the sync bend and
-    /// a held nudge.
+    /// Tempo actually used to move the playhead. A scratch replaces the fader.
+    /// A jog tick adds to it and then fades.
     pub fn playback_tempo(&self) -> f64 {
+        if let Some(rate) = self.scratch {
+            return rate;
+        }
         let nudge = self.nudge.unwrap_or(0.0);
-        (self.tempo * self.rate_bend * (1.0 + nudge)).max(0.0)
+        self.tempo * self.rate_bend * (1.0 + nudge) + self.jog
     }
 
     /// Source frames advanced by one output frame.
@@ -318,18 +338,21 @@ impl Deck {
     /// Fill `output` with the next chunk of stereo audio at `output_rate`.
     /// One frame is one `[left, right]` pair.
     pub fn process(&mut self, output: &mut [[f32; 2]], output_rate: u32) {
-        if !self.playing || output_rate == 0 {
+        if !self.audible() || output_rate == 0 {
             output.fill([0.0, 0.0]);
+            self.decay_gestures(output.len(), output_rate);
             return;
         }
         let Some(audio) = self.audio.as_ref() else {
             output.fill([0.0, 0.0]);
             self.playing = false;
+            self.decay_gestures(output.len(), output_rate);
             return;
         };
         if audio.frames.is_empty() || audio.sample_rate == 0 {
             output.fill([0.0, 0.0]);
             self.playing = false;
+            self.decay_gestures(output.len(), output_rate);
             return;
         }
 
@@ -338,10 +361,31 @@ impl Deck {
         } else {
             self.process_linear(output, output_rate);
         }
+        self.decay_gestures(output.len(), output_rate);
+    }
+
+    /// Jog ticks and platter speed fade when the wheel stops sending messages.
+    /// A held nudge button does not fade; the release command clears it.
+    fn decay_gestures(&mut self, frames: usize, output_rate: u32) {
+        if frames == 0 || output_rate == 0 {
+            return;
+        }
+        let dt = frames as f64 / output_rate as f64;
+        let keep = (-dt / 0.05).exp();
+        self.jog *= keep;
+        if self.jog.abs() < 1e-4 {
+            self.jog = 0.0;
+        }
+        if let Some(rate) = self.scratch.as_mut() {
+            *rate *= keep;
+            if rate.abs() < 1e-3 {
+                *rate = 0.0;
+            }
+        }
     }
 
     fn wants_stretch(&self) -> bool {
-        if !self.key_lock {
+        if !self.key_lock || self.scratch.is_some() {
             return false;
         }
         let tempo = self.playback_tempo();
@@ -356,15 +400,21 @@ impl Deck {
         self.position + need >= self.duration_frames()
     }
 
+    fn audible(&self) -> bool {
+        self.playing || self.scratch.is_some() || self.jog.abs() > 1e-4
+    }
+
     fn process_linear(&mut self, output: &mut [[f32; 2]], output_rate: u32) {
         let step = self.playback_step(output_rate);
         for frame in output.iter_mut() {
-            if !self.playing {
+            // A touched platter moves even while the deck is paused. Play is
+            // the fader path; scratch and jog are the wheel.
+            if !self.audible() {
                 *frame = [0.0, 0.0];
                 continue;
             }
             self.fire_if_due();
-            if !self.playing {
+            if !self.audible() {
                 *frame = [0.0, 0.0];
                 continue;
             }
@@ -457,8 +507,14 @@ impl Deck {
             if len > 0.0 && self.position >= end {
                 let past = self.position - end;
                 self.position = start + past.rem_euclid(len);
+            } else if len > 0.0 && self.position < start {
+                let before = start - self.position;
+                self.position = end - before.rem_euclid(len);
             }
             return;
+        }
+        if self.position < 0.0 {
+            self.position = 0.0;
         }
         if self.position >= self.duration_frames() {
             self.position = self.duration_frames();

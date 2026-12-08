@@ -1,6 +1,8 @@
 //! The host process. It decodes a file on this thread, then hands the deck to
 //! the sound card. Playback commands cross over a wait-free queue.
 
+mod midi;
+mod mix;
 mod output;
 
 use std::fs;
@@ -16,14 +18,21 @@ use cpal::{SampleFormat, SampleRate, StreamConfig, SupportedStreamConfig};
 use dj_engine::{decode, Command, Deck};
 use rtrb::RingBuffer;
 
+pub use midi::{listen, print_midi_inputs};
+pub use mix::mix;
 pub use output::render_callback;
 
 pub const USAGE: &str = "\
 dj-host devices
+dj-host midi
+dj-host listen [--port <name>]
 dj-host play <file> [--device <name>] [--tempo <ratio>] [--seek <seconds>]
+dj-host mix <file-a> <file-b> [--device <name>] [--midi] [--port <name>] [--map <file>]
 
-Plays a file through the default output, or through the device whose name
-contains <name> (for example \"FLX4\"). Ctrl+C stops playback.";
+play and mix use the default output, or the device whose name contains
+<name>. midi lists inputs. listen prints messages so a mapping can be filled
+in. mix plays two decks and, with --midi, applies the mapping (the DDJ-FLX4
+file when --map is left off). Ctrl+C stops playback.";
 
 pub fn version_line() -> String {
     format!(
@@ -38,7 +47,25 @@ pub fn version_line() -> String {
 pub enum CommandLine {
     Version,
     Devices,
+    Midi,
+    Listen(ListenOptions),
     Play(PlayOptions),
+    Mix(MixOptions),
+}
+
+#[derive(Debug)]
+pub struct ListenOptions {
+    pub port: Option<String>,
+}
+
+#[derive(Debug)]
+pub struct MixOptions {
+    pub paths: [PathBuf; 2],
+    pub device: Option<String>,
+    /// Apply a mapping. Set by `--midi`, or by giving `--port` or `--map`.
+    pub midi: bool,
+    pub port: Option<String>,
+    pub map: Option<PathBuf>,
 }
 
 #[derive(Debug)]
@@ -59,6 +86,9 @@ pub enum HostError {
     NotF32,
     Queue,
     Stream(String),
+    Midi(String),
+    Map(String),
+    UnknownMidi { query: String, names: Vec<String> },
 }
 
 impl std::fmt::Display for HostError {
@@ -78,6 +108,15 @@ impl std::fmt::Display for HostError {
             HostError::NotF32 => write!(f, "the output device has no f32 format"),
             HostError::Queue => write!(f, "command queue is full"),
             HostError::Stream(err) => write!(f, "{err}"),
+            HostError::Midi(err) => write!(f, "{err}"),
+            HostError::Map(err) => write!(f, "{err}"),
+            HostError::UnknownMidi { query, names } => {
+                write!(f, "no MIDI input matching \"{query}\"")?;
+                if !names.is_empty() {
+                    write!(f, ". Inputs: {}", names.join(", "))?;
+                }
+                Ok(())
+            }
         }
     }
 }
@@ -91,7 +130,10 @@ pub fn parse(args: &[String]) -> Result<CommandLine, HostError> {
     match command {
         "help" | "--help" | "-h" => Err(HostError::Usage(USAGE.into())),
         "devices" => Ok(CommandLine::Devices),
+        "midi" => Ok(CommandLine::Midi),
+        "listen" => Ok(CommandLine::Listen(parse_listen(&args[1..])?)),
         "play" => Ok(CommandLine::Play(parse_play(&args[1..])?)),
+        "mix" => Ok(CommandLine::Mix(parse_mix(&args[1..])?)),
         other => Err(HostError::Usage(format!("unknown command \"{other}\""))),
     }
 }
@@ -136,6 +178,52 @@ fn parse_play(args: &[String]) -> Result<PlayOptions, HostError> {
         device,
         tempo,
         seek_seconds,
+    })
+}
+
+fn parse_listen(args: &[String]) -> Result<ListenOptions, HostError> {
+    let mut port = None;
+    let mut rest = args.iter();
+    while let Some(arg) = rest.next() {
+        match arg.as_str() {
+            "--port" => port = Some(next_value(&mut rest, "--port")?),
+            other => return Err(HostError::Usage(format!("unknown flag \"{other}\""))),
+        }
+    }
+    Ok(ListenOptions { port })
+}
+
+fn parse_mix(args: &[String]) -> Result<MixOptions, HostError> {
+    let mut paths = Vec::new();
+    let mut device = None;
+    let mut midi = false;
+    let mut port = None;
+    let mut map = None;
+    let mut rest = args.iter();
+    while let Some(arg) = rest.next() {
+        match arg.as_str() {
+            "--device" => device = Some(next_value(&mut rest, "--device")?),
+            "--midi" => midi = true,
+            "--port" => port = Some(next_value(&mut rest, "--port")?),
+            "--map" => map = Some(PathBuf::from(next_value(&mut rest, "--map")?)),
+            other if other.starts_with('-') => {
+                return Err(HostError::Usage(format!("unknown flag \"{other}\"")));
+            }
+            other => paths.push(PathBuf::from(other)),
+        }
+    }
+    if port.is_some() || map.is_some() {
+        midi = true;
+    }
+    if paths.len() != 2 {
+        return Err(HostError::Usage("mix needs two files".into()));
+    }
+    Ok(MixOptions {
+        paths: [paths.remove(0), paths.remove(0)],
+        device,
+        midi,
+        port,
+        map,
     })
 }
 
@@ -272,7 +360,10 @@ fn push(
     Ok(())
 }
 
-fn find_device(host: &cpal::Host, query: Option<&str>) -> Result<cpal::Device, HostError> {
+pub(crate) fn find_device(
+    host: &cpal::Host,
+    query: Option<&str>,
+) -> Result<cpal::Device, HostError> {
     let Some(query) = query else {
         return host.default_output_device().ok_or(HostError::NoDevice);
     };
@@ -294,7 +385,7 @@ fn find_device(host: &cpal::Host, query: Option<&str>) -> Result<cpal::Device, H
     })
 }
 
-fn f32_config(device: &cpal::Device) -> Result<SupportedStreamConfig, HostError> {
+pub(crate) fn f32_config(device: &cpal::Device) -> Result<SupportedStreamConfig, HostError> {
     let default = device
         .default_output_config()
         .map_err(|err| HostError::Stream(err.to_string()))?;
@@ -318,7 +409,7 @@ fn f32_config(device: &cpal::Device) -> Result<SupportedStreamConfig, HostError>
     Ok(range.with_sample_rate(SampleRate(wanted.0)))
 }
 
-fn clock(seconds: f64) -> String {
+pub(crate) fn clock(seconds: f64) -> String {
     let whole = seconds.max(0.0).floor() as u32;
     format!("{}:{:02}", whole / 60, whole % 60)
 }
@@ -352,5 +443,26 @@ mod tests {
     fn play_without_a_file_is_rejected() {
         let err = parse(&["play".into()]).unwrap_err();
         assert!(err.to_string().contains("file"));
+    }
+
+    #[test]
+    fn mix_turns_on_midi_when_a_port_or_a_map_is_given() {
+        let args = vec![
+            "mix".into(),
+            "a.flac".into(),
+            "--port".into(),
+            "FLX4".into(),
+            "b.flac".into(),
+            "--device".into(),
+            "Speakers".into(),
+        ];
+        let CommandLine::Mix(options) = parse(&args).unwrap() else {
+            panic!("expected mix");
+        };
+        assert!(options.midi);
+        assert_eq!(options.port.as_deref(), Some("FLX4"));
+        assert_eq!(options.device.as_deref(), Some("Speakers"));
+        assert_eq!(options.paths[0], PathBuf::from("a.flac"));
+        assert_eq!(options.paths[1], PathBuf::from("b.flac"));
     }
 }

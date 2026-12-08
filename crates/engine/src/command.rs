@@ -50,5 +50,16 @@ pub enum Command {
     /// Sync stops correcting until [`Command::NudgeRelease`].
     Nudge(f64),
     NudgeRelease,
+    /// A jog tick while the deck is playing and the platter is not held.
+    /// Added to the tempo and faded out by the deck. Sync stands aside.
+    Jog(f64),
+    /// The platter is touched. This rate replaces the fader until
+    /// [`Command::ScratchRelease`], and key lock steps out of the way.
+    Scratch(f64),
+    ScratchRelease,
+    /// Mixer crossfader. `0` is deck 0, `1` is deck 1. The deck index is ignored.
+    SetCrossfader(f32),
+    /// Channel fader. `0` is silence, `1` is unity. Above 1 is still allowed.
+    SetGain(f32),
     SetQuantize(crate::Quantize),
 }

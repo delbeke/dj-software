@@ -84,6 +84,10 @@ impl Engine {
         }
     }
 
+    pub fn gain(&self, index: usize) -> f32 {
+        self.gains.get(index).copied().unwrap_or(1.0)
+    }
+
     pub fn set_crossfader(&mut self, position: f32) {
         self.crossfader = position.clamp(0.0, 1.0);
     }
@@ -127,6 +131,14 @@ impl Engine {
     }
 
     pub fn apply(&mut self, deck: usize, command: Command) {
+        if let Command::SetCrossfader(position) = command {
+            self.set_crossfader(position);
+            return;
+        }
+        if let Command::SetGain(gain) = command {
+            self.set_gain(deck, gain);
+            return;
+        }
         if deck >= self.decks.len() {
             return;
         }

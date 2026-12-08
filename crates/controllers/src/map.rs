@@ -1,0 +1,772 @@
+//! A mapping file is data. Adding a controller does not add engine code.
+//!
+//! Channels and decks in the file are numbered from 1, the way they are
+//! printed on the hardware. The messages that come out use deck 0 for the
+//! first deck.
+
+use std::str::FromStr;
+
+use dj_engine::{Command, CueSlot};
+use serde::Deserialize;
+
+use crate::midi::{centered_ticks, relative_ticks, MidiMessage};
+use crate::takeover::Takeover;
+
+/// What a MIDI message asked for, already turned into an engine command.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Output {
+    Deck { deck: u8, command: Command },
+    Crossfader(f32),
+}
+
+#[derive(Debug, Clone)]
+pub struct Map {
+    pub name: String,
+    /// Case-insensitive substring of the MIDI port name.
+    pub port: String,
+    binds: Vec<Bind>,
+}
+
+#[derive(Debug, Clone)]
+struct Bind {
+    message: MessageKind,
+    channel: u8,
+    number: u8,
+    deck: u8,
+    action: Action,
+    edge: Edge,
+    invert: bool,
+    /// Half-width of the tempo fader. `0.08` is ±8% around 1.0.
+    range: f64,
+    /// Tempo change, or scratch rate, for one jog tick.
+    scale: f64,
+    /// Note jog: each press is this many ticks. Relative CC ignores it.
+    sign: i32,
+    ticks: TickMode,
+    /// Low byte of a 14-bit fader. The high byte is `number`.
+    fine: Option<u8>,
+    /// Hot-cue index, 0..7.
+    slot: u8,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TickMode {
+    /// 1..63 forward, 65..127 backward.
+    Offset,
+    /// Distance from 64. 65 is one step forward.
+    Center,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MessageKind {
+    Note,
+    Control,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Edge {
+    Press,
+    Release,
+    Change,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Action {
+    Play,
+    Cue,
+    Sync,
+    SyncOff,
+    LoopIn,
+    LoopOut,
+    LoopExit,
+    Tempo,
+    Crossfader,
+    Level,
+    JogTouch,
+    JogTicks,
+    HotCue,
+}
+
+#[derive(Debug, Deserialize)]
+struct FileMap {
+    name: String,
+    #[serde(rename = "match")]
+    port: String,
+    #[serde(default)]
+    input: Vec<FileBind>,
+}
+
+#[derive(Debug, Deserialize)]
+struct FileBind {
+    message: String,
+    channel: u8,
+    number: u8,
+    #[serde(default)]
+    deck: Option<u8>,
+    action: String,
+    #[serde(default)]
+    edge: Option<String>,
+    #[serde(default)]
+    invert: bool,
+    #[serde(default)]
+    range: Option<f64>,
+    #[serde(default)]
+    scale: Option<f64>,
+    #[serde(default)]
+    sign: Option<i32>,
+    /// `offset` or `center`. Jog wheels that step away from 64 use `center`.
+    #[serde(default)]
+    ticks: Option<String>,
+    /// Controller number of the low byte, when the fader sends two messages.
+    #[serde(default)]
+    fine: Option<u8>,
+    /// Hot-cue pad, numbered from 1.
+    #[serde(default)]
+    slot: Option<u8>,
+}
+
+impl Map {
+    pub fn parse(text: &str) -> Result<Self, String> {
+        let file: FileMap = toml::from_str(text).map_err(|err| err.to_string())?;
+        let mut binds = Vec::with_capacity(file.input.len());
+        for bind in file.input {
+            binds.push(bind.into_bind()?);
+        }
+        if file.name.is_empty() || file.port.is_empty() {
+            return Err("a mapping needs a name and a match string".into());
+        }
+        Ok(Self {
+            name: file.name,
+            port: file.port,
+            binds,
+        })
+    }
+
+    pub fn matches_port(&self, port_name: &str) -> bool {
+        port_name.to_lowercase().contains(&self.port.to_lowercase())
+    }
+}
+
+impl FromStr for Map {
+    type Err = String;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        Self::parse(text)
+    }
+}
+
+impl FileBind {
+    fn into_bind(self) -> Result<Bind, String> {
+        let message = match self.message.as_str() {
+            "note" => MessageKind::Note,
+            "cc" => MessageKind::Control,
+            other => return Err(format!("unknown message \"{other}\"")),
+        };
+        if !(1..=16).contains(&self.channel) {
+            return Err(format!("MIDI channel {} is not 1..=16", self.channel));
+        }
+        let action = Action::parse(&self.action)?;
+        let needs_deck = !matches!(action, Action::Crossfader);
+        let deck = match self.deck {
+            Some(deck) if deck >= 1 => deck - 1,
+            Some(deck) => return Err(format!("deck {deck} is not numbered from 1")),
+            None if needs_deck => return Err(format!("{} needs a deck", self.action)),
+            None => 0,
+        };
+        let edge = match self.edge.as_deref() {
+            None if matches!(action, Action::JogTouch) => Edge::Change,
+            None => Edge::Press,
+            Some("press") => Edge::Press,
+            Some("release") => Edge::Release,
+            Some("change") => Edge::Change,
+            Some(other) => return Err(format!("unknown edge \"{other}\"")),
+        };
+        let ticks = match self.ticks.as_deref() {
+            None | Some("offset") => TickMode::Offset,
+            Some("center") => TickMode::Center,
+            Some(other) => return Err(format!("unknown ticks \"{other}\"")),
+        };
+        if self.fine.is_some_and(|fine| fine > 127) {
+            return Err("fine controller number must be 0..=127".into());
+        }
+        let slot = match (&action, self.slot) {
+            (Action::HotCue, Some(slot)) if (1..=8).contains(&slot) => slot - 1,
+            (Action::HotCue, _) => return Err("hot-cue needs a slot from 1 to 8".into()),
+            _ => 0,
+        };
+        Ok(Bind {
+            message,
+            channel: self.channel - 1,
+            number: self.number,
+            deck,
+            action,
+            edge,
+            invert: self.invert,
+            range: self.range.unwrap_or(0.08),
+            scale: self.scale.unwrap_or(0.02),
+            sign: self.sign.unwrap_or(1),
+            ticks,
+            fine: self.fine,
+            slot,
+        })
+    }
+}
+
+impl Action {
+    fn parse(text: &str) -> Result<Self, String> {
+        Ok(match text {
+            "play" => Self::Play,
+            "cue" => Self::Cue,
+            "sync" => Self::Sync,
+            "sync-off" => Self::SyncOff,
+            "loop-in" => Self::LoopIn,
+            "loop-out" => Self::LoopOut,
+            "loop-exit" => Self::LoopExit,
+            "tempo" => Self::Tempo,
+            "crossfader" => Self::Crossfader,
+            "level" => Self::Level,
+            "jog-touch" => Self::JogTouch,
+            "jog-ticks" => Self::JogTicks,
+            "hot-cue" => Self::HotCue,
+            other => return Err(format!("unknown action \"{other}\"")),
+        })
+    }
+}
+
+struct Now<'a, P, T, G> {
+    playing: &'a P,
+    tempo: &'a T,
+    gain: &'a G,
+    crossfader: f64,
+}
+
+/// Mapping state that lives across messages: which platters are held, and
+/// which faders have caught the engine.
+#[derive(Debug)]
+pub struct Session {
+    map: Map,
+    touch: Vec<bool>,
+    takeover: Vec<Takeover>,
+    /// Last high and low bytes of each 14-bit fader.
+    high: Vec<u8>,
+    low: Vec<u8>,
+}
+
+impl Session {
+    pub fn new(map: Map) -> Self {
+        let count = map.binds.len();
+        let takeover = vec![Takeover::default(); count];
+        Self {
+            map,
+            touch: vec![false; 4],
+            takeover,
+            high: vec![64; count],
+            low: vec![0; count],
+        }
+    }
+
+    pub fn map(&self) -> &Map {
+        &self.map
+    }
+
+    /// `playing` and `tempo` describe the engine right now. `tempo` is the
+    /// fader (1.0 is the recorded speed), not the scratch rate.
+    pub fn handle(
+        &mut self,
+        message: MidiMessage,
+        playing: impl Fn(u8) -> bool,
+        tempo: impl Fn(u8) -> f64,
+        gain: impl Fn(u8) -> f64,
+        crossfader: f64,
+    ) -> Vec<Output> {
+        let mut outputs = Vec::new();
+        for index in 0..self.map.binds.len() {
+            if !self.matches(index, message) {
+                continue;
+            }
+            let bind = self.map.binds[index].clone();
+            let now = Now {
+                playing: &playing,
+                tempo: &tempo,
+                gain: &gain,
+                crossfader,
+            };
+            if let Some(output) = self.fire(index, &bind, message, &now) {
+                outputs.push(output);
+            }
+        }
+        outputs
+    }
+
+    fn matches(&self, index: usize, message: MidiMessage) -> bool {
+        let bind = &self.map.binds[index];
+        let number = message.number();
+        let number_ok = bind.number == number || bind.fine == Some(number);
+        if bind.channel != message.channel() || !number_ok {
+            return false;
+        }
+        matches!(
+            (bind.message, message),
+            (MessageKind::Note, MidiMessage::Note { .. })
+                | (MessageKind::Control, MidiMessage::Control { .. })
+        )
+    }
+
+    fn fire(
+        &mut self,
+        index: usize,
+        bind: &Bind,
+        message: MidiMessage,
+        now: &Now<impl Fn(u8) -> bool, impl Fn(u8) -> f64, impl Fn(u8) -> f64>,
+    ) -> Option<Output> {
+        let pressed = match message {
+            MidiMessage::Note { velocity, .. } => velocity > 0,
+            MidiMessage::Control { .. } => true,
+        };
+        let edge_ok = match bind.edge {
+            Edge::Press => pressed,
+            Edge::Release => !pressed,
+            Edge::Change => true,
+        };
+        if !edge_ok && !matches!(bind.action, Action::JogTouch) {
+            return None;
+        }
+
+        let deck = bind.deck;
+        let command = match bind.action {
+            Action::Play if (now.playing)(deck) => Command::Pause,
+            Action::Play => Command::Play,
+            Action::Cue if (now.playing)(deck) => Command::JumpCue(CueSlot::Main),
+            Action::Cue => Command::SetCue(CueSlot::Main),
+            Action::HotCue if (now.playing)(deck) => Command::JumpCue(CueSlot::Hot(bind.slot)),
+            Action::HotCue => Command::SetCue(CueSlot::Hot(bind.slot)),
+            Action::Sync => Command::Sync,
+            Action::SyncOff => Command::SyncOff,
+            Action::LoopIn => Command::LoopIn,
+            Action::LoopOut => Command::LoopOut,
+            Action::LoopExit => Command::ClearLoop,
+            Action::JogTouch => {
+                self.touch_mut(deck);
+                self.touch[deck as usize] = pressed;
+                return Some(Output::Deck {
+                    deck,
+                    command: if pressed {
+                        Command::Scratch(0.0)
+                    } else {
+                        Command::ScratchRelease
+                    },
+                });
+            }
+            Action::JogTicks => {
+                let ticks = match message {
+                    MidiMessage::Control { value, .. } => match bind.ticks {
+                        TickMode::Offset => relative_ticks(value),
+                        TickMode::Center => centered_ticks(value),
+                    },
+                    MidiMessage::Note { .. } if pressed => bind.sign,
+                    _ => 0,
+                };
+                if ticks == 0 {
+                    return None;
+                }
+                let rate = ticks as f64 * bind.scale;
+                // A free wheel is a nudge, so one tick is a quarter of the
+                // scratch rate for the same movement.
+                let command = if self.touched(deck) || !((now.playing)(deck)) {
+                    Command::Scratch(rate)
+                } else {
+                    Command::Jog(rate * 0.25)
+                };
+                return Some(Output::Deck { deck, command });
+            }
+            Action::Tempo => {
+                let MidiMessage::Control { number, value, .. } = message else {
+                    return None;
+                };
+                let hardware = self.fader_position(index, bind, number, value)?;
+                let engine = tempo_throw((now.tempo)(deck), bind.range, bind.invert);
+                if !self.takeover[index].accept(hardware, engine) {
+                    return None;
+                }
+                return Some(Output::Deck {
+                    deck,
+                    command: Command::SetTempo(tempo_from_throw(hardware, bind.range, bind.invert)),
+                });
+            }
+            Action::Level => {
+                let MidiMessage::Control { number, value, .. } = message else {
+                    return None;
+                };
+                let mut hardware = self.fader_position(index, bind, number, value)?;
+                if bind.invert {
+                    hardware = 1.0 - hardware;
+                }
+                if !self.takeover[index].accept(hardware, (now.gain)(deck).clamp(0.0, 1.0)) {
+                    return None;
+                }
+                return Some(Output::Deck {
+                    deck,
+                    command: Command::SetGain(hardware as f32),
+                });
+            }
+            Action::Crossfader => {
+                let MidiMessage::Control { number, value, .. } = message else {
+                    return None;
+                };
+                let mut hardware = self.fader_position(index, bind, number, value)?;
+                if bind.invert {
+                    hardware = 1.0 - hardware;
+                }
+                if !self.takeover[index].accept(hardware, now.crossfader.clamp(0.0, 1.0)) {
+                    return None;
+                }
+                return Some(Output::Crossfader(hardware as f32));
+            }
+        };
+        Some(Output::Deck { deck, command })
+    }
+
+    /// A plain fader is `value / 127`. A 14-bit fader waits for its low byte,
+    /// then uses both. The high byte alone changes nothing.
+    fn fader_position(&mut self, index: usize, bind: &Bind, number: u8, value: u8) -> Option<f64> {
+        if bind.fine.is_none() {
+            return Some(f64::from(value) / 127.0);
+        }
+        if number == bind.number {
+            self.high[index] = value;
+            return None;
+        }
+        self.low[index] = value;
+        let wide = (u16::from(self.high[index]) << 7) | u16::from(self.low[index]);
+        Some(f64::from(wide) / 16383.0)
+    }
+
+    fn touched(&self, deck: u8) -> bool {
+        self.touch.get(deck as usize).copied().unwrap_or(false)
+    }
+
+    fn touch_mut(&mut self, deck: u8) {
+        if deck as usize >= self.touch.len() {
+            self.touch.resize(deck as usize + 1, false);
+        }
+    }
+}
+
+fn tempo_from_throw(hardware: f64, range: f64, invert: bool) -> f64 {
+    let throw = if invert { 1.0 - hardware } else { hardware };
+    1.0 + (throw - 0.5) * 2.0 * range
+}
+
+fn tempo_throw(tempo: f64, range: f64, invert: bool) -> f64 {
+    if range <= 0.0 {
+        return 0.5;
+    }
+    let throw = ((tempo - 1.0) / (2.0 * range) + 0.5).clamp(0.0, 1.0);
+    if invert {
+        1.0 - throw
+    } else {
+        throw
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const MAP: &str = r#"
+name = "Test deck"
+match = "TEST"
+
+[[input]]
+message = "note"
+channel = 1
+number = 11
+deck = 1
+action = "play"
+
+[[input]]
+message = "note"
+channel = 1
+number = 12
+deck = 1
+action = "cue"
+
+[[input]]
+message = "cc"
+channel = 1
+number = 1
+deck = 1
+action = "tempo"
+invert = true
+range = 0.08
+
+[[input]]
+message = "cc"
+channel = 1
+number = 8
+action = "crossfader"
+
+[[input]]
+message = "note"
+channel = 1
+number = 20
+deck = 2
+action = "jog-touch"
+
+[[input]]
+message = "cc"
+channel = 1
+number = 21
+deck = 2
+action = "jog-ticks"
+scale = 0.02
+"#;
+
+    fn session() -> Session {
+        Session::new(Map::parse(MAP).unwrap())
+    }
+
+    #[test]
+    fn play_toggles_and_a_paused_cue_stores_the_playhead() {
+        let mut session = session();
+        let outputs = session.handle(
+            MidiMessage::Note {
+                channel: 0,
+                note: 11,
+                velocity: 127,
+            },
+            |_| false,
+            |_| 1.0,
+            |_| 1.0,
+            0.5,
+        );
+        assert_eq!(
+            outputs,
+            vec![Output::Deck {
+                deck: 0,
+                command: Command::Play
+            }]
+        );
+        let outputs = session.handle(
+            MidiMessage::Note {
+                channel: 0,
+                note: 12,
+                velocity: 127,
+            },
+            |_| false,
+            |_| 1.0,
+            |_| 1.0,
+            0.5,
+        );
+        assert_eq!(
+            outputs,
+            vec![Output::Deck {
+                deck: 0,
+                command: Command::SetCue(CueSlot::Main)
+            }]
+        );
+    }
+
+    #[test]
+    fn pioneer_tempo_up_is_slower_and_waits_for_takeover() {
+        let mut session = session();
+        let quiet = session.handle(
+            MidiMessage::Control {
+                channel: 0,
+                number: 1,
+                value: 127,
+            },
+            |_| false,
+            |_| 1.0,
+            |_| 1.0,
+            0.5,
+        );
+        assert!(quiet.is_empty(), "a fader parked at the end must not jump");
+
+        let caught = session.handle(
+            MidiMessage::Control {
+                channel: 0,
+                number: 1,
+                value: 64,
+            },
+            |_| false,
+            |_| 1.0,
+            |_| 1.0,
+            0.5,
+        );
+        let Output::Deck {
+            command: Command::SetTempo(tempo),
+            ..
+        } = caught[0]
+        else {
+            panic!("expected a tempo, got {caught:?}");
+        };
+        // Invert: hardware centre stays 1.0. Hardware 0 is the fast end.
+        assert!((tempo - 1.0).abs() < 0.02, "{tempo}");
+    }
+
+    #[test]
+    fn a_tempo_fader_waits_for_its_low_byte() {
+        let mut session = Session::new(
+            Map::parse(
+                r#"
+name = "Tempo"
+match = "TEST"
+
+[[input]]
+message = "cc"
+channel = 1
+number = 0
+deck = 1
+action = "tempo"
+fine = 32
+range = 0.08
+"#,
+            )
+            .unwrap(),
+        );
+        let high = session.handle(
+            MidiMessage::Control {
+                channel: 0,
+                number: 0,
+                value: 127,
+            },
+            |_| false,
+            |_| 1.0,
+            |_| 1.0,
+            0.5,
+        );
+        assert!(high.is_empty());
+        // Catch the fader at the centre before the far end, or soft takeover drops it.
+        let _ = session.handle(
+            MidiMessage::Control {
+                channel: 0,
+                number: 0,
+                value: 64,
+            },
+            |_| false,
+            |_| 1.0,
+            |_| 1.0,
+            0.5,
+        );
+        let _ = session.handle(
+            MidiMessage::Control {
+                channel: 0,
+                number: 32,
+                value: 0,
+            },
+            |_| false,
+            |_| 1.0,
+            |_| 1.0,
+            0.5,
+        );
+        let _ = session.handle(
+            MidiMessage::Control {
+                channel: 0,
+                number: 0,
+                value: 127,
+            },
+            |_| false,
+            |_| 1.0,
+            |_| 1.0,
+            0.5,
+        );
+        let full = session.handle(
+            MidiMessage::Control {
+                channel: 0,
+                number: 32,
+                value: 127,
+            },
+            |_| false,
+            |_| 1.0,
+            |_| 1.0,
+            0.5,
+        );
+        let Output::Deck {
+            command: Command::SetTempo(tempo),
+            ..
+        } = full[0]
+        else {
+            panic!("expected a tempo, got {full:?}");
+        };
+        assert!((tempo - 1.08).abs() < 0.001, "{tempo}");
+    }
+
+    #[test]
+    fn a_touched_platter_scratches_and_a_free_wheel_nudges() {
+        let mut session = session();
+        let down = session.handle(
+            MidiMessage::Note {
+                channel: 0,
+                note: 20,
+                velocity: 127,
+            },
+            |_| true,
+            |_| 1.0,
+            |_| 1.0,
+            0.5,
+        );
+        assert_eq!(
+            down,
+            vec![Output::Deck {
+                deck: 1,
+                command: Command::Scratch(0.0)
+            }]
+        );
+        let scratch = session.handle(
+            MidiMessage::Control {
+                channel: 0,
+                number: 21,
+                value: 1,
+            },
+            |_| true,
+            |_| 1.0,
+            |_| 1.0,
+            0.5,
+        );
+        assert_eq!(
+            scratch,
+            vec![Output::Deck {
+                deck: 1,
+                command: Command::Scratch(0.02)
+            }]
+        );
+        let _ = session.handle(
+            MidiMessage::Note {
+                channel: 0,
+                note: 20,
+                velocity: 0,
+            },
+            |_| true,
+            |_| 1.0,
+            |_| 1.0,
+            0.5,
+        );
+        let nudge = session.handle(
+            MidiMessage::Control {
+                channel: 0,
+                number: 21,
+                value: 127,
+            },
+            |_| true,
+            |_| 1.0,
+            |_| 1.0,
+            0.5,
+        );
+        assert_eq!(
+            nudge,
+            vec![Output::Deck {
+                deck: 1,
+                command: Command::Jog(-0.02 * 0.25)
+            }]
+        );
+    }
+
+    #[test]
+    fn the_shipped_flx4_file_parses_and_matches_the_port() {
+        let text = include_str!("../../../mappings/ddj-flx4.toml");
+        let map = Map::parse(text).expect("flx4 map");
+        assert!(map.matches_port("DDJ-FLX4"));
+        assert!(!map.matches_port("Speakers"));
+    }
+}

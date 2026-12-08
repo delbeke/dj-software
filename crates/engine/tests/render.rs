@@ -162,6 +162,62 @@ fn commands_seek_and_play_before_the_next_buffer() {
 }
 
 #[test]
+fn scratch_plays_the_record_at_the_platter_speed() {
+    let rate = 48_000;
+    let mut deck = Deck::new();
+    deck.load(sine(440.0, rate, rate * 4));
+    deck.set_key_lock(true);
+    deck.apply(Command::Scratch(2.0));
+
+    let out = render(&mut deck, 4_800, rate);
+    let sample = |index: usize| (2.0 * PI * 880.0 * index as f64 / rate as f64).sin() as f32;
+    assert!(
+        (out[10][0] - sample(10)).abs() < 1e-5,
+        "sample 10 should be the 880 Hz recording, got {}",
+        out[10][0]
+    );
+    // Decay runs once, after the buffer. A fade inside this call would miss.
+    assert!(
+        (out[4_000][0] - sample(4_000)).abs() < 1e-4,
+        "the buffer should stay at scratch speed, got {}",
+        out[4_000][0]
+    );
+}
+
+#[test]
+fn a_jog_tick_fades_back_to_the_fader() {
+    let rate = 48_000;
+    let mut deck = Deck::new();
+    deck.load(sine(440.0, rate, rate * 2));
+    deck.play();
+    deck.apply(Command::Jog(0.2));
+    assert!((deck.playback_tempo() - 1.2).abs() < 1e-9);
+
+    let _ = render(&mut deck, rate, rate);
+    assert!(
+        (deck.playback_tempo() - 1.0).abs() < 1e-3,
+        "jog should be gone after a second, tempo {}",
+        deck.playback_tempo()
+    );
+}
+
+#[test]
+fn a_reverse_scratch_wraps_inside_the_loop() {
+    let mut deck = Deck::new();
+    deck.load(sine(440.0, 48_000, 48_000));
+    assert!(deck.set_loop(1_000.0, 2_000.0));
+    deck.seek_frames(1_000.0);
+    deck.apply(Command::Scratch(-1.0));
+
+    let _ = render(&mut deck, 1, 48_000);
+    assert!(
+        (deck.position_frames() - 1_999.0).abs() < 1e-3,
+        "position {}",
+        deck.position_frames()
+    );
+}
+
+#[test]
 fn a_paused_deck_is_silent() {
     let mut deck = Deck::new();
     deck.load(sine(440.0, 48_000, 1_000));
