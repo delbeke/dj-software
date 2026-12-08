@@ -17,9 +17,12 @@ cargo run -p dj-host -- midi
 cargo run -p dj-host -- listen --port FLX4
 cargo run -p dj-host -- play path\to\track.flac --device FLX4
 cargo run -p dj-host -- mix path\to\a.flac path\to\b.flac --midi
+cargo run -p dj-host -- library scan path\to\music
+cargo run -p dj-host -- library analyse
+cargo run -p dj-host -- library list
 ```
 
-`play` and `mix` use the default output when `--device` is left off. Ctrl+C stops them. `--tempo` is a speed ratio and `--seek` is a start position in seconds. `midi` lists inputs. `listen` prints the messages a controller sends, which is how `mappings/ddj-flx4.toml` gets its note numbers. `mix --midi` plays two decks and applies that file.
+`play` and `mix` use the default output when `--device` is left off. Ctrl+C stops them. `--tempo` is a speed ratio and `--seek` is a start position in seconds. When the file is already in the catalogue, they load its grid and cues, and they store cue edits when playback stops. `midi` lists inputs. `listen` prints the messages a controller sends, which is how `mappings/ddj-flx4.toml` gets its note numbers. `mix --midi` plays two decks and applies that file. `library scan` reads a music folder into `dj-library.sqlite` in the working directory. `library analyse` stores a beat grid for each track that does not have one yet. `library list` prints what that file holds.
 
 Local clones used for the research sit in `vendor/` and are gitignored. Refresh them with `scripts/clone-research-repos.ps1`.
 

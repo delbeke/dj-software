@@ -6,6 +6,8 @@ Pieter is the only developer. Read [docs/direction.md](docs/direction.md), [docs
 
 Commit on `master`. Do not open a pull request, and do not create a branch just so the work can be reviewed. Push only when asked. Do not force-push or rewrite history that is already on GitHub.
 
+A finished block is committed on `master` before the next one starts. A branch that already holds its block stays there. `cursor/two-deck-mix` is the two-deck mix. The DDJ-FLX4 mapping is the commit after it on `master`.
+
 This is temporary. Pieter is the only developer. When someone else starts committing, switch back to pull requests: a branch per change, a review before it lands on `master`, and no direct commits to `master`.
 
 A commit message is one or two sentences about why the change exists. `cargo test` and `cargo clippy --workspace --all-targets -- -D warnings` should be clean before an engine commit.
@@ -32,6 +34,14 @@ Cues store the exact playhead. Quantize decides when a gesture fires, and a pres
 
 New behaviour needs an offline test: a sine for pitch and clicks, a loop that does not click, a late cue that does not seek early, sync that does not jump on every buffer.
 
+## Library
+
+A track is the audio hash and the metadata for those bytes. A location is a library root plus a relative path. Moving a music folder changes the root. A renamed file is found again by the hash. The hash covers the audio payload, so rewriting tags keeps the track and a re-encode starts a new one. Modification time can skip a rehash; it is not the identity.
+
+The host runs the analyser and writes the grid back. The library crate does not decode, and the analyser does not open the database. That batch estimate is too slow for a real library. Speed it up in a later pass, and do not block the library or the screen on it.
+
+When a file under a library root is played, the host copies the stored grid and the main and hot cues onto the deck before the callback starts, and writes those cues back after the sound card stops. The callback does not open the database. Saved loops stay stored and are not armed on load. A flexible grid is not written back from the deck: the deck only has one tempo and a first beat.
+
 ## What is not built yet
 
-Do not start the next block unless asked. The order already agreed is the DDJ-FLX4 with no UI, then the SQLite library, then the Tauri screen, then the lighting OSC feed. The screen does not draw a play button or a fake mixer. Mappings are written from the hardware, not from the vendor trees.
+Do not start the next block unless asked. The DDJ-FLX4 map is in. The current block is the SQLite library, then the Tauri screen, then the lighting OSC feed. The screen does not draw a play button or a fake mixer. Mappings are written from the hardware, not from the vendor trees.

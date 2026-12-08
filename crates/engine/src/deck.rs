@@ -534,6 +534,14 @@ impl Deck {
         self.store_cue(slot, self.position);
     }
 
+    /// Put a cue at an exact source frame. Quantize does not move it.
+    /// This is how a stored catalogue cue comes back onto the deck.
+    pub fn restore_cue(&mut self, slot: CueSlot, position: f64) {
+        if position.is_finite() && position >= 0.0 {
+            self.store_cue(slot, position);
+        }
+    }
+
     fn store_cue(&mut self, slot: CueSlot, position: f64) {
         match slot {
             CueSlot::Main => self.main_cue = Some(position),
@@ -739,4 +747,26 @@ fn read_linear(audio: &Audio, position: f64) -> [f32; 2] {
 
 fn lerp(a: [f32; 2], b: [f32; 2], t: f32) -> [f32; 2] {
     [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::audio::Audio;
+    use crate::command::CueSlot;
+
+    #[test]
+    fn a_restored_cue_keeps_the_exact_frame() {
+        let mut deck = Deck::new();
+        deck.load(Audio {
+            sample_rate: 48_000,
+            frames: vec![[0.0, 0.0]; 100],
+        });
+        deck.restore_cue(CueSlot::Main, 12.25);
+        deck.restore_cue(CueSlot::Hot(3), 40.0);
+        deck.restore_cue(CueSlot::Hot(3), f64::NAN);
+        assert_eq!(deck.cue(CueSlot::Main), Some(12.25));
+        assert_eq!(deck.cue(CueSlot::Hot(3)), Some(40.0));
+        assert_eq!(deck.position_frames(), 0.0);
+    }
 }

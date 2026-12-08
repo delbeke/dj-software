@@ -1,0 +1,12 @@
+[package]
+name = "dj-library"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "SQLite catalogue. The engine never opens the database."
+
+[dependencies]
+rusqlite.workspace = true
+blake3.workspace = true
+symphonia.workspace = true

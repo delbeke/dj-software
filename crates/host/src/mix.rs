@@ -113,6 +113,13 @@ pub fn mix(options: &MixOptions) -> Result<(), HostError> {
     let mut engine = Engine::new(output_rate);
     engine.deck_mut(0).expect("deck 0").load(left.audio);
     engine.deck_mut(1).expect("deck 1").load(right.audio);
+    let db = crate::library::database_path(None);
+    if let Some(deck) = engine.deck_mut(0) {
+        crate::library::recall(deck, &db, &options.paths[0]);
+    }
+    if let Some(deck) = engine.deck_mut(1) {
+        crate::library::recall(deck, &db, &options.paths[1]);
+    }
     engine.apply(0, Command::Play);
     engine.apply(1, Command::Play);
 
@@ -165,12 +172,22 @@ pub fn mix(options: &MixOptions) -> Result<(), HostError> {
     let finished_cb = Arc::clone(&finished);
     let errors_cb = Arc::clone(&errors);
     let live_cb = Arc::clone(&live);
+    let cues = [
+        Arc::new(crate::library::CueMirror::new()),
+        Arc::new(crate::library::CueMirror::new()),
+    ];
+    let cues_cb = [Arc::clone(&cues[0]), Arc::clone(&cues[1])];
 
     let stream = device
         .build_output_stream(
             &config,
             move |data: &mut [f32], _: &cpal::OutputCallbackInfo| {
                 render_engine(&mut engine, &mut consumer, data, channels);
+                for (index, mirror) in cues_cb.iter().enumerate() {
+                    if let Some(deck) = engine.deck(index) {
+                        mirror.publish(deck);
+                    }
+                }
                 live_cb.publish(&engine);
                 let done = (0..engine.deck_count()).all(|index| {
                     let Some(deck) = engine.deck(index) else {
@@ -216,7 +233,13 @@ pub fn mix(options: &MixOptions) -> Result<(), HostError> {
         let _ = io::stdout().flush();
     }
     println!();
+    drop(stream);
     drop(midi);
+    for (index, mirror) in cues.iter().enumerate() {
+        if let Some(stored) = mirror.load() {
+            crate::library::remember(&stored, &db, &options.paths[index]);
+        }
+    }
 
     let xruns = errors.load(Ordering::Relaxed);
     if xruns > 0 {

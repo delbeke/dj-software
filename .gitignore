@@ -3,3 +3,10 @@ vendor/
 
 # Rust build output
 /target/
+
+# Personal catalogue. Paths, tags, and cues stay on this machine.
+*.sqlite
+*.sqlite3
+*.sqlite-journal
+*.sqlite-wal
+*.sqlite-shm

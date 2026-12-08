@@ -14,6 +14,8 @@ path = "src/main.rs"
 dj-protocol = { workspace = true }
 dj-engine = { workspace = true }
 dj-controllers = { workspace = true }
+dj-library = { workspace = true }
+dj-analyser = { workspace = true }
 cpal.workspace = true
 rtrb.workspace = true
 ctrlc.workspace = true

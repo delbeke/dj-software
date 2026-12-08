@@ -23,6 +23,15 @@ fn main() {
         dj_host::CommandLine::Listen(options) => dj_host::listen(&options),
         dj_host::CommandLine::Play(options) => dj_host::play(&options),
         dj_host::CommandLine::Mix(options) => dj_host::mix(&options),
+        dj_host::CommandLine::Library(dj_host::LibraryCommand::Scan { folder, db }) => {
+            dj_host::library_scan(&db, &folder).map(|_| ())
+        }
+        dj_host::CommandLine::Library(dj_host::LibraryCommand::Analyse { db }) => {
+            dj_host::library_analyse(&db).map(|_| ())
+        }
+        dj_host::CommandLine::Library(dj_host::LibraryCommand::List { db }) => {
+            dj_host::library_list(&db)
+        }
     };
     if let Err(err) = result {
         eprintln!("{err}");

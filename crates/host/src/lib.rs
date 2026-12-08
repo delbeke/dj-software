@@ -1,6 +1,7 @@
 //! The host process. It decodes a file on this thread, then hands the deck to
 //! the sound card. Playback commands cross over a wait-free queue.
 
+mod library;
 mod midi;
 mod mix;
 mod output;
@@ -18,6 +19,7 @@ use cpal::{SampleFormat, SampleRate, StreamConfig, SupportedStreamConfig};
 use dj_engine::{decode, Command, Deck};
 use rtrb::RingBuffer;
 
+pub use library::{analyse as library_analyse, list as library_list, scan as library_scan};
 pub use midi::{listen, print_midi_inputs};
 pub use mix::mix;
 pub use output::render_callback;
@@ -28,11 +30,18 @@ dj-host midi
 dj-host listen [--port <name>]
 dj-host play <file> [--device <name>] [--tempo <ratio>] [--seek <seconds>]
 dj-host mix <file-a> <file-b> [--device <name>] [--midi] [--port <name>] [--map <file>]
+dj-host library scan <folder> [--db <file>]
+dj-host library analyse [--db <file>]
+dj-host library list [--db <file>]
 
 play and mix use the default output, or the device whose name contains
 <name>. midi lists inputs. listen prints messages so a mapping can be filled
 in. mix plays two decks and, with --midi, applies the mapping (the DDJ-FLX4
-file when --map is left off). Ctrl+C stops playback.";
+file when --map is left off). Ctrl+C stops playback. A file that is already
+in the catalogue starts with its grid and cues, and cue edits are stored
+when playback stops. library scan reads a music folder into the catalogue.
+library analyse stores a beat grid for tracks that do not have one yet. The
+database is dj-library.sqlite in the working directory when --db is left off.";
 
 pub fn version_line() -> String {
     format!(
@@ -51,6 +60,14 @@ pub enum CommandLine {
     Listen(ListenOptions),
     Play(PlayOptions),
     Mix(MixOptions),
+    Library(LibraryCommand),
+}
+
+#[derive(Debug)]
+pub enum LibraryCommand {
+    Scan { folder: PathBuf, db: PathBuf },
+    Analyse { db: PathBuf },
+    List { db: PathBuf },
 }
 
 #[derive(Debug)]
@@ -89,6 +106,7 @@ pub enum HostError {
     Midi(String),
     Map(String),
     UnknownMidi { query: String, names: Vec<String> },
+    Library(String),
 }
 
 impl std::fmt::Display for HostError {
@@ -117,6 +135,7 @@ impl std::fmt::Display for HostError {
                 }
                 Ok(())
             }
+            HostError::Library(err) => write!(f, "{err}"),
         }
     }
 }
@@ -134,6 +153,7 @@ pub fn parse(args: &[String]) -> Result<CommandLine, HostError> {
         "listen" => Ok(CommandLine::Listen(parse_listen(&args[1..])?)),
         "play" => Ok(CommandLine::Play(parse_play(&args[1..])?)),
         "mix" => Ok(CommandLine::Mix(parse_mix(&args[1..])?)),
+        "library" => Ok(CommandLine::Library(parse_library(&args[1..])?)),
         other => Err(HostError::Usage(format!("unknown command \"{other}\""))),
     }
 }
@@ -227,6 +247,54 @@ fn parse_mix(args: &[String]) -> Result<MixOptions, HostError> {
     })
 }
 
+fn parse_library(args: &[String]) -> Result<LibraryCommand, HostError> {
+    let Some(action) = args.first().map(String::as_str) else {
+        return Err(HostError::Usage(
+            "library needs scan, analyse, or list".into(),
+        ));
+    };
+    let mut db = None;
+    let mut folder = None;
+    let mut rest = args[1..].iter();
+    while let Some(arg) = rest.next() {
+        match arg.as_str() {
+            "--db" => db = Some(PathBuf::from(next_value(&mut rest, "--db")?)),
+            other if other.starts_with('-') => {
+                return Err(HostError::Usage(format!("unknown flag \"{other}\"")));
+            }
+            other => {
+                if folder.is_some() {
+                    return Err(HostError::Usage("library scan takes one folder".into()));
+                }
+                folder = Some(PathBuf::from(other));
+            }
+        }
+    }
+    let db = library::database_path(db);
+    match action {
+        "scan" => {
+            let folder =
+                folder.ok_or_else(|| HostError::Usage("library scan needs a folder".into()))?;
+            Ok(LibraryCommand::Scan { folder, db })
+        }
+        "analyse" => {
+            if folder.is_some() {
+                return Err(HostError::Usage("library analyse takes no folder".into()));
+            }
+            Ok(LibraryCommand::Analyse { db })
+        }
+        "list" => {
+            if folder.is_some() {
+                return Err(HostError::Usage("library list takes no folder".into()));
+            }
+            Ok(LibraryCommand::List { db })
+        }
+        other => Err(HostError::Usage(format!(
+            "unknown library command \"{other}\""
+        ))),
+    }
+}
+
 fn next_value(args: &mut std::slice::Iter<'_, String>, flag: &str) -> Result<String, HostError> {
     args.next()
         .cloned()
@@ -270,6 +338,11 @@ pub fn play(options: &PlayOptions) -> Result<(), HostError> {
 
     let mut deck = Deck::new();
     deck.load(audio);
+    if library::recall(&mut deck, &library::database_path(None), &options.path) {
+        if let Some(grid) = deck.grid() {
+            println!("{:.1} bpm", grid.bpm);
+        }
+    }
 
     let host = cpal::default_host();
     let device = find_device(&host, options.device.as_deref())?;
@@ -282,18 +355,21 @@ pub fn play(options: &PlayOptions) -> Result<(), HostError> {
     let (mut producer, mut consumer) = RingBuffer::new(32);
     push(&mut producer, options, sample_rate)?;
 
+    let cues = Arc::new(library::CueMirror::new());
     let finished = Arc::new(AtomicBool::new(false));
     let position = Arc::new(AtomicU64::new(0));
     let errors = Arc::new(AtomicU64::new(0));
     let finished_cb = Arc::clone(&finished);
     let position_cb = Arc::clone(&position);
     let errors_cb = Arc::clone(&errors);
+    let cues_cb = Arc::clone(&cues);
 
     let stream = device
         .build_output_stream(
             &config,
             move |data: &mut [f32], _: &cpal::OutputCallbackInfo| {
                 render_callback(&mut deck, &mut consumer, data, channels, output_rate);
+                cues_cb.publish(&deck);
                 position_cb.store(deck.position_frames().to_bits(), Ordering::Relaxed);
                 let at_end = deck.duration_frames() > 0.0
                     && deck.position_frames() >= deck.duration_frames()
@@ -332,6 +408,10 @@ pub fn play(options: &PlayOptions) -> Result<(), HostError> {
         let _ = io::stdout().flush();
     }
     println!();
+    drop(stream);
+    if let Some(stored) = cues.load() {
+        library::remember(&stored, &library::database_path(None), &options.path);
+    }
 
     let xruns = errors.load(Ordering::Relaxed);
     if xruns > 0 {
@@ -464,5 +544,27 @@ mod tests {
         assert_eq!(options.device.as_deref(), Some("Speakers"));
         assert_eq!(options.paths[0], PathBuf::from("a.flac"));
         assert_eq!(options.paths[1], PathBuf::from("b.flac"));
+    }
+
+    #[test]
+    fn library_scan_takes_a_folder_and_an_optional_database() {
+        let args = vec![
+            "library".into(),
+            "scan".into(),
+            "--db".into(),
+            "booth.sqlite".into(),
+            "D:\\Music".into(),
+        ];
+        let CommandLine::Library(LibraryCommand::Scan { folder, db }) = parse(&args).unwrap()
+        else {
+            panic!("expected library scan");
+        };
+        assert_eq!(folder, PathBuf::from("D:\\Music"));
+        assert_eq!(db, PathBuf::from("booth.sqlite"));
+        let listed = parse(&["library".into(), "list".into()]).unwrap();
+        let CommandLine::Library(LibraryCommand::List { db }) = listed else {
+            panic!("expected library list");
+        };
+        assert_eq!(db, PathBuf::from("dj-library.sqlite"));
     }
 }
