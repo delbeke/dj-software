@@ -2,6 +2,15 @@
 //! else only pushes them onto a queue. Keeping the enum `Copy` means the
 //! queue never allocates.
 
+/// Which stored point a cue command talks about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CueSlot {
+    /// The place a deck returns to, and the place start-on-next-cue launches from.
+    Main,
+    /// One of the eight performance pads.
+    Hot(u8),
+}
+
 /// One change to apply at the start of the next audio buffer.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Command {
@@ -10,5 +19,36 @@ pub enum Command {
     /// Jump to this position in source frames.
     SeekFrames(f64),
     /// Source seconds per output second. `1.0` is the recorded speed.
+    /// This is the fader. Sync may rewrite it when the deck engages.
     SetTempo(f64),
+    /// When on, a tempo other than 1 keeps the recorded pitch.
+    SetKeyLock(bool),
+    /// Store the playhead in `slot`. The sample saved is the playhead itself.
+    /// Quantize decides *when* a late press is accepted, not a later rewrite.
+    SetCue(CueSlot),
+    /// Jump to the cue in `slot`. A press in the second half of the division
+    /// waits for that boundary.
+    JumpCue(CueSlot),
+    ClearCue(CueSlot),
+    /// Remember a loop start at the playhead, snapped when loop-in quantize is on.
+    LoopIn,
+    /// Close the loop at the playhead and enable it.
+    LoopOut,
+    ClearLoop,
+    /// Hold a loop of this many beats. Release with [`Command::LoopRollRelease`].
+    LoopRoll(f64),
+    /// Drop the roll, seek back to where the track would have been, and do not
+    /// leave the roll's loop enabled.
+    LoopRollRelease,
+    /// Move by this many beats on the grid. Positive is later in the track.
+    BeatJump(f64),
+    /// Follow the master: one phase seek, then a small bend. The engine
+    /// chooses the master; applying this straight to a deck only marks it.
+    Sync,
+    SyncOff,
+    /// Temporary rate offset, for example `0.02` for two percent faster.
+    /// Sync stops correcting until [`Command::NudgeRelease`].
+    Nudge(f64),
+    NudgeRelease,
+    SetQuantize(crate::Quantize),
 }

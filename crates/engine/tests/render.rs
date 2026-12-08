@@ -69,6 +69,29 @@ fn normal_speed_copies_the_recording() {
 }
 
 #[test]
+fn key_lock_at_double_tempo_keeps_the_pitch() {
+    let rate = 48_000;
+    let mut deck = Deck::new();
+    deck.load(sine(440.0, rate, rate * 6));
+    deck.set_key_lock(true);
+    deck.set_tempo(2.0);
+    deck.play();
+
+    // The stretcher has a startup latency. Measure the settled part of the tone.
+    let out = render(&mut deck, rate * 2, rate);
+    let left: Vec<f32> = out[rate as usize / 2..]
+        .iter()
+        .map(|frame| frame[0])
+        .collect();
+    let at_440 = goertzel_power(&left, rate, 440.0);
+    let at_880 = goertzel_power(&left, rate, 880.0);
+    assert!(
+        at_440 > at_880 * 50.0 && at_440 > 1_000.0,
+        "key lock should stay at 440 Hz, 440={at_440} 880={at_880}"
+    );
+}
+
+#[test]
 fn double_tempo_doubles_the_frequency() {
     let rate = 48_000;
     let mut deck = Deck::new();

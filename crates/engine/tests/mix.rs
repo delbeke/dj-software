@@ -1,0 +1,272 @@
+//! Two decks, heard from the outside: a buffer in, a buffer out.
+
+use std::f64::consts::PI;
+
+use dj_engine::{phase_error, Audio, BeatGrid, Command, CueSlot, Deck, Engine, Playhead};
+
+fn tone(frequency: f64, sample_rate: u32, frames: u32) -> Audio {
+    let mut samples = Vec::with_capacity(frames as usize);
+    for i in 0..frames {
+        let value = (2.0 * PI * frequency * i as f64 / sample_rate as f64).sin() as f32;
+        samples.push([value, value]);
+    }
+    Audio {
+        sample_rate,
+        frames: samples,
+    }
+}
+
+fn silence(sample_rate: u32, frames: u32) -> Audio {
+    Audio {
+        sample_rate,
+        frames: vec![[0.0, 0.0]; frames as usize],
+    }
+}
+
+fn grid(bpm: f64) -> BeatGrid {
+    BeatGrid { bpm, origin: 0.0 }
+}
+
+#[test]
+fn the_crossfader_pans_between_the_two_decks() {
+    let rate = 48_000;
+    let mut engine = Engine::new(rate);
+    let source = tone(440.0, rate, rate);
+    engine.deck_mut(0).unwrap().load(source.clone());
+    engine.deck_mut(1).unwrap().load(silence(rate, rate));
+    engine.deck_mut(0).unwrap().play();
+    engine.deck_mut(1).unwrap().play();
+
+    engine.set_crossfader(0.0);
+    let mut left = vec![[0.0; 2]; 1_000];
+    engine.process(&mut left);
+    for (got, want) in left.iter().zip(source.frames.iter()) {
+        assert!((got[0] - want[0]).abs() < 1e-4, "{got:?} != {want:?}");
+    }
+
+    engine.set_crossfader(1.0);
+    let mut right = vec![[0.0; 2]; 1_000];
+    engine.process(&mut right);
+    assert!(right
+        .iter()
+        .all(|frame| frame[0].abs() < 1e-5 && frame[1].abs() < 1e-5));
+
+    engine.set_crossfader(0.5);
+    let mut centre = vec![[0.0; 2]; 200];
+    engine.process(&mut centre);
+    let expect = (PI as f32 / 4.0).cos();
+    let at = engine.deck(0).unwrap().position_frames() as usize - 200;
+    for (index, frame) in centre.iter().enumerate() {
+        let want = source.frames[at + index][0] * expect;
+        assert!((frame[0] - want).abs() < 1e-4, "centre mix");
+    }
+}
+
+#[test]
+fn a_cue_stores_the_playhead_and_a_late_press_waits() {
+    let rate = 48_000;
+    let mut deck = Deck::new();
+    deck.load(tone(440.0, rate, rate * 2));
+    deck.set_grid(Some(grid(120.0)));
+
+    deck.seek_frames(1_234.0);
+    deck.apply(Command::SetCue(CueSlot::Main));
+    assert_eq!(deck.cue(CueSlot::Main), Some(1_234.0));
+
+    deck.seek_frames(100.0);
+    deck.apply(Command::SetCue(CueSlot::Hot(0)));
+    deck.seek_frames(18_000.0);
+    deck.play();
+    deck.apply(Command::JumpCue(CueSlot::Hot(0)));
+    assert!(
+        (deck.position_frames() - 18_000.0).abs() < 1e-6,
+        "a press in the second half must not seek yet"
+    );
+
+    let mut early = vec![[0.0; 2]; 3_000];
+    deck.process(&mut early, rate);
+    assert!(
+        (deck.position_frames() - 21_000.0).abs() < 1.0,
+        "audio should keep running, position {}",
+        deck.position_frames()
+    );
+
+    let mut rest = vec![[0.0; 2]; 3_001];
+    deck.process(&mut rest, rate);
+    assert!(
+        (deck.position_frames() - 101.0).abs() < 2.0,
+        "the cue should land on the beat, position {}",
+        deck.position_frames()
+    );
+}
+
+#[test]
+fn a_loop_roll_returns_to_the_unheard_playhead() {
+    let rate = 48_000u32;
+    let beat = rate as f64 * 60.0 / 120.0;
+    let mut deck = Deck::new();
+    deck.load(tone(440.0, rate, rate * 4));
+    deck.set_grid(Some(grid(120.0)));
+    deck.play();
+    deck.apply(Command::LoopRoll(1.0));
+    assert!(deck.is_rolling());
+    assert!(deck.loop_region().is_some());
+
+    let mut out = vec![[0.0; 2]; (beat * 2.0) as usize];
+    deck.process(&mut out, rate);
+    deck.apply(Command::LoopRollRelease);
+    assert!(!deck.is_rolling());
+    assert!(
+        deck.loop_region().is_none(),
+        "the roll must not leave its loop behind"
+    );
+    assert!(
+        (deck.position_frames() - beat * 2.0).abs() < 2.0,
+        "position {}",
+        deck.position_frames()
+    );
+}
+
+#[test]
+fn sync_locks_double_time_once_then_bends() {
+    let rate = 48_000u32;
+    let mut engine = Engine::new(rate);
+    let audio = tone(220.0, rate, rate * 20);
+    engine.deck_mut(0).unwrap().load(audio.clone());
+    engine.deck_mut(1).unwrap().load(audio);
+    engine.deck_mut(0).unwrap().set_grid(Some(grid(70.0)));
+    engine.deck_mut(1).unwrap().set_grid(Some(grid(140.0)));
+    engine.deck_mut(0).unwrap().play();
+    engine.deck_mut(1).unwrap().play();
+
+    let beat = rate as f64 * 60.0 / 140.0;
+    engine.deck_mut(1).unwrap().seek_frames(0.3 * beat);
+    let before = engine.deck(1).unwrap().position_frames();
+    engine.set_master(Some(0));
+    engine.apply(1, Command::Sync);
+
+    let tempo = engine.deck(1).unwrap().tempo();
+    assert!(
+        (tempo - 1.0).abs() < 1e-6,
+        "140 against 70 stays at double-time, tempo {tempo}"
+    );
+    let moved = (engine.deck(1).unwrap().position_frames() - before).abs();
+    assert!(
+        moved <= beat * 0.5 + 1.0,
+        "engage seek {moved} was longer than half a beat"
+    );
+    let locked = phase_between(&engine);
+    assert!(locked.abs() < 0.02, "phase after engage {locked}");
+
+    let knocked = engine.deck(1).unwrap().position_frames() + 0.2 * beat;
+    engine.deck_mut(1).unwrap().seek_frames(knocked);
+    let drifted = phase_between(&engine).abs();
+    assert!(drifted > 0.1, "setup should actually be out of phase");
+
+    let cap = 256.0 * 1.03 + 2.0;
+    let chunks = rate as usize * 4 / 256;
+    for _ in 0..chunks {
+        let at = engine.deck(1).unwrap().position_frames();
+        let mut buffer = vec![[0.0; 2]; 256];
+        engine.process(&mut buffer);
+        let delta = (engine.deck(1).unwrap().position_frames() - at).abs();
+        assert!(delta < cap, "sync seeked during the bend, delta {delta}");
+    }
+    let settled = phase_between(&engine).abs();
+    assert!(
+        settled < drifted,
+        "bend should close the gap, start {drifted} end {settled}"
+    );
+
+    let at = engine.deck(1).unwrap().position_frames();
+    engine.apply(1, Command::Nudge(0.05));
+    let mut buffer = vec![[0.0; 2]; 1_000];
+    engine.process(&mut buffer);
+    let nudged = engine.deck(1).unwrap().position_frames() - at;
+    assert!(
+        (nudged - 1_050.0).abs() < 5.0,
+        "nudge should be five percent with sync standing aside, moved {nudged}"
+    );
+}
+
+#[test]
+fn start_on_next_cue_launches_the_other_deck() {
+    let rate = 48_000;
+    let mut engine = Engine::new(rate);
+    let audio = tone(440.0, rate, rate * 4);
+    engine.deck_mut(0).unwrap().load(audio.clone());
+    engine.deck_mut(1).unwrap().load(audio);
+    engine.deck_mut(0).unwrap().set_grid(Some(grid(120.0)));
+    engine.deck_mut(1).unwrap().set_grid(Some(grid(120.0)));
+
+    engine.deck_mut(0).unwrap().seek_frames(1_000.0);
+    engine
+        .deck_mut(0)
+        .unwrap()
+        .apply(Command::SetCue(CueSlot::Main));
+    engine.deck_mut(0).unwrap().seek_frames(0.0);
+    engine.deck_mut(0).unwrap().play();
+
+    engine.deck_mut(1).unwrap().seek_frames(500.0);
+    engine
+        .deck_mut(1)
+        .unwrap()
+        .apply(Command::SetCue(CueSlot::Main));
+    engine.deck_mut(1).unwrap().seek_frames(0.0);
+
+    engine.set_master(Some(0));
+    assert!(engine.arm_start_on_next_cue(1));
+
+    let mut early = vec![[0.0; 2]; 500];
+    engine.process(&mut early);
+    assert!(!engine.deck(1).unwrap().is_playing());
+
+    let mut later = vec![[0.0; 2]; 2_000];
+    engine.process(&mut later);
+    assert!(engine.deck(1).unwrap().is_playing());
+    assert!(engine.armed_deck().is_none());
+    assert!(engine.deck(1).unwrap().is_following());
+}
+
+#[test]
+fn a_play_press_in_the_second_half_waits_for_the_master() {
+    let rate = 48_000;
+    let mut engine = Engine::new(rate);
+    let audio = tone(440.0, rate, rate * 4);
+    engine.deck_mut(0).unwrap().load(audio.clone());
+    engine.deck_mut(1).unwrap().load(audio);
+    engine.deck_mut(0).unwrap().set_grid(Some(grid(120.0)));
+    engine.deck_mut(0).unwrap().seek_frames(18_000.0);
+    engine.deck_mut(0).unwrap().play();
+    engine.set_master(Some(0));
+
+    engine.apply(1, Command::Play);
+    assert!(!engine.deck(1).unwrap().is_playing());
+
+    let mut early = vec![[0.0; 2]; 5_000];
+    engine.process(&mut early);
+    assert!(!engine.deck(1).unwrap().is_playing());
+
+    let mut later = vec![[0.0; 2]; 2_000];
+    engine.process(&mut later);
+    assert!(engine.deck(1).unwrap().is_playing());
+}
+
+fn phase_between(engine: &Engine) -> f64 {
+    let leader = engine.deck(0).unwrap();
+    let follower = engine.deck(1).unwrap();
+    phase_error(
+        Playhead {
+            grid: &leader.grid().unwrap(),
+            position: leader.position_frames(),
+            tempo: leader.tempo(),
+            sample_rate: leader.sample_rate().unwrap(),
+        },
+        Playhead {
+            grid: &follower.grid().unwrap(),
+            position: follower.position_frames(),
+            tempo: follower.tempo(),
+            sample_rate: follower.sample_rate().unwrap(),
+        },
+    )
+}

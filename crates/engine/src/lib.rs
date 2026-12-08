@@ -5,9 +5,14 @@
 mod audio;
 mod command;
 mod deck;
+mod engine;
+mod grid;
+mod keylock;
 
 pub use audio::{decode, Audio, DecodeError};
-pub use command::Command;
+pub use command::{Command, CueSlot};
 pub use deck::Deck;
+pub use engine::Engine;
+pub use grid::{matched_tempo, phase_error, BeatGrid, Division, Playhead, Quantize};
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
