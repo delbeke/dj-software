@@ -1,0 +1,37 @@
+# Guidelines for agents
+
+Pieter is the only developer. Read [docs/direction.md](docs/direction.md), [docs/stack.md](docs/stack.md), and [docs/research/09-lessons.md](docs/research/09-lessons.md) before changing the engine. Those files are the product and the evidence. Do not restate them into new docs unless asked.
+
+## Saving work
+
+Commit on `master`. Do not open a pull request, and do not create a branch just so the work can be reviewed. Push only when asked. Do not force-push or rewrite history that is already on GitHub.
+
+This is temporary. Pieter is the only developer. When someone else starts committing, switch back to pull requests: a branch per change, a review before it lands on `master`, and no direct commits to `master`.
+
+A commit message is one or two sentences about why the change exists. `cargo test` and `cargo clippy --workspace --all-targets -- -D warnings` should be clean before an engine commit.
+
+## Licence
+
+The project is MIT. Dependencies must stay on the allow list in [docs/stack.md](docs/stack.md) and `deny.toml`: MIT, Apache-2.0, BSD, zlib, MPL-2.0. No GPL or AGPL dependency, including Rubber Band, Essentia, and JUCE's AGPL edition.
+
+`vendor/mixxx` and `vendor/opendj` are GPL research clones. They are gitignored. Paraphrase mechanisms and cite paths. Do not copy their source, shaders, controller XML, or JavaScript mappings into this tree.
+
+## Engine
+
+`dj-engine` renders into a buffer the caller provides. It does not open a sound card, a socket, or SQLite. `dj-host` opens the device.
+
+The audio callback is the only owner of playback:
+
+- Apply queued `Command`s at the start of the buffer. Commands stay `Copy`.
+- Do not allocate, lock, log, or send network traffic on the callback.
+- A miss is silence, not a wait.
+
+Tempo and pitch are different numbers. Key lock uses the overlap-add stretcher in `crates/engine/src/keylock.rs` when the tempo is away from 1 and inside 0.25×–4×. Unity tempo stays on the linear reader so a file plays back exactly. The Signalsmith crate needs libclang, which this machine does not have, so do not swap it in until that build is real.
+
+Cues store the exact playhead. Quantize decides when a gesture fires, and a press in the second half of the division waits. Sync seeks once on engage, then bends by at most 3%. A 140 BPM track following 70 stays at double-time.
+
+New behaviour needs an offline test: a sine for pitch and clicks, a loop that does not click, a late cue that does not seek early, sync that does not jump on every buffer.
+
+## What is not built yet
+
+Do not start the next block unless asked. The order already agreed is the DDJ-FLX4 with no UI, then the SQLite library, then the Tauri screen, then the lighting OSC feed. The screen does not draw a play button or a fake mixer. Mappings are written from the hardware, not from the vendor trees.
