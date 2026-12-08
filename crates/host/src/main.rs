@@ -1,11 +1,28 @@
-//! The host process. Today it only reports that the engine is linked. It will
-//! grow into the thing that reads the config and starts each block.
-
 fn main() {
-    println!(
-        "dj-host {} — engine {} — protocol {}",
-        env!("CARGO_PKG_VERSION"),
-        dj_engine::VERSION,
-        dj_protocol::PROTOCOL_VERSION
-    );
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let command = match dj_host::parse(&args) {
+        Ok(command) => command,
+        Err(err) => {
+            eprintln!("{err}");
+            if matches!(err, dj_host::HostError::Usage(_)) {
+                eprintln!();
+                eprintln!("{}", dj_host::USAGE);
+                std::process::exit(2);
+            }
+            std::process::exit(1);
+        }
+    };
+
+    let result = match command {
+        dj_host::CommandLine::Version => {
+            println!("{}", dj_host::version_line());
+            Ok(())
+        }
+        dj_host::CommandLine::Devices => dj_host::print_devices(),
+        dj_host::CommandLine::Play(options) => dj_host::play(&options),
+    };
+    if let Err(err) = result {
+        eprintln!("{err}");
+        std::process::exit(1);
+    }
 }

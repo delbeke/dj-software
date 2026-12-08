@@ -3,7 +3,7 @@
 
 use std::f64::consts::PI;
 
-use dj_engine::{decode, Audio, Deck};
+use dj_engine::{decode, Audio, Command, Deck};
 
 fn sine(frequency: f64, sample_rate: u32, frames: u32) -> Audio {
     let frames = frames as usize;
@@ -123,6 +123,19 @@ fn seeking_past_a_loop_clears_it() {
     deck.seek_frames(10_000.0);
     assert!(deck.loop_region().is_none());
     assert!((deck.position_frames() - 10_000.0).abs() < 1e-6);
+}
+
+#[test]
+fn commands_seek_and_play_before_the_next_buffer() {
+    let rate = 48_000;
+    let mut deck = Deck::new();
+    deck.load(sine(440.0, rate, rate));
+    deck.apply(Command::SeekFrames(12_000.0));
+    deck.apply(Command::SetTempo(1.0));
+    deck.apply(Command::Play);
+
+    let _out = render(&mut deck, 10, rate);
+    assert!((deck.position_frames() - 12_010.0).abs() < 1e-4);
 }
 
 #[test]

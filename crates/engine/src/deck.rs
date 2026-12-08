@@ -3,6 +3,7 @@
 //! The stretcher will split those later.
 
 use crate::audio::Audio;
+use crate::command::Command;
 
 /// How long the loop join is crossfaded, in seconds. Long enough to hide a
 /// splice, short enough that a one-beat loop still has a clean middle.
@@ -37,6 +38,17 @@ impl Deck {
         self.position = 0.0;
         self.playing = false;
         self.loop_region = None;
+    }
+
+    /// Apply a command from the audio thread. Callers outside that thread
+    /// enqueue the command instead of calling this.
+    pub fn apply(&mut self, command: Command) {
+        match command {
+            Command::Play => self.play(),
+            Command::Pause => self.pause(),
+            Command::SeekFrames(frames) => self.seek_frames(frames),
+            Command::SetTempo(tempo) => self.set_tempo(tempo),
+        }
     }
 
     pub fn play(&mut self) {

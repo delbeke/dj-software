@@ -12,8 +12,11 @@ The engine renders into a buffer and is tested without a sound card:
 
 ```sh
 cargo test
-cargo run -p dj-host
+cargo run -p dj-host -- devices
+cargo run -p dj-host -- play path\to\track.flac --device FLX4
 ```
+
+`play` uses the default output when `--device` is left off. Ctrl+C stops it. `--tempo` is a speed ratio and `--seek` is a start position in seconds.
 
 Local clones used for the research sit in `vendor/` and are gitignored. Refresh them with `scripts/clone-research-repos.ps1`.
 

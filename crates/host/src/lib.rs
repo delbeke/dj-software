@@ -1,0 +1,356 @@
+//! The host process. It decodes a file on this thread, then hands the deck to
+//! the sound card. Playback commands cross over a wait-free queue.
+
+mod output;
+
+use std::fs;
+use std::io::{self, Write};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Arc;
+use std::thread;
+use std::time::Duration;
+
+use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+use cpal::{SampleFormat, SampleRate, StreamConfig, SupportedStreamConfig};
+use dj_engine::{decode, Command, Deck};
+use rtrb::RingBuffer;
+
+pub use output::render_callback;
+
+pub const USAGE: &str = "\
+dj-host devices
+dj-host play <file> [--device <name>] [--tempo <ratio>] [--seek <seconds>]
+
+Plays a file through the default output, or through the device whose name
+contains <name> (for example \"FLX4\"). Ctrl+C stops playback.";
+
+pub fn version_line() -> String {
+    format!(
+        "dj-host {} — engine {} — protocol {}",
+        env!("CARGO_PKG_VERSION"),
+        dj_engine::VERSION,
+        dj_protocol::PROTOCOL_VERSION
+    )
+}
+
+#[derive(Debug)]
+pub enum CommandLine {
+    Version,
+    Devices,
+    Play(PlayOptions),
+}
+
+#[derive(Debug)]
+pub struct PlayOptions {
+    pub path: PathBuf,
+    pub device: Option<String>,
+    pub tempo: f64,
+    pub seek_seconds: f64,
+}
+
+#[derive(Debug)]
+pub enum HostError {
+    Usage(String),
+    Io(PathBuf, io::Error),
+    Decode(dj_engine::DecodeError),
+    NoDevice,
+    UnknownDevice { query: String, names: Vec<String> },
+    NotF32,
+    Queue,
+    Stream(String),
+}
+
+impl std::fmt::Display for HostError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            HostError::Usage(message) => write!(f, "{message}"),
+            HostError::Io(path, err) => write!(f, "{}: {err}", path.display()),
+            HostError::Decode(err) => write!(f, "{err}"),
+            HostError::NoDevice => write!(f, "no output device"),
+            HostError::UnknownDevice { query, names } => {
+                write!(f, "no output device matching \"{query}\"")?;
+                if !names.is_empty() {
+                    write!(f, ". Devices: {}", names.join(", "))?;
+                }
+                Ok(())
+            }
+            HostError::NotF32 => write!(f, "the output device has no f32 format"),
+            HostError::Queue => write!(f, "command queue is full"),
+            HostError::Stream(err) => write!(f, "{err}"),
+        }
+    }
+}
+
+impl std::error::Error for HostError {}
+
+pub fn parse(args: &[String]) -> Result<CommandLine, HostError> {
+    let Some(command) = args.first().map(String::as_str) else {
+        return Ok(CommandLine::Version);
+    };
+    match command {
+        "help" | "--help" | "-h" => Err(HostError::Usage(USAGE.into())),
+        "devices" => Ok(CommandLine::Devices),
+        "play" => Ok(CommandLine::Play(parse_play(&args[1..])?)),
+        other => Err(HostError::Usage(format!("unknown command \"{other}\""))),
+    }
+}
+
+fn parse_play(args: &[String]) -> Result<PlayOptions, HostError> {
+    let mut path = None;
+    let mut device = None;
+    let mut tempo = 1.0;
+    let mut seek_seconds = 0.0;
+    let mut rest = args.iter();
+    while let Some(arg) = rest.next() {
+        match arg.as_str() {
+            "--device" => {
+                device = Some(next_value(&mut rest, "--device")?);
+            }
+            "--tempo" => {
+                tempo = parse_number(&next_value(&mut rest, "--tempo")?, "tempo")?;
+                if tempo < 0.0 {
+                    return Err(HostError::Usage("tempo must be zero or positive".into()));
+                }
+            }
+            "--seek" => {
+                seek_seconds = parse_number(&next_value(&mut rest, "--seek")?, "seek")?;
+                if seek_seconds < 0.0 {
+                    return Err(HostError::Usage("seek must be zero or positive".into()));
+                }
+            }
+            other if other.starts_with('-') => {
+                return Err(HostError::Usage(format!("unknown flag \"{other}\"")));
+            }
+            other => {
+                if path.is_some() {
+                    return Err(HostError::Usage("play takes one file".into()));
+                }
+                path = Some(PathBuf::from(other));
+            }
+        }
+    }
+    let path = path.ok_or_else(|| HostError::Usage("play needs a file".into()))?;
+    Ok(PlayOptions {
+        path,
+        device,
+        tempo,
+        seek_seconds,
+    })
+}
+
+fn next_value(args: &mut std::slice::Iter<'_, String>, flag: &str) -> Result<String, HostError> {
+    args.next()
+        .cloned()
+        .ok_or_else(|| HostError::Usage(format!("{flag} needs a value")))
+}
+
+fn parse_number(text: &str, flag: &str) -> Result<f64, HostError> {
+    let value: f64 = text
+        .parse()
+        .map_err(|_| HostError::Usage(format!("{flag} must be a number")))?;
+    if value.is_finite() {
+        Ok(value)
+    } else {
+        Err(HostError::Usage(format!("{flag} must be a finite number")))
+    }
+}
+
+pub fn print_devices() -> Result<(), HostError> {
+    let host = cpal::default_host();
+    let devices = host
+        .output_devices()
+        .map_err(|err| HostError::Stream(err.to_string()))?;
+    let mut found = false;
+    for device in devices {
+        found = true;
+        println!("{}", device.name().unwrap_or_else(|_| "(unnamed)".into()));
+    }
+    if !found {
+        return Err(HostError::NoDevice);
+    }
+    Ok(())
+}
+
+/// Decode `options.path` and play it. Returns when the track ends or the user
+/// hits Ctrl+C.
+pub fn play(options: &PlayOptions) -> Result<(), HostError> {
+    let bytes = fs::read(&options.path).map_err(|err| HostError::Io(options.path.clone(), err))?;
+    let audio = decode(&bytes).map_err(HostError::Decode)?;
+    let sample_rate = audio.sample_rate;
+    let duration_frames = audio.duration_frames();
+
+    let mut deck = Deck::new();
+    deck.load(audio);
+
+    let host = cpal::default_host();
+    let device = find_device(&host, options.device.as_deref())?;
+    let supported = f32_config(&device)?;
+    let device_name = device.name().unwrap_or_else(|_| "output".into());
+    let channels = supported.channels();
+    let output_rate = supported.sample_rate().0;
+    let config: StreamConfig = supported.into();
+
+    let (mut producer, mut consumer) = RingBuffer::new(32);
+    push(&mut producer, options, sample_rate)?;
+
+    let finished = Arc::new(AtomicBool::new(false));
+    let position = Arc::new(AtomicU64::new(0));
+    let errors = Arc::new(AtomicU64::new(0));
+    let finished_cb = Arc::clone(&finished);
+    let position_cb = Arc::clone(&position);
+    let errors_cb = Arc::clone(&errors);
+
+    let stream = device
+        .build_output_stream(
+            &config,
+            move |data: &mut [f32], _: &cpal::OutputCallbackInfo| {
+                render_callback(&mut deck, &mut consumer, data, channels, output_rate);
+                position_cb.store(deck.position_frames().to_bits(), Ordering::Relaxed);
+                let at_end = deck.duration_frames() > 0.0
+                    && deck.position_frames() >= deck.duration_frames()
+                    && !deck.is_playing();
+                if at_end {
+                    finished_cb.store(true, Ordering::Release);
+                }
+            },
+            move |_err| {
+                errors_cb.fetch_add(1, Ordering::Relaxed);
+            },
+            None,
+        )
+        .map_err(|err| HostError::Stream(err.to_string()))?;
+
+    // The handler can only be installed once per process. A second `play`
+    // in the same process is not something the CLI does.
+    let stop = Arc::clone(&finished);
+    let _ = ctrlc::set_handler(move || {
+        stop.store(true, Ordering::Release);
+    });
+
+    stream
+        .play()
+        .map_err(|err| HostError::Stream(err.to_string()))?;
+
+    println!("{device_name} · {output_rate} Hz · {channels} ch");
+    println!("{}", options.path.display());
+
+    while !finished.load(Ordering::Acquire) {
+        thread::sleep(Duration::from_millis(200));
+        let frames = f64::from_bits(position.load(Ordering::Relaxed));
+        let now = frames / sample_rate as f64;
+        let total = duration_frames / sample_rate as f64;
+        print!("\r  {} / {}   ", clock(now), clock(total));
+        let _ = io::stdout().flush();
+    }
+    println!();
+
+    let xruns = errors.load(Ordering::Relaxed);
+    if xruns > 0 {
+        eprintln!("{xruns} audio callback error(s)");
+    }
+    Ok(())
+}
+
+fn push(
+    producer: &mut rtrb::Producer<Command>,
+    options: &PlayOptions,
+    sample_rate: u32,
+) -> Result<(), HostError> {
+    if options.seek_seconds > 0.0 {
+        let frames = options.seek_seconds * sample_rate as f64;
+        producer
+            .push(Command::SeekFrames(frames))
+            .map_err(|_| HostError::Queue)?;
+    }
+    if options.tempo != 1.0 {
+        producer
+            .push(Command::SetTempo(options.tempo))
+            .map_err(|_| HostError::Queue)?;
+    }
+    producer.push(Command::Play).map_err(|_| HostError::Queue)?;
+    Ok(())
+}
+
+fn find_device(host: &cpal::Host, query: Option<&str>) -> Result<cpal::Device, HostError> {
+    let Some(query) = query else {
+        return host.default_output_device().ok_or(HostError::NoDevice);
+    };
+    let needle = query.to_lowercase();
+    let devices = host
+        .output_devices()
+        .map_err(|err| HostError::Stream(err.to_string()))?;
+    let mut names = Vec::new();
+    for device in devices {
+        let name = device.name().unwrap_or_else(|_| "(unnamed)".into());
+        if name.to_lowercase().contains(&needle) {
+            return Ok(device);
+        }
+        names.push(name);
+    }
+    Err(HostError::UnknownDevice {
+        query: query.to_string(),
+        names,
+    })
+}
+
+fn f32_config(device: &cpal::Device) -> Result<SupportedStreamConfig, HostError> {
+    let default = device
+        .default_output_config()
+        .map_err(|err| HostError::Stream(err.to_string()))?;
+    if default.sample_format() == SampleFormat::F32 {
+        return Ok(default);
+    }
+
+    let wanted = default.sample_rate();
+    let channels = default.channels();
+    let mut ranges = device
+        .supported_output_configs()
+        .map_err(|err| HostError::Stream(err.to_string()))?;
+    let Some(range) = ranges.find(|range| {
+        range.sample_format() == SampleFormat::F32
+            && range.channels() == channels
+            && range.min_sample_rate() <= wanted
+            && wanted <= range.max_sample_rate()
+    }) else {
+        return Err(HostError::NotF32);
+    };
+    Ok(range.with_sample_rate(SampleRate(wanted.0)))
+}
+
+fn clock(seconds: f64) -> String {
+    let whole = seconds.max(0.0).floor() as u32;
+    format!("{}:{:02}", whole / 60, whole % 60)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn play_flags_parse_in_either_order() {
+        let args = vec![
+            "play".into(),
+            "--tempo".into(),
+            "1.25".into(),
+            "track.wav".into(),
+            "--device".into(),
+            "FLX4".into(),
+            "--seek".into(),
+            "12.5".into(),
+        ];
+        let CommandLine::Play(options) = parse(&args).unwrap() else {
+            panic!("expected play");
+        };
+        assert_eq!(options.path, PathBuf::from("track.wav"));
+        assert_eq!(options.device.as_deref(), Some("FLX4"));
+        assert!((options.tempo - 1.25).abs() < 1e-9);
+        assert!((options.seek_seconds - 12.5).abs() < 1e-9);
+    }
+
+    #[test]
+    fn play_without_a_file_is_rejected() {
+        let err = parse(&["play".into()]).unwrap_err();
+        assert!(err.to_string().contains("file"));
+    }
+}
