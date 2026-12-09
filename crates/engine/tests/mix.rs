@@ -267,6 +267,28 @@ fn a_play_press_in_the_second_half_waits_for_the_master() {
     assert!(engine.deck(1).unwrap().is_playing());
 }
 
+#[test]
+fn a_pause_cancels_a_play_that_was_waiting_for_the_beat() {
+    let rate = 48_000;
+    let mut engine = Engine::new(rate);
+    let audio = tone(440.0, rate, rate * 4);
+    engine.deck_mut(0).unwrap().load(audio.clone());
+    engine.deck_mut(1).unwrap().load(audio);
+    engine.deck_mut(0).unwrap().set_grid(Some(grid(120.0)));
+    engine.deck_mut(0).unwrap().seek_frames(18_000.0);
+    engine.deck_mut(0).unwrap().play();
+    engine.set_master(Some(0));
+
+    engine.apply(1, Command::Play);
+    engine.apply(1, Command::Pause);
+    let mut past_the_beat = vec![[0.0; 2]; 10_000];
+    engine.process(&mut past_the_beat);
+    assert!(
+        !engine.deck(1).unwrap().is_playing(),
+        "the deck started after it was paused"
+    );
+}
+
 fn phase_between(engine: &Engine) -> f64 {
     let leader = engine.deck(0).unwrap();
     let follower = engine.deck(1).unwrap();

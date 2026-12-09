@@ -14,12 +14,6 @@ const MAX_BEND: f64 = 0.03;
 /// Phase error, in beats, that is left alone so the fader does not hunt.
 const BEND_DEADZONE: f64 = 0.01;
 
-struct PendingPlay {
-    deck: usize,
-    /// Master source frame at which the paused deck may start.
-    at: f64,
-}
-
 /// The mix. Decks are numbered from 0 so a later client can open deck 3
 /// without a new engine.
 pub struct Engine {
@@ -35,7 +29,9 @@ pub struct Engine {
     armed: Option<usize>,
     /// The master cue that will launch `armed`. Empty while none is ahead.
     armed_at: Option<f64>,
-    pending_plays: Vec<PendingPlay>,
+    /// Per deck, the master source frame at which a late play press starts it.
+    /// One slot per deck, sized up front, so a press never allocates.
+    pending_plays: Vec<Option<f64>>,
 }
 
 impl Engine {
@@ -62,7 +58,7 @@ impl Engine {
             master: None,
             armed: None,
             armed_at: None,
-            pending_plays: Vec::new(),
+            pending_plays: vec![None; count],
         }
     }
 
@@ -146,10 +142,14 @@ impl Engine {
             Command::Sync => self.engage_sync(deck),
             Command::Play => {
                 if let Some(at) = self.delayed_play_at(deck) {
-                    self.pending_plays.push(PendingPlay { deck, at });
+                    self.pending_plays[deck] = Some(at);
                 } else {
                     self.decks[deck].apply(Command::Play);
                 }
+            }
+            Command::Pause => {
+                self.pending_plays[deck] = None;
+                self.decks[deck].apply(Command::Pause);
             }
             Command::JumpCue(slot) => self.jump_cue(deck, slot),
             Command::SetQuantize(quantize) => self.set_quantize(quantize),
@@ -448,9 +448,9 @@ impl Engine {
                 }
             }
         }
-        for play in &self.pending_plays {
-            if play.at > position + 1e-9 {
-                at = Some(at.map_or(play.at, |current| current.min(play.at)));
+        for &play_at in self.pending_plays.iter().flatten() {
+            if play_at > position + 1e-9 {
+                at = Some(at.map_or(play_at, |current: f64| current.min(play_at)));
             }
         }
         at
@@ -468,16 +468,10 @@ impl Engine {
                 self.launch_aligned(deck, master);
             }
         }
-        let mut index = 0;
-        while index < self.pending_plays.len() {
-            if position + 1e-6 >= self.pending_plays[index].at {
-                let deck = self.pending_plays[index].deck;
-                self.pending_plays.swap_remove(index);
-                if deck < self.decks.len() {
-                    self.decks[deck].play();
-                }
-            } else {
-                index += 1;
+        for (deck, pending) in self.decks.iter_mut().zip(&mut self.pending_plays) {
+            if pending.is_some_and(|at| position + 1e-6 >= at) {
+                *pending = None;
+                deck.play();
             }
         }
     }
