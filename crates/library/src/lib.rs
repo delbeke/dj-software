@@ -113,6 +113,20 @@ pub struct Placement {
     pub path: PathBuf,
 }
 
+/// A catalogue row for the screen. The waveform stays out of this, so a
+/// search does not pull every peak blob.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BrowseHit {
+    pub id: i64,
+    pub title: String,
+    pub artist: String,
+    pub album: String,
+    pub musical_key: Option<String>,
+    pub duration_frames: Option<i64>,
+    pub sample_rate: Option<u32>,
+    pub bpm: Option<f64>,
+}
+
 /// A row the screen can paint without opening the audio file.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Track {
@@ -486,6 +500,20 @@ impl Library {
         Ok(())
     }
 
+    /// Whether the stored picture starts with `prefix`. The blob itself stays
+    /// in the database, so a scan can skip a picture it already understands.
+    pub fn waveform_starts_with(&self, track_id: i64, prefix: &[u8]) -> Result<bool> {
+        let stored: Option<Option<Vec<u8>>> = self
+            .conn
+            .query_row(
+                "SELECT substr(waveform, 1, ?2) FROM tracks WHERE id = ?1",
+                params![track_id, prefix.len() as i32],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(stored.flatten().as_deref() == Some(prefix))
+    }
+
     /// Replace whatever grid the track had. A fixed grid stores one tempo.
     /// A flexible grid stores every beat, in order.
     pub fn set_grid(&mut self, track_id: i64, grid: &Grid) -> Result<()> {
@@ -649,27 +677,14 @@ impl Library {
     /// Every track that matches. No text and no limits returns the catalogue,
     /// ordered by artist and title.
     pub fn search(&self, query: &Query) -> Result<Vec<Track>> {
-        let pattern = query
-            .text
-            .as_deref()
-            .filter(|text| !text.is_empty())
-            .map(like_pattern);
-        let mut statement = self.conn.prepare(
+        let pattern = query_pattern(query);
+        let sql = format!(
             "SELECT tracks.* FROM tracks
              LEFT JOIN grids ON grids.track_id = tracks.id
-             WHERE (?1 IS NULL OR title LIKE ?1 ESCAPE '\\'
-                 OR artist LIKE ?1 ESCAPE '\\'
-                 OR album LIKE ?1 ESCAPE '\\'
-                 OR EXISTS (
-                     SELECT 1 FROM locations
-                     WHERE locations.track_id = tracks.id
-                       AND locations.relative_path LIKE ?1 ESCAPE '\\'
-                 ))
-               AND (?2 IS NULL OR musical_key = ?2)
-               AND (?3 IS NULL OR grids.bpm >= ?3)
-               AND (?4 IS NULL OR grids.bpm <= ?4)
-             ORDER BY artist, title, tracks.id",
-        )?;
+             WHERE {MATCH}
+             ORDER BY artist, title, tracks.id"
+        );
+        let mut statement = self.conn.prepare(&sql)?;
         let tracks = statement
             .query_map(
                 params![pattern, query.musical_key, query.min_bpm, query.max_bpm,],
@@ -677,6 +692,39 @@ impl Library {
             )?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(tracks)
+    }
+
+    /// The same filter as [`Library::search`], without the waveform blob.
+    pub fn browse(&self, query: &Query) -> Result<Vec<BrowseHit>> {
+        let pattern = query_pattern(query);
+        let sql = format!(
+            "SELECT tracks.id, tracks.title, tracks.artist, tracks.album,
+                    tracks.musical_key, tracks.duration_frames, tracks.sample_rate,
+                    grids.bpm
+             FROM tracks
+             LEFT JOIN grids ON grids.track_id = tracks.id
+             WHERE {MATCH}
+             ORDER BY artist, title, tracks.id"
+        );
+        let mut statement = self.conn.prepare(&sql)?;
+        let rows = statement
+            .query_map(
+                params![pattern, query.musical_key, query.min_bpm, query.max_bpm,],
+                |row| {
+                    Ok(BrowseHit {
+                        id: row.get(0)?,
+                        title: row.get(1)?,
+                        artist: row.get(2)?,
+                        album: row.get(3)?,
+                        musical_key: row.get(4)?,
+                        duration_frames: row.get(5)?,
+                        sample_rate: row.get(6)?,
+                        bpm: row.get(7)?,
+                    })
+                },
+            )?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
     }
 
     pub fn create_playlist(&mut self, name: &str) -> Result<i64> {
@@ -752,6 +800,27 @@ fn cue_columns(kind: CueKind) -> Result<(&'static str, Option<i64>)> {
         CueKind::Hot(slot) => Err(Error::HotCueSlot(slot)),
         CueKind::Memory => Ok(("memory", None)),
     }
+}
+
+const MATCH: &str = "
+(?1 IS NULL OR title LIKE ?1 ESCAPE '\\'
+    OR artist LIKE ?1 ESCAPE '\\'
+    OR album LIKE ?1 ESCAPE '\\'
+    OR EXISTS (
+        SELECT 1 FROM locations
+        WHERE locations.track_id = tracks.id
+          AND locations.relative_path LIKE ?1 ESCAPE '\\'
+    ))
+  AND (?2 IS NULL OR musical_key = ?2)
+  AND (?3 IS NULL OR grids.bpm >= ?3)
+  AND (?4 IS NULL OR grids.bpm <= ?4)";
+
+fn query_pattern(query: &Query) -> Option<String> {
+    query
+        .text
+        .as_deref()
+        .filter(|text| !text.is_empty())
+        .map(like_pattern)
 }
 
 fn like_pattern(text: &str) -> String {
@@ -1190,6 +1259,15 @@ mod tests {
             .unwrap();
         assert_eq!(by_folder.len(), 1);
         assert_eq!(by_folder[0].id, slow);
+        let listed = library
+            .browse(&Query {
+                min_bpm: Some(120.0),
+                ..Query::default()
+            })
+            .unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].id, fast);
+        assert_eq!(listed[0].bpm, Some(140.0));
         let literal = library
             .search(&Query {
                 text: Some("100%".into()),

@@ -7,3 +7,4 @@ publish.workspace = true
 description = "Messages shared by every block of the DJ player."
 
 [dependencies]
+serde = { workspace = true }

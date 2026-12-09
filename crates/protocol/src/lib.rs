@@ -2,8 +2,35 @@
 //! by the language it is written in. The host refuses a peer whose protocol
 //! version does not match.
 
+use serde::Serialize;
+
 /// Bump this when a message changes shape in a way an old peer would misread.
 pub const PROTOCOL_VERSION: u32 = 1;
+
+/// Where one deck is, for a screen that draws the playhead.
+///
+/// `position` is a source frame. `speed` is source frames per second, and it
+/// is zero while the deck is paused. The screen extrapolates between messages
+/// and caps that guess at a tenth of a second.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeckState {
+    pub track_id: Option<i64>,
+    pub position: f64,
+    pub speed: f64,
+    pub playing: bool,
+    pub sample_rate: u32,
+    pub duration: f64,
+    pub loop_start: Option<f64>,
+    pub loop_end: Option<f64>,
+}
+
+/// Both decks, plus a counter that moves only when a deck takes a new file.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct LiveState {
+    pub revision: u64,
+    pub decks: Vec<DeckState>,
+}
 
 /// What a block is. Sent in the handshake so the host knows which role the
 /// peer is taking over.

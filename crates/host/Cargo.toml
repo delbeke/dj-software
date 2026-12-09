@@ -20,3 +20,5 @@ cpal.workspace = true
 rtrb.workspace = true
 ctrlc.workspace = true
 midir.workspace = true
+serde = { workspace = true }
+serde_json = { workspace = true }

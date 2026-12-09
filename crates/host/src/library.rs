@@ -8,14 +8,11 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, Ordering};
 
-use dj_analyser::estimate_grid;
+use dj_analyser::{encode_waveform, estimate_grid, measure_waveform, WAVEFORM_MAGIC};
 use dj_engine::{decode, BeatGrid, CueSlot, Deck};
 use dj_library::{Cue, CueKind, Grid, Library, Query};
 
 use crate::HostError;
-
-/// How many columns a stored waveform summary has. One byte per column.
-const WAVEFORM_COLUMNS: usize = 400;
 
 pub fn scan(db: &Path, folder: &Path) -> Result<dj_library::Scan, HostError> {
     let mut library = Library::open(db).map_err(library_error)?;
@@ -65,6 +62,7 @@ pub fn list(db: &Path) -> Result<(), HostError> {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Analysis {
     pub grids: u64,
+    pub waves: u64,
     pub unchanged: u64,
     pub unmeasured: u64,
     pub missing: u64,
@@ -75,8 +73,20 @@ pub fn analyse(db: &Path) -> Result<Analysis, HostError> {
     let ids = library.track_ids().map_err(library_error)?;
     let mut report = Analysis::default();
     for id in ids {
-        if library.grid(id).map_err(library_error)?.is_some() {
+        let has_grid = library.grid(id).map_err(library_error)?.is_some();
+        let current_wave = library
+            .waveform_starts_with(id, WAVEFORM_MAGIC)
+            .map_err(library_error)?;
+        if has_grid && current_wave {
             report.unchanged += 1;
+            continue;
+        }
+        if has_grid {
+            match refresh_waveform(&mut library, id)? {
+                Refresh::Stored => report.waves += 1,
+                Refresh::Missing => report.missing += 1,
+                Refresh::Unmeasured => report.unmeasured += 1,
+            }
             continue;
         }
         let placements = library.placements(id).map_err(library_error)?;
@@ -97,7 +107,10 @@ pub fn analyse(db: &Path) -> Result<Analysis, HostError> {
             }
         };
         library
-            .set_waveform(id, &waveform(&audio.frames))
+            .set_waveform(
+                id,
+                &encode_waveform(&measure_waveform(&audio.frames, audio.sample_rate)),
+            )
             .map_err(library_error)?;
         let mono = downmix(&audio.frames);
         match estimate_grid(&mono, audio.sample_rate) {
@@ -121,10 +134,41 @@ pub fn analyse(db: &Path) -> Result<Analysis, HostError> {
         }
     }
     println!(
-        "grids {}, unchanged {}, unmeasured {}, missing {}",
-        report.grids, report.unchanged, report.unmeasured, report.missing
+        "grids {}, waves {}, unchanged {}, unmeasured {}, missing {}",
+        report.grids, report.waves, report.unchanged, report.unmeasured, report.missing
     );
     Ok(report)
+}
+
+enum Refresh {
+    Stored,
+    Missing,
+    Unmeasured,
+}
+
+fn refresh_waveform(library: &mut dj_library::Library, id: i64) -> Result<Refresh, HostError> {
+    let placements = library.placements(id).map_err(library_error)?;
+    let Some(place) = placements.into_iter().find(|place| place.path.is_file()) else {
+        return Ok(Refresh::Missing);
+    };
+    print!("{}  ", place.relative_path);
+    let _ = io::stdout().flush();
+    let bytes = std::fs::read(&place.path).map_err(|err| HostError::Io(place.path.clone(), err))?;
+    let audio = match decode(&bytes) {
+        Ok(audio) => audio,
+        Err(err) => {
+            println!("{err}");
+            return Ok(Refresh::Unmeasured);
+        }
+    };
+    library
+        .set_waveform(
+            id,
+            &encode_waveform(&measure_waveform(&audio.frames, audio.sample_rate)),
+        )
+        .map_err(library_error)?;
+    println!("wave");
+    Ok(Refresh::Stored)
 }
 
 fn downmix(frames: &[[f32; 2]]) -> Vec<f32> {
@@ -132,23 +176,6 @@ fn downmix(frames: &[[f32; 2]]) -> Vec<f32> {
         .iter()
         .map(|frame| (frame[0] + frame[1]) * 0.5)
         .collect()
-}
-
-fn waveform(frames: &[[f32; 2]]) -> Vec<u8> {
-    let mut peaks = vec![0u8; WAVEFORM_COLUMNS];
-    if frames.is_empty() {
-        return peaks;
-    }
-    for (index, frame) in frames.iter().enumerate() {
-        let column = index * WAVEFORM_COLUMNS / frames.len();
-        let column = column.min(WAVEFORM_COLUMNS - 1);
-        let peak = frame[0].abs().max(frame[1].abs());
-        let byte = (peak * 255.0).round().clamp(0.0, 255.0) as u8;
-        if byte > peaks[column] {
-            peaks[column] = byte;
-        }
-    }
-    peaks
 }
 
 /// Copy a catalogue grid and its cues onto a deck. A missing database, a
@@ -182,7 +209,7 @@ pub fn recall(deck: &mut Deck, db: &Path, file: &Path) -> bool {
     true
 }
 
-fn engine_grid(grid: &Grid) -> Option<BeatGrid> {
+pub(crate) fn engine_grid(grid: &Grid) -> Option<BeatGrid> {
     match grid {
         Grid::Fixed { bpm, origin_frame } => Some(BeatGrid {
             bpm: *bpm,
@@ -385,11 +412,33 @@ mod tests {
         assert!((bpm - 120.0).abs() < 0.5, "bpm {bpm}");
         assert!(origin_frame.abs() < 500.0, "origin {origin_frame}");
         let waveform = library.track(id).unwrap().unwrap().waveform;
-        assert_eq!(waveform.len(), WAVEFORM_COLUMNS);
-        assert!(waveform.iter().any(|peak| *peak > 0));
+        let picture = dj_analyser::decode_waveform(&waveform).expect("waveform");
+        assert!(picture.peak.len() > 100, "slices {}", picture.peak.len());
+        assert!(picture.peak[0] > 200, "click peak {}", picture.peak[0]);
+        assert!(
+            picture.body.iter().filter(|level| **level < 20).count() > picture.body.len() / 2,
+            "silence between clicks should stay low"
+        );
+        drop(library);
+        {
+            let mut library = Library::open(&db).unwrap();
+            library.set_waveform(id, &[9; 400]).unwrap();
+        }
+        let replaced = analyse(&db).unwrap();
+        assert_eq!(replaced.waves, 1);
+        assert_eq!(replaced.grids, 0);
+        let library = Library::open(&db).unwrap();
+        let Grid::Fixed { bpm, .. } = library.grid(id).unwrap().unwrap() else {
+            panic!("expected a fixed grid");
+        };
+        assert!((bpm - 120.0).abs() < 0.5, "bpm {bpm}");
+        assert!(
+            dj_analyser::decode_waveform(&library.track(id).unwrap().unwrap().waveform).is_some()
+        );
         let again = analyse(&db).unwrap();
         assert_eq!(again.unchanged, 1);
         assert_eq!(again.grids, 0);
+        assert_eq!(again.waves, 0);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

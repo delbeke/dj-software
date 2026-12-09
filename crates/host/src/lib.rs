@@ -1,10 +1,13 @@
 //! The host process. It decodes a file on this thread, then hands the deck to
 //! the sound card. Playback commands cross over a wait-free queue.
 
+mod booth;
 mod library;
 mod midi;
 mod mix;
 mod output;
+mod screen;
+mod ws;
 
 use std::fs;
 use std::io::{self, Write};
@@ -23,6 +26,7 @@ pub use library::{analyse as library_analyse, list as library_list, scan as libr
 pub use midi::{listen, print_midi_inputs};
 pub use mix::mix;
 pub use output::render_callback;
+pub use screen::{serve as serve_screen, ScreenOptions};
 
 pub const USAGE: &str = "\
 dj-host devices
@@ -33,6 +37,7 @@ dj-host mix <file-a> <file-b> [--device <name>] [--midi] [--port <name>] [--map 
 dj-host library scan <folder> [--db <file>]
 dj-host library analyse [--db <file>]
 dj-host library list [--db <file>]
+dj-host screen [--db <file>] [--port <number>] [--device <name>] [--no-midi]
 
 play and mix use the default output, or the device whose name contains
 <name>. midi lists inputs. listen prints messages so a mapping can be filled
@@ -40,8 +45,12 @@ in. mix plays two decks and, with --midi, applies the mapping (the DDJ-FLX4
 file when --map is left off). Ctrl+C stops playback. A file that is already
 in the catalogue starts with its grid and cues, and cue edits are stored
 when playback stops. library scan reads a music folder into the catalogue.
-library analyse stores a beat grid for tracks that do not have one yet. The
-database is dj-library.sqlite in the working directory when --db is left off.";
+library analyse stores a beat grid for tracks that do not have one yet, and
+rewrites an old waveform picture without measuring the tempo again. The
+database is dj-library.sqlite in the working directory when --db is left off.
+screen serves that catalogue at http://127.0.0.1:47321, opens the decks, and
+lets the window load a track onto one. The playhead follows the deck. MIDI
+uses mappings/ddj-flx4.toml when that controller is present.";
 
 pub fn version_line() -> String {
     format!(
@@ -61,6 +70,7 @@ pub enum CommandLine {
     Play(PlayOptions),
     Mix(MixOptions),
     Library(LibraryCommand),
+    Screen(ScreenOptions),
 }
 
 #[derive(Debug)]
@@ -154,6 +164,7 @@ pub fn parse(args: &[String]) -> Result<CommandLine, HostError> {
         "play" => Ok(CommandLine::Play(parse_play(&args[1..])?)),
         "mix" => Ok(CommandLine::Mix(parse_mix(&args[1..])?)),
         "library" => Ok(CommandLine::Library(parse_library(&args[1..])?)),
+        "screen" => Ok(CommandLine::Screen(screen::parse_screen(&args[1..])?)),
         other => Err(HostError::Usage(format!("unknown command \"{other}\""))),
     }
 }
@@ -566,5 +577,16 @@ mod tests {
             panic!("expected library list");
         };
         assert_eq!(db, PathBuf::from("dj-library.sqlite"));
+    }
+
+    #[test]
+    fn screen_defaults_to_the_catalogue_port() {
+        let CommandLine::Screen(options) = parse(&["screen".into()]).unwrap() else {
+            panic!("expected screen");
+        };
+        assert_eq!(options.port, 47321);
+        assert_eq!(options.db, PathBuf::from("dj-library.sqlite"));
+        assert!(options.device.is_none());
+        assert!(options.midi);
     }
 }

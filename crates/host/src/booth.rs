@@ -1,0 +1,532 @@
+//! The decks the screen can load, and the position it draws.
+//!
+//! The audio callback is the only owner of the engine. A load is decoded on
+//! another thread and published as a pointer. The callback swaps it in at the
+//! start of a buffer and does not free the previous file. Position and speed
+//! leave the callback as atomics. A later thread sends them to the window.
+
+use std::sync::atomic::{AtomicI64, AtomicPtr, AtomicU32, AtomicU64, AtomicU8, Ordering};
+use std::sync::Arc;
+use std::thread::JoinHandle;
+use std::time::Duration;
+
+use cpal::traits::{DeviceTrait, StreamTrait};
+use cpal::StreamConfig;
+use dj_engine::{Audio, BeatGrid, Command, CueSlot, Engine};
+use dj_protocol::{DeckState, LiveState};
+use rtrb::Consumer;
+
+use crate::library::CueMirror;
+use crate::output::{render_engine, Directed};
+use crate::{f32_config, find_device, HostError};
+
+const DECKS: usize = 2;
+const RETIRED: usize = 8;
+
+/// A file ready for one deck. Built off the audio thread.
+pub struct Prepared {
+    pub track_id: i64,
+    pub audio: Audio,
+    pub grid: Option<BeatGrid>,
+    pub main: Option<f64>,
+    pub hot: [Option<f64>; 8],
+}
+
+/// Shared with the callback. Every field is an atomic or a pointer the
+/// callback only swaps.
+pub struct Stage {
+    output_rate: AtomicU32,
+    pending: [AtomicPtr<Prepared>; DECKS],
+    retired: [AtomicPtr<Audio>; RETIRED],
+    retired_at: AtomicU64,
+    track: [AtomicI64; DECKS],
+    generation: [AtomicU64; DECKS],
+    revision: AtomicU64,
+    position: [AtomicU64; DECKS],
+    speed: [AtomicU64; DECKS],
+    duration: [AtomicU64; DECKS],
+    rate: [AtomicU32; DECKS],
+    loop_on: [AtomicU8; DECKS],
+    loop_start: [AtomicU64; DECKS],
+    loop_end: [AtomicU64; DECKS],
+    tempo: [AtomicU64; DECKS],
+    gain: [AtomicU64; DECKS],
+    crossfader: AtomicU64,
+    playing: AtomicU8,
+}
+
+impl Stage {
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self {
+            output_rate: AtomicU32::new(48_000),
+            pending: std::array::from_fn(|_| AtomicPtr::new(std::ptr::null_mut())),
+            retired: std::array::from_fn(|_| AtomicPtr::new(std::ptr::null_mut())),
+            retired_at: AtomicU64::new(0),
+            track: std::array::from_fn(|_| AtomicI64::new(-1)),
+            generation: std::array::from_fn(|_| AtomicU64::new(0)),
+            revision: AtomicU64::new(0),
+            position: std::array::from_fn(|_| AtomicU64::new(0)),
+            speed: std::array::from_fn(|_| AtomicU64::new(0)),
+            duration: std::array::from_fn(|_| AtomicU64::new(0)),
+            rate: std::array::from_fn(|_| AtomicU32::new(0)),
+            loop_on: std::array::from_fn(|_| AtomicU8::new(0)),
+            loop_start: std::array::from_fn(|_| AtomicU64::new(0)),
+            loop_end: std::array::from_fn(|_| AtomicU64::new(0)),
+            tempo: std::array::from_fn(|_| AtomicU64::new(1.0f64.to_bits())),
+            gain: std::array::from_fn(|_| AtomicU64::new(1.0f64.to_bits())),
+            crossfader: AtomicU64::new(0.5f64.to_bits()),
+            playing: AtomicU8::new(0),
+        })
+    }
+
+    pub fn set_output_rate(&self, rate: u32) {
+        self.output_rate.store(rate.max(1), Ordering::Relaxed);
+    }
+
+    /// Hand a decoded file to the callback. A file still waiting on this deck
+    /// is dropped here, not on the callback.
+    pub fn offer(&self, deck: usize, load: Prepared) {
+        if deck >= DECKS {
+            return;
+        }
+        self.drain();
+        let ptr = Box::into_raw(Box::new(load));
+        let previous = self.pending[deck].swap(ptr, Ordering::AcqRel);
+        if !previous.is_null() {
+            // SAFETY: `offer` is the only place that stores this pointer, and
+            // the swap means the callback has not taken it.
+            drop(unsafe { Box::from_raw(previous) });
+        }
+    }
+
+    pub fn track(&self, deck: usize) -> i64 {
+        self.track
+            .get(deck)
+            .map(|id| id.load(Ordering::Acquire))
+            .unwrap_or(-1)
+    }
+
+    pub fn revision(&self) -> u64 {
+        self.revision.load(Ordering::Acquire)
+    }
+
+    /// Take any published file. Called at the start of the buffer.
+    pub fn install(&self, engine: &mut Engine) {
+        for index in 0..DECKS {
+            let ptr = self.pending[index].swap(std::ptr::null_mut(), Ordering::AcqRel);
+            if ptr.is_null() {
+                continue;
+            }
+            // SAFETY: `offer` allocated this box, and the swap took the only copy.
+            let load = unsafe { Box::from_raw(ptr) };
+            let Some(deck) = engine.deck_mut(index) else {
+                self.retire(Some(load.audio));
+                self.generation[index].fetch_add(1, Ordering::Release);
+                continue;
+            };
+            let previous = deck.load(load.audio);
+            deck.set_grid(load.grid);
+            deck.apply(Command::ClearCue(CueSlot::Main));
+            for slot in 0..8u8 {
+                deck.apply(Command::ClearCue(CueSlot::Hot(slot)));
+            }
+            if let Some(frame) = load.main {
+                deck.restore_cue(CueSlot::Main, frame);
+            }
+            for (slot, frame) in load.hot.iter().enumerate() {
+                if let Some(frame) = frame {
+                    deck.restore_cue(CueSlot::Hot(slot as u8), *frame);
+                }
+            }
+            self.track[index].store(load.track_id, Ordering::Release);
+            self.revision.fetch_add(1, Ordering::Release);
+            self.generation[index].fetch_add(1, Ordering::Release);
+            self.retire(previous);
+        }
+    }
+
+    pub fn publish(&self, engine: &Engine) {
+        let output_rate = self.output_rate.load(Ordering::Relaxed);
+        let mut playing = 0u8;
+        for index in 0..DECKS {
+            let Some(deck) = engine.deck(index) else {
+                continue;
+            };
+            let speed = if deck.is_playing() {
+                deck.playback_step(output_rate) * f64::from(output_rate)
+            } else {
+                0.0
+            };
+            self.position[index].store(deck.position_frames().to_bits(), Ordering::Relaxed);
+            self.speed[index].store(speed.to_bits(), Ordering::Relaxed);
+            self.duration[index].store(deck.duration_frames().to_bits(), Ordering::Relaxed);
+            self.rate[index].store(deck.sample_rate().unwrap_or(0), Ordering::Relaxed);
+            self.tempo[index].store(deck.tempo().to_bits(), Ordering::Relaxed);
+            self.gain[index].store(f64::from(engine.gain(index)).to_bits(), Ordering::Relaxed);
+            if let Some((start, end)) = deck.loop_region() {
+                self.loop_on[index].store(1, Ordering::Relaxed);
+                self.loop_start[index].store(start.to_bits(), Ordering::Relaxed);
+                self.loop_end[index].store(end.to_bits(), Ordering::Relaxed);
+            } else {
+                self.loop_on[index].store(0, Ordering::Relaxed);
+            }
+            if deck.is_playing() {
+                playing |= 1u8 << index;
+            }
+        }
+        self.crossfader
+            .store(f64::from(engine.crossfader()).to_bits(), Ordering::Relaxed);
+        self.playing.store(playing, Ordering::Relaxed);
+    }
+
+    pub fn snapshot(&self) -> LiveState {
+        let mut decks = Vec::with_capacity(DECKS);
+        for index in 0..DECKS {
+            let id = self.track[index].load(Ordering::Acquire);
+            let looped = self.loop_on[index].load(Ordering::Relaxed) == 1;
+            decks.push(DeckState {
+                track_id: (id >= 0).then_some(id),
+                position: f64::from_bits(self.position[index].load(Ordering::Relaxed)),
+                speed: f64::from_bits(self.speed[index].load(Ordering::Relaxed)),
+                playing: self.playing(index as u8),
+                sample_rate: self.rate[index].load(Ordering::Relaxed),
+                duration: f64::from_bits(self.duration[index].load(Ordering::Relaxed)),
+                loop_start: looped
+                    .then(|| f64::from_bits(self.loop_start[index].load(Ordering::Relaxed))),
+                loop_end: looped
+                    .then(|| f64::from_bits(self.loop_end[index].load(Ordering::Relaxed))),
+            });
+        }
+        LiveState {
+            revision: self.revision(),
+            decks,
+        }
+    }
+
+    pub fn tempo(&self, deck: u8) -> f64 {
+        self.tempo
+            .get(deck as usize)
+            .map(|tempo| f64::from_bits(tempo.load(Ordering::Relaxed)))
+            .unwrap_or(1.0)
+    }
+
+    pub fn gain(&self, deck: u8) -> f64 {
+        self.gain
+            .get(deck as usize)
+            .map(|gain| f64::from_bits(gain.load(Ordering::Relaxed)))
+            .unwrap_or(1.0)
+    }
+
+    pub fn crossfader(&self) -> f64 {
+        f64::from_bits(self.crossfader.load(Ordering::Relaxed))
+    }
+
+    pub fn playing(&self, deck: u8) -> bool {
+        let Some(bit) = 1u8.checked_shl(u32::from(deck)) else {
+            return false;
+        };
+        (self.playing.load(Ordering::Relaxed) & bit) != 0
+    }
+
+    /// Free files the callback has finished with. Never call this from the callback.
+    pub fn drain(&self) {
+        for slot in &self.retired {
+            let ptr = slot.swap(std::ptr::null_mut(), Ordering::AcqRel);
+            if !ptr.is_null() {
+                // SAFETY: `retire` allocated this box, and the swap took the only copy.
+                drop(unsafe { Box::from_raw(ptr) });
+            }
+        }
+    }
+
+    fn retire(&self, audio: Option<Audio>) {
+        let Some(audio) = audio else {
+            return;
+        };
+        let index = (self.retired_at.fetch_add(1, Ordering::Relaxed) as usize) % RETIRED;
+        let previous = self.retired[index].swap(Box::into_raw(Box::new(audio)), Ordering::AcqRel);
+        if !previous.is_null() {
+            // SAFETY: the slot held a box from an earlier `retire`. Freeing it
+            // here would run on the callback, so the allocation is leaked.
+            std::mem::forget(unsafe { Box::from_raw(previous) });
+        }
+    }
+}
+
+impl Drop for Stage {
+    fn drop(&mut self) {
+        self.drain();
+        for slot in &self.pending {
+            let ptr = slot.swap(std::ptr::null_mut(), Ordering::AcqRel);
+            if !ptr.is_null() {
+                // SAFETY: a box left by `offer` that the callback never took.
+                drop(unsafe { Box::from_raw(ptr) });
+            }
+        }
+    }
+}
+
+/// Install a waiting file, apply queued commands, render, and publish.
+pub fn service(
+    engine: &mut Engine,
+    stage: &Stage,
+    commands: &mut Consumer<Directed>,
+    data: &mut [f32],
+    channels: u16,
+) {
+    stage.install(engine);
+    render_engine(engine, commands, data, channels);
+    stage.publish(engine);
+}
+
+/// The sound card, or a clock that keeps the decks moving when there is no device.
+pub struct Output {
+    stop: Arc<std::sync::atomic::AtomicBool>,
+    join: Option<JoinHandle<()>>,
+    stream: Option<cpal::Stream>,
+    cues: [Arc<CueMirror>; DECKS],
+    errors: Arc<AtomicU64>,
+}
+
+impl Output {
+    pub fn open(
+        device_query: Option<&str>,
+        stage: Arc<Stage>,
+        consumer: Consumer<Directed>,
+        stop: Arc<std::sync::atomic::AtomicBool>,
+    ) -> Self {
+        let cues = std::array::from_fn(|_| Arc::new(CueMirror::new()));
+        let errors = Arc::new(AtomicU64::new(0));
+        match open_device(device_query) {
+            Ok(opened) => {
+                stage.set_output_rate(opened.rate);
+                println!(
+                    "{} · {} Hz · {} ch",
+                    opened.name, opened.rate, opened.channels
+                );
+                let stream = match build_stream(opened, stage, consumer, &cues, &errors) {
+                    Ok(stream) => Some(stream),
+                    Err(err) => {
+                        eprintln!("{err}. The decks keep time without sound.");
+                        return Self {
+                            stop,
+                            join: None,
+                            stream: None,
+                            cues,
+                            errors,
+                        };
+                    }
+                };
+                Self {
+                    stop,
+                    join: None,
+                    stream,
+                    cues,
+                    errors,
+                }
+            }
+            Err(err) => {
+                eprintln!("{err}. The decks keep time without sound.");
+                clocked(stage, consumer, stop, cues, errors)
+            }
+        }
+    }
+
+    pub fn cues(&self) -> &[Arc<CueMirror>; DECKS] {
+        &self.cues
+    }
+
+    pub fn errors(&self) -> u64 {
+        self.errors.load(Ordering::Relaxed)
+    }
+}
+
+impl Drop for Output {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        drop(self.stream.take());
+        if let Some(join) = self.join.take() {
+            let _ = join.join();
+        }
+    }
+}
+
+struct Opened {
+    device: cpal::Device,
+    config: StreamConfig,
+    channels: u16,
+    rate: u32,
+    name: String,
+}
+
+fn open_device(query: Option<&str>) -> Result<Opened, HostError> {
+    let host = cpal::default_host();
+    let device = find_device(&host, query)?;
+    let name = device.name().unwrap_or_else(|_| "output".into());
+    let supported = f32_config(&device)?;
+    let channels = supported.channels();
+    let rate = supported.sample_rate().0;
+    Ok(Opened {
+        device,
+        config: supported.into(),
+        channels,
+        rate,
+        name,
+    })
+}
+
+fn build_stream(
+    opened: Opened,
+    stage: Arc<Stage>,
+    mut consumer: Consumer<Directed>,
+    cues: &[Arc<CueMirror>; DECKS],
+    errors: &Arc<AtomicU64>,
+) -> Result<cpal::Stream, HostError> {
+    let mut engine = Engine::new(opened.rate);
+    let channels = opened.channels;
+    let cues = cues.clone();
+    let errors_cb = Arc::clone(errors);
+    let stream = opened
+        .device
+        .build_output_stream(
+            &opened.config,
+            move |data: &mut [f32], _: &cpal::OutputCallbackInfo| {
+                service(&mut engine, &stage, &mut consumer, data, channels);
+                for (index, mirror) in cues.iter().enumerate() {
+                    if let Some(deck) = engine.deck(index) {
+                        mirror.publish(deck);
+                    }
+                }
+            },
+            move |_err| {
+                errors_cb.fetch_add(1, Ordering::Relaxed);
+            },
+            None,
+        )
+        .map_err(|err| HostError::Stream(err.to_string()))?;
+    stream
+        .play()
+        .map_err(|err| HostError::Stream(err.to_string()))?;
+    Ok(stream)
+}
+
+fn clocked(
+    stage: Arc<Stage>,
+    mut consumer: Consumer<Directed>,
+    stop: Arc<std::sync::atomic::AtomicBool>,
+    cues: [Arc<CueMirror>; DECKS],
+    errors: Arc<AtomicU64>,
+) -> Output {
+    stage.set_output_rate(48_000);
+    let mut engine = Engine::new(48_000);
+    let running = Arc::clone(&stop);
+    let published = cues.clone();
+    let join = std::thread::spawn(move || {
+        let mut data = vec![0.0f32; 256 * 2];
+        while !running.load(Ordering::Acquire) {
+            service(&mut engine, &stage, &mut consumer, &mut data, 2);
+            for (index, mirror) in published.iter().enumerate() {
+                if let Some(deck) = engine.deck(index) {
+                    mirror.publish(deck);
+                }
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    });
+    Output {
+        stop,
+        join: Some(join),
+        stream: None,
+        cues,
+        errors,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dj_engine::Audio;
+    use rtrb::RingBuffer;
+
+    #[test]
+    fn a_load_reaches_the_deck_and_the_playhead_moves() {
+        let stage = Stage::new();
+        stage.set_output_rate(48_000);
+        let mut engine = Engine::new(48_000);
+        let (mut producer, mut consumer) = RingBuffer::<Directed>::new(16);
+        let mut hot = [None; 8];
+        hot[0] = Some(80.0);
+        stage.offer(
+            0,
+            Prepared {
+                track_id: 7,
+                audio: Audio {
+                    sample_rate: 48_000,
+                    frames: vec![[0.0, 0.0]; 48_000],
+                },
+                grid: Some(BeatGrid {
+                    bpm: 120.0,
+                    origin: 10.0,
+                }),
+                main: Some(50.0),
+                hot,
+            },
+        );
+        let mut data = vec![0.0f32; 64];
+        service(&mut engine, &stage, &mut consumer, &mut data, 2);
+        let deck = engine.deck(0).unwrap();
+        assert_eq!(stage.track(0), 7);
+        assert_eq!(deck.cue(CueSlot::Main), Some(50.0));
+        assert_eq!(deck.cue(CueSlot::Hot(0)), Some(80.0));
+        assert!((deck.grid().unwrap().bpm - 120.0).abs() < 1e-6);
+        assert!(!deck.is_playing());
+        assert_eq!(deck.position_frames(), 0.0);
+
+        stage.offer(
+            0,
+            Prepared {
+                track_id: 8,
+                audio: Audio {
+                    sample_rate: 48_000,
+                    frames: vec![[0.0, 0.0]; 48_000],
+                },
+                grid: None,
+                main: None,
+                hot: [None; 8],
+            },
+        );
+        service(&mut engine, &stage, &mut consumer, &mut data, 2);
+        let deck = engine.deck(0).unwrap();
+        assert_eq!(stage.track(0), 8);
+        assert_eq!(deck.cue(CueSlot::Main), None);
+        assert_eq!(deck.cue(CueSlot::Hot(0)), None);
+        assert!(deck.grid().is_none());
+        stage.drain();
+
+        producer
+            .push(Directed {
+                deck: 0,
+                command: Command::Play,
+            })
+            .unwrap();
+        for _ in 0..40 {
+            service(&mut engine, &stage, &mut consumer, &mut data, 2);
+        }
+        let shot = stage.snapshot();
+        assert_eq!(shot.revision, 2);
+        assert_eq!(shot.decks[0].track_id, Some(8));
+        assert!(shot.decks[0].playing);
+        assert!(
+            shot.decks[0].position > 500.0,
+            "position {}",
+            shot.decks[0].position
+        );
+        assert!(
+            (shot.decks[0].speed - 48_000.0).abs() < 1.0,
+            "speed {}",
+            shot.decks[0].speed
+        );
+        assert!(shot.decks[1].track_id.is_none());
+        assert!(!shot.decks[1].playing);
+    }
+}

@@ -32,6 +32,7 @@ fn main() {
         dj_host::CommandLine::Library(dj_host::LibraryCommand::List { db }) => {
             dj_host::library_list(&db)
         }
+        dj_host::CommandLine::Screen(options) => dj_host::serve_screen(&options),
     };
     if let Err(err) = result {
         eprintln!("{err}");

@@ -2,10 +2,17 @@
 //!
 //! This is the grid sync can lock to before a heavier model exists. It does
 //! not open the sound card and it does not write the library. A caller copies
-//! [`EstimatedGrid`] onto a deck.
+//! [`EstimatedGrid`] onto a deck. The picture of the track is [`waveform`],
+//! measured separately from this tempo estimate.
 //!
 //! A full-library run of this estimate is too slow. A later pass should make
 //! the batch faster. The result can stay a single tempo and a first beat.
+
+mod waveform;
+
+pub use waveform::{
+    decode_waveform, encode_waveform, measure_waveform, Waveform, SLICES_PER_SECOND, WAVEFORM_MAGIC,
+};
 
 /// A fixed grid. `origin_frame` is the first detected beat.
 #[derive(Debug, Clone, Copy, PartialEq)]

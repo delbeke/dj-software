@@ -96,8 +96,10 @@ impl Deck {
         }
     }
 
-    pub fn load(&mut self, audio: Audio) {
-        self.audio = Some(audio);
+    /// Replace the file. The previous file is returned so the caller can free
+    /// it off the audio thread. Cues and the grid stay until the caller sets them.
+    pub fn load(&mut self, audio: Audio) -> Option<Audio> {
+        let previous = self.audio.replace(audio);
         self.position = 0.0;
         self.playing = false;
         self.loop_region = None;
@@ -109,6 +111,7 @@ impl Deck {
         self.following = false;
         self.rate_bend = 1.0;
         self.key.reset();
+        previous
     }
 
     /// Apply a command from the audio thread. Callers outside that thread

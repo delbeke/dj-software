@@ -10,3 +10,6 @@ vendor/
 *.sqlite-journal
 *.sqlite-wal
 *.sqlite-shm
+# Screen dependencies and build output
+ui/node_modules/
+ui/dist/

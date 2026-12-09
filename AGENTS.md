@@ -38,10 +38,10 @@ New behaviour needs an offline test: a sine for pitch and clicks, a loop that do
 
 A track is the audio hash and the metadata for those bytes. A location is a library root plus a relative path. Moving a music folder changes the root. A renamed file is found again by the hash. The hash covers the audio payload, so rewriting tags keeps the track and a re-encode starts a new one. Modification time can skip a rehash; it is not the identity.
 
-The host runs the analyser and writes the grid back. The library crate does not decode, and the analyser does not open the database. That batch estimate is too slow for a real library. Speed it up in a later pass, and do not block the library or the screen on it.
+The host runs the analyser and writes the grid back. The library crate does not decode, and the analyser does not open the database. That batch estimate is too slow for a real library. Speed it up in a later pass, and do not block the library or the screen on it. The stored picture is a peak and a body level for each slice, not one peak for the whole section. An old picture can be rewritten without measuring the tempo again.
 
 When a file under a library root is played, the host copies the stored grid and the main and hot cues onto the deck before the callback starts, and writes those cues back after the sound card stops. The callback does not open the database. Saved loops stay stored and are not armed on load. A flexible grid is not written back from the deck: the deck only has one tempo and a first beat.
 
 ## What is not built yet
 
-Do not start the next block unless asked. The DDJ-FLX4 map is in. The current block is the SQLite library, then the Tauri screen, then the lighting OSC feed. The screen does not draw a play button or a fake mixer. Mappings are written from the hardware, not from the vendor trees.
+Do not start the next block unless asked. The DDJ-FLX4 map is in. The SQLite library is in. The current block is the Tauri screen, then the lighting OSC feed. The screen does not open the database or the sound card: the host serves the catalogue on localhost, loads a chosen file onto a deck, and publishes that deck's position and speed. The screen does not draw a play button or a fake mixer. Mappings are written from the hardware, not from the vendor trees.

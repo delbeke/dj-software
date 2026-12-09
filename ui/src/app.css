@@ -1,0 +1,170 @@
+:root {
+  color-scheme: dark;
+  font-family: "Segoe UI", system-ui, sans-serif;
+  background: #0e0f12;
+  color: #e7e8ec;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#app {
+  margin: 0;
+  height: 100%;
+  overflow: hidden;
+}
+
+button,
+input {
+  font: inherit;
+  color: inherit;
+}
+
+.app {
+  display: grid;
+  grid-template-rows: 168px 168px minmax(0, 1fr);
+  height: 100%;
+  overflow: hidden;
+}
+
+.deck {
+  display: grid;
+  grid-template-columns: 200px minmax(0, 1fr);
+  min-height: 0;
+  overflow: hidden;
+  border-bottom: 1px solid #2a2d34;
+}
+
+.facts {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 4px;
+  min-width: 0;
+  padding: 16px;
+  overflow: hidden;
+  border-right: 1px solid #2a2d34;
+}
+
+.facts .title,
+.facts .artist {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.facts .title {
+  font-size: 15px;
+  line-height: 1.25;
+}
+
+.facts .artist,
+.facts .idle {
+  color: #8b909a;
+  font-size: 13px;
+}
+
+.facts .meta {
+  display: flex;
+  gap: 12px;
+  margin-top: 8px;
+  font-variant-numeric: tabular-nums;
+  font-size: 13px;
+  white-space: nowrap;
+}
+
+.facts .bpm {
+  font-size: 22px;
+  letter-spacing: -0.03em;
+}
+
+.wave {
+  position: relative;
+  min-width: 0;
+  background: #12141a;
+}
+
+.wave canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.library {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  min-height: 0;
+}
+
+.library header {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 10px 16px;
+  border-bottom: 1px solid #2a2d34;
+}
+
+.library input {
+  flex: 1;
+  border: 0;
+  background: transparent;
+  outline: none;
+  padding: 4px 0;
+}
+
+.library .hint,
+.library .status {
+  color: #8b909a;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.rows {
+  position: relative;
+  overflow: auto;
+  min-height: 0;
+}
+
+.row {
+  position: absolute;
+  left: 0;
+  width: 100%;
+  display: grid;
+  grid-template-columns: 72px minmax(0, 1.4fr) minmax(0, 1fr) 56px 72px;
+  gap: 12px;
+  align-items: center;
+  height: 36px;
+  padding: 0 16px;
+  border: 0;
+  background: transparent;
+  text-align: left;
+  cursor: default;
+}
+
+.row span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.row .bpm,
+.row .time,
+.row .key {
+  font-variant-numeric: tabular-nums;
+  color: #c5c8d0;
+}
+
+.row.selected {
+  background: #1c2433;
+}
+
+.row:hover {
+  background: #181b22;
+}
+
+.row.selected:hover {
+  background: #1c2433;
+}
