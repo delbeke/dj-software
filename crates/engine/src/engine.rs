@@ -84,8 +84,11 @@ impl Engine {
         self.gains.get(index).copied().unwrap_or(1.0)
     }
 
+    /// `0` is all deck 0, `1` is all deck 1. A value that is not a number is ignored.
     pub fn set_crossfader(&mut self, position: f32) {
-        self.crossfader = position.clamp(0.0, 1.0);
+        if position.is_finite() {
+            self.crossfader = position.clamp(0.0, 1.0);
+        }
     }
 
     pub fn crossfader(&self) -> f32 {

@@ -148,7 +148,11 @@ impl Deck {
                 self.following = false;
                 self.rate_bend = 1.0;
             }
-            Command::Nudge(amount) => self.nudge = Some(amount),
+            Command::Nudge(amount) => {
+                if amount.is_finite() {
+                    self.nudge = Some(amount);
+                }
+            }
             Command::NudgeRelease => self.nudge = None,
             Command::Jog(amount) => {
                 if amount.is_finite() {
@@ -253,7 +257,8 @@ impl Deck {
     }
 
     pub fn set_grid(&mut self, grid: Option<BeatGrid>) {
-        self.grid = grid.filter(|grid| grid.bpm.is_finite() && grid.bpm > 0.0);
+        self.grid =
+            grid.filter(|grid| grid.bpm.is_finite() && grid.bpm > 0.0 && grid.origin.is_finite());
     }
 
     pub fn grid(&self) -> Option<BeatGrid> {

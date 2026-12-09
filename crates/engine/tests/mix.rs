@@ -334,6 +334,30 @@ fn a_pause_cancels_a_play_that_was_waiting_for_the_beat() {
     );
 }
 
+#[test]
+fn values_that_are_not_numbers_do_not_reach_the_mix() {
+    let rate = 48_000;
+    let mut engine = Engine::new(rate);
+    engine.deck_mut(0).unwrap().load(tone(440.0, rate, rate));
+    engine.deck_mut(0).unwrap().play();
+    engine.set_crossfader(0.2);
+    engine.apply(0, Command::SetCrossfader(f32::NAN));
+    engine.apply(0, Command::Nudge(f64::NAN));
+    engine.deck_mut(0).unwrap().set_grid(Some(BeatGrid {
+        bpm: 120.0,
+        origin: f64::INFINITY,
+    }));
+
+    let mut output = vec![[0.0; 2]; 1_000];
+    engine.process(&mut output);
+    assert_eq!(engine.crossfader(), 0.2);
+    assert!(output.iter().all(|frame| frame[0].is_finite()));
+    assert!(output.iter().any(|frame| frame[0].abs() > 0.5));
+    let deck = engine.deck(0).unwrap();
+    assert!((deck.position_frames() - 1_000.0).abs() < 1e-6);
+    assert!(deck.grid().is_none());
+}
+
 fn phase_between(engine: &Engine) -> f64 {
     let leader = engine.deck(0).unwrap();
     let follower = engine.deck(1).unwrap();
