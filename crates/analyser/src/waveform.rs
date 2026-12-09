@@ -82,9 +82,9 @@ pub fn decode_waveform(bytes: &[u8]) -> Option<Waveform> {
     }
     let mut peak = Vec::with_capacity(count);
     let mut body = Vec::with_capacity(count);
-    for pair in rest.chunks_exact(2) {
-        peak.push(pair[0]);
-        body.push(pair[1]);
+    for [first, second] in rest.as_chunks::<2>().0 {
+        peak.push(*first);
+        body.push(*second);
     }
     Some(Waveform {
         slices_per_second,
