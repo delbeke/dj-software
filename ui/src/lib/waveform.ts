@@ -35,6 +35,7 @@ uniform float loopStart[4];
 uniform float loopEnd[4];
 uniform int loopCount;
 uniform float playhead;
+uniform float ghost;
 
 void main() {
   vec2 level = texture(wave, vec2(uv.x, 0.5)).rg;
@@ -71,6 +72,11 @@ void main() {
     else if (cueKind[i] > 0.5) mark = vec3(0.49, 0.71, 1.0);
     shade = mix(shade, mark, line);
   }
+  if (ghost >= 0.0) {
+    float x = clamp(ghost, 0.002, 0.998);
+    float ghostLine = smoothstep(0.0022, 0.0, abs(uv.x - x));
+    shade = mix(shade, vec3(0.78, 0.82, 0.88), ghostLine);
+  }
   if (playhead >= 0.0) {
     float x = clamp(playhead, 0.002, 0.998);
     float head = abs(uv.x - x);
@@ -80,10 +86,13 @@ void main() {
   color = vec4(shade, 1.0);
 }`;
 
-export function attachWaveform(canvas: HTMLCanvasElement) {
+const DETAIL_BEATS = 8;
+const DETAIL_SECONDS = 8;
+
+export function attachWaveform(canvas: HTMLCanvasElement, detail = false) {
   const context = canvas.getContext("webgl2", { alpha: false, antialias: false });
   if (!context) {
-    return { draw(_wave: Wave) {}, head(_fraction: number) {}, drop() {} };
+    return { draw(_wave: Wave) {}, head(_fraction: number, _ghost = -1) {}, drop() {} };
   }
   const gl: WebGL2RenderingContext = context;
   const program = programOf(gl, VERT, FRAG);
@@ -103,6 +112,14 @@ export function attachWaveform(canvas: HTMLCanvasElement) {
   });
   observer.observe(canvas);
   let playAt = -1;
+  let ghostAt = -1;
+  let viewOrigin = 0;
+  let viewSpan = 1;
+  let drawnKey = "";
+  let parsed: ReturnType<typeof readWaveform> = {
+    peak: new Uint8Array(),
+    body: new Uint8Array(),
+  };
   let current: Wave = {
     peaks: new Uint8Array(),
     durationFrames: null,
@@ -127,8 +144,24 @@ export function attachWaveform(canvas: HTMLCanvasElement) {
     gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, texture);
-    const columns = project(current.peaks, width);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RG8, width, 1, 0, gl.RG, gl.UNSIGNED_BYTE, columns);
+    const projected = frameView(width);
+    viewOrigin = projected.origin;
+    viewSpan = projected.span;
+    const key = `${width}:${projected.start}:${projected.end}`;
+    if (key !== drawnKey) {
+      gl.texImage2D(
+        gl.TEXTURE_2D,
+        0,
+        gl.RG8,
+        width,
+        1,
+        0,
+        gl.RG,
+        gl.UNSIGNED_BYTE,
+        projected.bytes,
+      );
+      drawnKey = key;
+    }
     const duration = current.durationFrames ?? 0;
     const rate = current.sampleRate ?? 0;
     const beatEvery =
@@ -136,15 +169,15 @@ export function attachWaveform(canvas: HTMLCanvasElement) {
         ? (rate * 60) / current.bpm / duration
         : 0;
     const origin = duration > 0 && current.originFrame != null ? current.originFrame / duration : 0;
-    gl.uniform1f(gl.getUniformLocation(program, "beatOrigin"), origin);
-    gl.uniform1f(gl.getUniformLocation(program, "beatEvery"), beatEvery);
+    gl.uniform1f(gl.getUniformLocation(program, "beatOrigin"), intoView(origin));
+    gl.uniform1f(gl.getUniformLocation(program, "beatEvery"), beatEvery / viewSpan);
     const cueAt = new Float32Array(MAX_CUES);
     const cueKind = new Float32Array(MAX_CUES);
     let cueCount = 0;
     if (duration > 0) {
       for (const cue of current.cues) {
         if (cueCount >= MAX_CUES) break;
-        cueAt[cueCount] = cue.frame / duration;
+        cueAt[cueCount] = intoView(cue.frame / duration);
         cueKind[cueCount] = cue.kind === "main" ? 0 : cue.kind === "hot" ? 1 : 2;
         cueCount += 1;
       }
@@ -158,8 +191,8 @@ export function attachWaveform(canvas: HTMLCanvasElement) {
     if (duration > 0) {
       for (const loop of current.loops) {
         if (loopCount >= MAX_LOOPS) break;
-        loopStart[loopCount] = loop.startFrame / duration;
-        loopEnd[loopCount] = loop.endFrame / duration;
+        loopStart[loopCount] = intoView(loop.startFrame / duration);
+        loopEnd[loopCount] = intoView(loop.endFrame / duration);
         loopCount += 1;
       }
     }
@@ -167,8 +200,40 @@ export function attachWaveform(canvas: HTMLCanvasElement) {
     gl.uniform1fv(gl.getUniformLocation(program, "loopEnd"), loopEnd);
     gl.uniform1i(gl.getUniformLocation(program, "loopCount"), loopCount);
     gl.uniform1i(gl.getUniformLocation(program, "wave"), 0);
-    gl.uniform1f(gl.getUniformLocation(program, "playhead"), playAt);
+    gl.uniform1f(gl.getUniformLocation(program, "playhead"), needle());
+    gl.uniform1f(gl.getUniformLocation(program, "ghost"), ghostNeedle());
     gl.drawArrays(gl.TRIANGLES, 0, 3);
+  }
+
+  function frameView(width: number): Projected {
+    const span = detail ? visibleSpan(current) : 1;
+    const fraction = playAt < 0 ? 0 : playAt;
+    let origin = 0;
+    if (detail && span < 1) {
+      origin = fraction - span / 2;
+      if (origin < 0) origin = 0;
+      if (origin + span > 1) origin = 1 - span;
+    }
+    return projectWindow(parsed.peak, parsed.body, width, origin, span);
+  }
+
+  function intoView(fraction: number): number {
+    return (fraction - viewOrigin) / viewSpan;
+  }
+
+  function needle(): number {
+    return marker(playAt);
+  }
+
+  function ghostNeedle(): number {
+    return marker(ghostAt);
+  }
+
+  function marker(at: number): number {
+    if (at < 0 || viewSpan <= 0) return -1;
+    const x = intoView(at);
+    if (x < 0 || x > 1) return -1;
+    return x;
   }
 
   function mark() {
@@ -180,18 +245,23 @@ export function attachWaveform(canvas: HTMLCanvasElement) {
     }
     gl.viewport(0, 0, canvas.width, canvas.height);
     gl.useProgram(program);
-    gl.uniform1f(gl.getUniformLocation(program, "playhead"), playAt);
+    gl.uniform1f(gl.getUniformLocation(program, "playhead"), needle());
+    gl.uniform1f(gl.getUniformLocation(program, "ghost"), ghostNeedle());
     gl.drawArrays(gl.TRIANGLES, 0, 3);
   }
 
   return {
     draw(wave: Wave) {
       current = wave;
+      parsed = readWaveform(wave.peaks);
+      drawnKey = "";
       paint();
     },
-    head(fraction: number) {
+    head(fraction: number, ghostFraction = -1) {
       playAt = fraction;
-      mark();
+      ghostAt = ghostFraction;
+      if (detail) paint();
+      else mark();
     },
     drop() {
       observer.disconnect();
@@ -199,18 +269,48 @@ export function attachWaveform(canvas: HTMLCanvasElement) {
   };
 }
 
-function project(bytes: Uint8Array, width: number): Uint8Array {
-  const { peak, body } = readWaveform(bytes);
-  const columns = new Uint8Array(width * 2);
+type Projected = {
+  bytes: Uint8Array;
+  origin: number;
+  span: number;
+  start: number;
+  end: number;
+};
+
+function visibleSpan(wave: Wave): number {
+  const duration = wave.durationFrames ?? 0;
+  const rate = wave.sampleRate ?? 0;
+  if (duration <= 0 || rate <= 0) return 1;
+  const seconds =
+    wave.bpm != null && wave.bpm > 0 ? (DETAIL_BEATS * 60) / wave.bpm : DETAIL_SECONDS;
+  return Math.min(1, (seconds * rate) / duration);
+}
+
+function projectWindow(
+  peak: Uint8Array,
+  body: Uint8Array,
+  width: number,
+  origin: number,
+  span: number,
+): Projected {
+  const columns = new Uint8Array(Math.max(1, width) * 2);
   const count = peak.length;
-  if (count === 0 || width === 0) return columns;
+  if (count === 0 || width === 0) {
+    return { bytes: columns, origin: 0, span: 1, start: 0, end: 0 };
+  }
+  const slices = Math.max(1, span * count);
+  let start = span < 1 ? Math.round(origin * count) : 0;
+  if (start < 0) start = 0;
+  if (start + slices > count) start = Math.max(0, count - slices);
+  const end = Math.min(count, start + slices);
+  const used = Math.max(1, end - start);
   for (let x = 0; x < width; x++) {
-    const start = Math.floor((x * count) / width);
-    const end = Math.max(start + 1, Math.floor(((x + 1) * count) / width));
+    const from = start + Math.floor((x * used) / width);
+    const to = Math.max(from + 1, start + Math.floor(((x + 1) * used) / width));
     let maxPeak = 0;
     let power = 0;
     let seen = 0;
-    for (let index = start; index < end && index < count; index++) {
+    for (let index = from; index < to && index < count; index++) {
       maxPeak = Math.max(maxPeak, peak[index]);
       const level = body[index] / 255;
       power += level * level;
@@ -220,7 +320,7 @@ function project(bytes: Uint8Array, width: number): Uint8Array {
     columns[x * 2] = Math.round(rms * 255);
     columns[x * 2 + 1] = maxPeak;
   }
-  return columns;
+  return { bytes: columns, origin: start / count, span: used / count, start, end };
 }
 
 function readWaveform(bytes: Uint8Array): { peak: Uint8Array; body: Uint8Array } {

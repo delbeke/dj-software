@@ -202,6 +202,68 @@ fn a_jog_tick_fades_back_to_the_fader() {
 }
 
 #[test]
+fn a_paused_jog_scrubs_then_play_uses_the_fader() {
+    let rate = 48_000;
+    let mut deck = Deck::new();
+    deck.load(sine(440.0, rate, rate * 4));
+    let start = deck.position_frames();
+    deck.apply(Command::Jog(1.0));
+    assert!((deck.playback_tempo() - 1.0).abs() < 1e-9);
+
+    let _ = render(&mut deck, rate / 10, rate);
+    assert!(
+        deck.position_frames() > start + 100.0,
+        "a paused wheel should move the playhead, position {}",
+        deck.position_frames()
+    );
+
+    let _ = render(&mut deck, rate, rate);
+    assert!(
+        !deck.is_playing(),
+        "the wheel stopping should not start playback"
+    );
+    assert!(
+        (deck.playback_tempo() - 1.0).abs() < 1e-3,
+        "the fader should be back, tempo {}",
+        deck.playback_tempo()
+    );
+
+    deck.apply(Command::Play);
+    let parked = deck.position_frames();
+    let _ = render(&mut deck, rate / 10, rate);
+    assert!(
+        deck.position_frames() > parked + 1_000.0,
+        "play should move at the fader, position {}",
+        deck.position_frames()
+    );
+}
+
+#[test]
+fn a_held_platter_keeps_play_from_moving_until_release() {
+    let rate = 48_000;
+    let mut deck = Deck::new();
+    deck.load(sine(440.0, rate, rate * 2));
+    deck.seek_frames(1_000.0);
+    deck.apply(Command::Scratch(0.0));
+    deck.apply(Command::Play);
+
+    let _ = render(&mut deck, rate / 10, rate);
+    assert!(
+        (deck.position_frames() - 1_000.0).abs() < 1.0,
+        "a held platter stays put, position {}",
+        deck.position_frames()
+    );
+
+    deck.apply(Command::ScratchRelease);
+    let _ = render(&mut deck, rate / 10, rate);
+    assert!(
+        deck.position_frames() > 2_000.0,
+        "lifting the platter should resume, position {}",
+        deck.position_frames()
+    );
+}
+
+#[test]
 fn a_reverse_scratch_wraps_inside_the_loop() {
     let mut deck = Deck::new();
     deck.load(sine(440.0, 48_000, 48_000));

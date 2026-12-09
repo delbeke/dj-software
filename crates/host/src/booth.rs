@@ -49,6 +49,8 @@ pub struct Stage {
     loop_on: [AtomicU8; DECKS],
     loop_start: [AtomicU64; DECKS],
     loop_end: [AtomicU64; DECKS],
+    slip_on: [AtomicU8; DECKS],
+    slip_position: [AtomicU64; DECKS],
     tempo: [AtomicU64; DECKS],
     gain: [AtomicU64; DECKS],
     crossfader: AtomicU64,
@@ -72,6 +74,8 @@ impl Stage {
             loop_on: std::array::from_fn(|_| AtomicU8::new(0)),
             loop_start: std::array::from_fn(|_| AtomicU64::new(0)),
             loop_end: std::array::from_fn(|_| AtomicU64::new(0)),
+            slip_on: std::array::from_fn(|_| AtomicU8::new(0)),
+            slip_position: std::array::from_fn(|_| AtomicU64::new(0)),
             tempo: std::array::from_fn(|_| AtomicU64::new(1.0f64.to_bits())),
             gain: std::array::from_fn(|_| AtomicU64::new(1.0f64.to_bits())),
             crossfader: AtomicU64::new(0.5f64.to_bits()),
@@ -170,6 +174,12 @@ impl Stage {
             } else {
                 self.loop_on[index].store(0, Ordering::Relaxed);
             }
+            if let Some(slip) = deck.slip_position() {
+                self.slip_on[index].store(1, Ordering::Relaxed);
+                self.slip_position[index].store(slip.to_bits(), Ordering::Relaxed);
+            } else {
+                self.slip_on[index].store(0, Ordering::Relaxed);
+            }
             if deck.is_playing() {
                 playing |= 1u8 << index;
             }
@@ -184,6 +194,7 @@ impl Stage {
         for index in 0..DECKS {
             let id = self.track[index].load(Ordering::Acquire);
             let looped = self.loop_on[index].load(Ordering::Relaxed) == 1;
+            let slipping = self.slip_on[index].load(Ordering::Relaxed) == 1;
             decks.push(DeckState {
                 track_id: (id >= 0).then_some(id),
                 position: f64::from_bits(self.position[index].load(Ordering::Relaxed)),
@@ -195,6 +206,8 @@ impl Stage {
                     .then(|| f64::from_bits(self.loop_start[index].load(Ordering::Relaxed))),
                 loop_end: looped
                     .then(|| f64::from_bits(self.loop_end[index].load(Ordering::Relaxed))),
+                slip_position: slipping
+                    .then(|| f64::from_bits(self.slip_position[index].load(Ordering::Relaxed))),
             });
         }
         LiveState {
@@ -528,5 +541,60 @@ mod tests {
         );
         assert!(shot.decks[1].track_id.is_none());
         assert!(!shot.decks[1].playing);
+        assert!(shot.decks[0].slip_position.is_none());
+    }
+
+    #[test]
+    fn a_loop_roll_publishes_the_slip_ghost_ahead_of_the_playhead() {
+        let stage = Stage::new();
+        stage.set_output_rate(48_000);
+        let mut engine = Engine::new(48_000);
+        let (mut producer, mut consumer) = RingBuffer::<Directed>::new(16);
+        let beat = 48_000.0 * 60.0 / 120.0;
+        stage.offer(
+            0,
+            Prepared {
+                track_id: 3,
+                audio: Audio {
+                    sample_rate: 48_000,
+                    frames: vec![[0.0, 0.0]; 48_000 * 8],
+                },
+                grid: Some(BeatGrid {
+                    bpm: 120.0,
+                    origin: 0.0,
+                }),
+                main: None,
+                hot: [None; 8],
+            },
+        );
+        let mut install = vec![0.0f32; 64];
+        service(&mut engine, &stage, &mut consumer, &mut install, 2);
+        producer
+            .push(Directed {
+                deck: 0,
+                command: Command::Play,
+            })
+            .unwrap();
+        producer
+            .push(Directed {
+                deck: 0,
+                command: Command::LoopRoll(1.0),
+            })
+            .unwrap();
+        let mut data = vec![0.0f32; (beat as usize) * 2 * 2];
+        service(&mut engine, &stage, &mut consumer, &mut data, 2);
+        let shot = stage.snapshot();
+        let deck = &shot.decks[0];
+        let slip = deck.slip_position.expect("a roll keeps an unheard playhead");
+        assert!(
+            slip > beat * 1.5,
+            "the ghost should be near two beats, slip {slip}"
+        );
+        assert!(
+            deck.position < beat,
+            "the audible head stays in the roll, position {}",
+            deck.position
+        );
+        assert!(shot.decks[1].slip_position.is_none());
     }
 }

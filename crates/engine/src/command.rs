@@ -50,8 +50,10 @@ pub enum Command {
     /// Sync stops correcting until [`Command::NudgeRelease`].
     Nudge(f64),
     NudgeRelease,
-    /// A jog tick while the deck is playing and the platter is not held.
-    /// Added to the tempo and faded out by the deck. Sync stands aside.
+    /// A jog tick while the platter is not held. Sync stands aside.
+    /// While the deck is playing this is added to the tempo and faded out.
+    /// While it is paused this is the playback rate until it fades, so the
+    /// wheel scrubs and the next play uses the fader.
     Jog(f64),
     /// The platter is touched. This rate replaces the fader until
     /// [`Command::ScratchRelease`], and key lock steps out of the way.

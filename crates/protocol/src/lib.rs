@@ -12,6 +12,10 @@ pub const PROTOCOL_VERSION: u32 = 1;
 /// `position` is a source frame. `speed` is source frames per second, and it
 /// is zero while the deck is paused. The screen extrapolates between messages
 /// and caps that guess at a tenth of a second.
+///
+/// `slip_position` is the unheard playhead while a slip is running, in the
+/// same frames. It is absent otherwise. The screen moves it with `speed` and
+/// does not wrap it inside the loop the audible head is held in.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DeckState {
@@ -23,6 +27,7 @@ pub struct DeckState {
     pub duration: f64,
     pub loop_start: Option<f64>,
     pub loop_end: Option<f64>,
+    pub slip_position: Option<f64>,
 }
 
 /// Both decks, plus a counter that moves only when a deck takes a new file.

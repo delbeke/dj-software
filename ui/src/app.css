@@ -81,10 +81,21 @@ input {
   letter-spacing: -0.03em;
 }
 
+.waves {
+  display: grid;
+  grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
+  min-width: 0;
+  min-height: 0;
+}
+
 .wave {
   position: relative;
   min-width: 0;
   background: #12141a;
+}
+
+.wave.detail {
+  border-left: 1px solid #2a2d34;
 }
 
 .wave canvas {
@@ -120,6 +131,16 @@ input {
   color: #8b909a;
   font-size: 12px;
   white-space: nowrap;
+}
+
+.library .hint.down,
+.library .status {
+  white-space: normal;
+}
+
+.library .hint.down {
+  color: #e0b15a;
+  text-align: right;
 }
 
 .rows {

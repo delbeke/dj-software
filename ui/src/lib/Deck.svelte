@@ -8,8 +8,10 @@
   let { index, track, live }: { index: number; track: LoadedTrack | null; live: Stamp | null } =
     $props();
 
-  let canvas = $state<HTMLCanvasElement | null>(null);
-  let surface = $state<ReturnType<typeof attachWaveform> | null>(null);
+  let overviewCanvas = $state<HTMLCanvasElement | null>(null);
+  let detailCanvas = $state<HTMLCanvasElement | null>(null);
+  let overview = $state<ReturnType<typeof attachWaveform> | null>(null);
+  let detail = $state<ReturnType<typeof attachWaveform> | null>(null);
 
   const view = $derived(track?.view ?? null);
   let shown = $state(0);
@@ -33,6 +35,18 @@
     return frame;
   }
 
+  function ghost(state: Stamp, now: number): number {
+    if (state.slipPosition == null) return -1;
+    const dt = Math.min(0.1, Math.max(0, (now - state.receivedAt) / 1000));
+    let frame = state.slipPosition + state.speed * dt;
+    if (state.duration > 0) {
+      frame = Math.min(Math.max(frame, 0), state.duration);
+    } else {
+      frame = Math.max(frame, 0);
+    }
+    return frame;
+  }
+
   $effect(() => {
     const state = live;
     const duration = state?.duration || view?.durationFrames || 0;
@@ -41,7 +55,11 @@
       const frame = state ? place(state, now) : 0;
       shown = frame;
       const span = duration > 0 ? duration : 0;
-      surface?.head(track ? (span > 0 ? frame / span : 0) : -1);
+      const fraction = track ? (span > 0 ? frame / span : 0) : -1;
+      const unheard = state ? ghost(state, now) : -1;
+      const ghostFraction = track && unheard >= 0 && span > 0 ? unheard / span : -1;
+      overview?.head(fraction, ghostFraction);
+      detail?.head(fraction, ghostFraction);
       handle = requestAnimationFrame(tick);
     };
     handle = requestAnimationFrame(tick);
@@ -56,8 +74,8 @@
 
   $effect(() => {
     const loaded = track;
-    if (!surface) return;
-    surface.draw({
+    if (!overview || !detail) return;
+    const wave = {
       peaks: loaded?.peaks ?? new Uint8Array(),
       durationFrames: loaded?.view.durationFrames ?? null,
       sampleRate: loaded?.view.sampleRate ?? null,
@@ -65,13 +83,18 @@
       originFrame: loaded?.view.originFrame ?? null,
       cues: loaded?.view.cues ?? [],
       loops: loaded?.view.loops ?? [],
-    });
+    };
+    overview.draw(wave);
+    detail.draw(wave);
   });
 
   onMount(() => {
-    if (!canvas) return;
-    surface = attachWaveform(canvas);
-    return () => surface?.drop();
+    if (overviewCanvas) overview = attachWaveform(overviewCanvas);
+    if (detailCanvas) detail = attachWaveform(detailCanvas, true);
+    return () => {
+      overview?.drop();
+      detail?.drop();
+    };
   });
 </script>
 
@@ -89,7 +112,12 @@
       <div class="idle">Deck {index + 1}</div>
     {/if}
   </div>
-  <div class="wave">
-    <canvas bind:this={canvas}></canvas>
+  <div class="waves">
+    <div class="wave">
+      <canvas bind:this={overviewCanvas}></canvas>
+    </div>
+    <div class="wave detail">
+      <canvas bind:this={detailCanvas}></canvas>
+    </div>
   </div>
 </section>

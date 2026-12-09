@@ -370,12 +370,16 @@ impl Session {
                     return None;
                 }
                 let rate = ticks as f64 * bind.scale;
-                // A free wheel is a nudge, so one tick is a quarter of the
-                // scratch rate for the same movement.
-                let command = if self.touched(deck) || !((now.playing)(deck)) {
+                // Touch scratches. A free wheel while playing is a nudge, a
+                // quarter of the scratch rate for the same movement. A free
+                // wheel while paused scrubs at the wheel speed and fades, so
+                // the platter is not left held when the wheel stops.
+                let command = if self.touched(deck) {
                     Command::Scratch(rate)
-                } else {
+                } else if (now.playing)(deck) {
                     Command::Jog(rate * 0.25)
+                } else {
+                    Command::Jog(rate)
                 };
                 return Some(Output::Deck { deck, command });
             }
@@ -758,6 +762,29 @@ range = 0.08
             vec![Output::Deck {
                 deck: 1,
                 command: Command::Jog(-0.02 * 0.25)
+            }]
+        );
+    }
+
+    #[test]
+    fn a_free_wheel_while_paused_scrubs_without_holding_the_platter() {
+        let mut session = session();
+        let scrub = session.handle(
+            MidiMessage::Control {
+                channel: 0,
+                number: 21,
+                value: 1,
+            },
+            |_| false,
+            |_| 1.0,
+            |_| 1.0,
+            0.5,
+        );
+        assert_eq!(
+            scrub,
+            vec![Output::Deck {
+                deck: 1,
+                command: Command::Jog(0.02)
             }]
         );
     }

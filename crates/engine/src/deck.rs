@@ -216,13 +216,19 @@ impl Deck {
     }
 
     /// Tempo actually used to move the playhead. A scratch replaces the fader.
-    /// A jog tick adds to it and then fades.
+    /// A jog tick while playing adds to the fader and then fades. A jog tick
+    /// while paused is the whole rate, so the wheel scrubs, and it fades back
+    /// to nothing instead of leaving the platter held.
     pub fn playback_tempo(&self) -> f64 {
         if let Some(rate) = self.scratch {
             return rate;
         }
         let nudge = self.nudge.unwrap_or(0.0);
-        self.tempo * self.rate_bend * (1.0 + nudge) + self.jog
+        let tempo = self.tempo * self.rate_bend * (1.0 + nudge);
+        if !self.playing && self.jog.abs() > 1e-4 {
+            return self.jog;
+        }
+        tempo + self.jog
     }
 
     /// Source frames advanced by one output frame.
@@ -388,7 +394,8 @@ impl Deck {
     }
 
     fn wants_stretch(&self) -> bool {
-        if !self.key_lock || self.scratch.is_some() {
+        let scrubbing = !self.playing && self.jog.abs() > 1e-4;
+        if !self.key_lock || self.scratch.is_some() || scrubbing {
             return false;
         }
         let tempo = self.playback_tempo();

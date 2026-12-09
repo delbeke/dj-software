@@ -12,9 +12,13 @@
   import Deck from "./lib/Deck.svelte";
   import Library from "./lib/Library.svelte";
 
+  const hostDownMessage = "The host is not running. Start it with dj-host screen.";
+
   let query = $state("");
   let rows = $state<TrackRow[]>([]);
   let status = $state("Opening the catalogue…");
+  let hostDown = $state(false);
+  let acceptEmpty = false;
   let selectedId = $state<number | null>(null);
   let decks = $state<(LoadedTrack | null)[]>([null, null]);
   let revision = 0;
@@ -32,24 +36,31 @@
       duration: 0,
       loopStart: null,
       loopEnd: null,
+      slipPosition: null,
       receivedAt: 0,
     };
   }
 
   const selectedIndex = $derived(rows.findIndex((row) => row.id === selectedId));
 
+  let refreshToken = 0;
+
   async function refresh(text: string) {
+    const token = ++refreshToken;
     try {
       const found = await searchTracks(text);
+      if (token !== refreshToken) return;
+      const returning = hostDown;
       rows = found;
       if (!found.some((row) => row.id === selectedId)) {
         selectedId = found[0]?.id ?? null;
       }
+      hostDown = false;
+      if (returning) acceptEmpty = true;
       status = found.length === 0 ? "Nothing matches." : "";
     } catch {
-      rows = [];
-      selectedId = null;
-      status = "The catalogue is not open. Start it with dj-host screen.";
+      if (token !== refreshToken) return;
+      hostDown = true;
     }
   }
 
@@ -80,9 +91,18 @@
   }
 
   function follow(ids: (number | null)[]) {
+    const dropping = acceptEmpty;
+    acceptEmpty = false;
     for (let index = 0; index < ids.length; index += 1) {
       const id = ids[index];
-      if (id == null || id === shown[index]) continue;
+      if (id == null) {
+        if (dropping && shown[index] != null) {
+          shown[index] = null;
+          decks = decks.map((current, place) => (place === index ? null : current));
+        }
+        continue;
+      }
+      if (id === shown[index]) continue;
       shown[index] = id;
       void loadTrack(id)
         .then((loaded) => {
@@ -124,20 +144,39 @@
   });
 
   $effect(() => {
+    if (!hostDown) return;
+    const handle = setInterval(() => {
+      void refresh(query);
+    }, 1000);
+    return () => clearInterval(handle);
+  });
+
+  $effect(() => {
     follow(live.map((item) => item.trackId));
   });
 
   onMount(() => {
     window.addEventListener("keydown", onKey);
     search?.focus();
-    const stop = watchDecks((message) => {
-      if (message.revision < revision) return;
-      revision = message.revision;
-      const now = performance.now();
-      const decks = message.decks.slice(0, 2).map((deck) => ({ ...deck, receivedAt: now }));
-      while (decks.length < 2) decks.push(blank());
-      live = decks as [(typeof live)[0], (typeof live)[0]];
-    });
+    const stop = watchDecks(
+      (message) => {
+        if (message.revision < revision) return;
+        revision = message.revision;
+        const now = performance.now();
+        const decks = message.decks.slice(0, 2).map((deck) => ({ ...deck, receivedAt: now }));
+        while (decks.length < 2) decks.push(blank());
+        live = decks as [(typeof live)[0], (typeof live)[0]];
+      },
+      (open) => {
+        if (!open) {
+          hostDown = true;
+          return;
+        }
+        revision = 0;
+        if (hostDown) acceptEmpty = true;
+        void refresh(query);
+      },
+    );
     return () => {
       stop();
       window.removeEventListener("keydown", onKey);
@@ -158,12 +197,14 @@
         aria-label="Search"
         spellcheck="false"
       />
-      <span class="hint">Ctrl+1 deck 1 · Ctrl+2 deck 2</span>
+      <span class="hint" class:down={hostDown && rows.length > 0}>
+        {hostDown && rows.length > 0 ? hostDownMessage : "Ctrl+1 deck 1 · Ctrl+2 deck 2"}
+      </span>
     </header>
     <Library
       {rows}
       {selectedId}
-      {status}
+      status={hostDown && rows.length === 0 ? hostDownMessage : status}
       onselect={(id) => (selectedId = id)}
       onload={(row) => void assign(0, row)}
     />

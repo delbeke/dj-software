@@ -64,6 +64,7 @@ export type DeckLive = {
   duration: number;
   loopStart: number | null;
   loopEnd: number | null;
+  slipPosition: number | null;
 };
 
 export type LiveMessage = {
@@ -89,24 +90,38 @@ export async function loadDeck(deck: number, trackId: number): Promise<LoadResul
   return (await response.json()) as LoadResult;
 }
 
-export function watchDecks(onMessage: (message: LiveMessage) => void): () => void {
+export function watchDecks(
+  onMessage: (message: LiveMessage) => void,
+  onConnection: (open: boolean) => void,
+): () => void {
   let closed = false;
   let socket: WebSocket | null = null;
+  let wait: number | null = null;
   const connect = () => {
     if (closed) return;
-    socket = new WebSocket("ws://127.0.0.1:47321/api/live");
-    socket.onmessage = (event) => {
-      if (typeof event.data !== "string") return;
+    const current = new WebSocket("ws://127.0.0.1:47321/api/live");
+    socket = current;
+    current.onopen = () => {
+      if (socket === current) onConnection(true);
+    };
+    current.onmessage = (event) => {
+      if (socket !== current || typeof event.data !== "string") return;
       onMessage(JSON.parse(event.data) as LiveMessage);
     };
-    socket.onclose = () => {
+    current.onclose = () => {
+      if (closed || (socket !== current && socket !== null)) return;
       socket = null;
-      if (!closed) window.setTimeout(connect, 400);
+      onConnection(false);
+      wait = window.setTimeout(() => {
+        wait = null;
+        connect();
+      }, 400);
     };
   };
   connect();
   return () => {
     closed = true;
+    if (wait != null) window.clearTimeout(wait);
     socket?.close();
   };
 }

@@ -9,14 +9,14 @@ Tick an item when its commit is on `master`. Add a new item under the block it b
 1. [x] Two-deck engine
 2. [x] DDJ-FLX4 mapping
 3. [x] SQLite library
-4. [ ] Screen (current)
+4. [ ] Screen
 5. [ ] Lighting OSC feed
-6. [ ] Loading and analysis that keep up with a real library
+6. [ ] Loading and analysis that keep up with a real library (current)
 7. [ ] The rest of the controller
 8. [ ] Config file and control API
 9. [ ] Waveform look
 
-Blocks 6–9 are not in a fixed order yet. Pick the next one when block 5 is done.
+The rest of the screen, and the lighting feed, wait. A deck has to start before the whole file is read. Blocks 7–9 stay unfixed until that load is in.
 
 ## 1. Two-deck engine
 
@@ -38,7 +38,7 @@ Blocks 6–9 are not in a fixed order yet. Pick the next one when block 5 is don
 - [ ] A decoded chunk that is not ready yet plays as silence with a fade (needs streaming load, block 6)
 - [ ] Choose the master deck from a control, not only from the engine API
 - [ ] Arm start-on-next-cue from a control
-- [ ] Slip ghost published with the playhead
+- [x] Slip ghost published with the playhead
 - [ ] Signalsmith stretch replaces the overlap-add once libclang builds on this machine
 
 ## 2. DDJ-FLX4 mapping
@@ -77,11 +77,11 @@ Blocks 6–9 are not in a fixed order yet. Pick the next one when block 5 is don
 - [x] Playhead and elapsed time follow the deck, extrapolated and capped at 0.1 s
 - [x] Beat grid, cues, and loops are marks on the overview
 - [x] The overview draws a body level and a peak per slice
-- [ ] Check on the hardware that the FLX4 drives the decks in `dj-host screen`, and the strip follows
+- [x] Check on the hardware that the FLX4 drives the decks in `dj-host screen`, and the strip follows
 - [x] Tauri desktop shell, so the window is an app and not a browser tab
-- [ ] The window says when the host is not running, and reconnects
-- [ ] A zoomed waveform centred on the playhead, next to the overview
-- [ ] Draw the slip ghost
+- [x] The window says when the host is not running, and reconnects
+- [x] A zoomed waveform centred on the playhead, next to the overview
+- [x] Draw the slip ghost
 - [ ] Mark the cue that start-on-next-cue will fire
 - [ ] Playlists in the library pane
 
