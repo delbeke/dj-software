@@ -313,6 +313,11 @@ impl Engine {
 
     fn align_phase(&mut self, deck: usize, master: usize) {
         let error = self.follower_error(deck, master);
+        // A seek resets the stretcher and drops a waiting cue jump, so do not
+        // seek when there is nothing to move, for example when a grid is missing.
+        if error == 0.0 {
+            return;
+        }
         let Some(grid) = self.decks[deck].grid() else {
             return;
         };

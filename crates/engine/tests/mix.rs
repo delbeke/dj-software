@@ -250,6 +250,33 @@ fn sync_locks_double_time_once_then_bends() {
 }
 
 #[test]
+fn sync_without_a_master_grid_keeps_a_waiting_cue_jump() {
+    let rate = 48_000;
+    let mut engine = Engine::new(rate);
+    let audio = tone(440.0, rate, rate * 4);
+    engine.deck_mut(0).unwrap().load(audio.clone());
+    engine.deck_mut(1).unwrap().load(audio);
+    engine.deck_mut(0).unwrap().play();
+    let follower = engine.deck_mut(1).unwrap();
+    follower.set_grid(Some(grid(120.0)));
+    follower.seek_frames(100.0);
+    follower.apply(Command::SetCue(CueSlot::Hot(0)));
+    follower.seek_frames(18_000.0);
+    follower.play();
+    engine.set_master(Some(0));
+
+    engine.apply(1, Command::JumpCue(CueSlot::Hot(0)));
+    engine.apply(1, Command::Sync);
+    let mut past_the_beat = vec![[0.0; 2]; 7_000];
+    engine.process(&mut past_the_beat);
+    let position = engine.deck(1).unwrap().position_frames();
+    assert!(
+        position < 5_000.0,
+        "the cue jump waiting for the beat was dropped, position {position}"
+    );
+}
+
+#[test]
 fn start_on_next_cue_launches_the_other_deck() {
     let rate = 48_000;
     let mut engine = Engine::new(rate);
