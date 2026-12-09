@@ -78,7 +78,7 @@ Blocks 6–9 are not in a fixed order yet. Pick the next one when block 5 is don
 - [x] Beat grid, cues, and loops are marks on the overview
 - [x] The overview draws a body level and a peak per slice
 - [ ] Check on the hardware that the FLX4 drives the decks in `dj-host screen`, and the strip follows
-- [ ] Tauri desktop shell, so the window is an app and not a browser tab
+- [x] Tauri desktop shell, so the window is an app and not a browser tab
 - [ ] The window says when the host is not running, and reconnects
 - [ ] A zoomed waveform centred on the playhead, next to the overview
 - [ ] Draw the slip ghost

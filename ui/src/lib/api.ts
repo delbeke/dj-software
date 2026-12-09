@@ -40,13 +40,15 @@ export type LoadedTrack = {
   peaks: Uint8Array;
 };
 
+const host = "http://127.0.0.1:47321";
+
 export async function searchTracks(text: string): Promise<TrackRow[]> {
   const params = new URLSearchParams();
   const query = text.trim();
   if (query) {
     params.set("text", query);
   }
-  const response = await fetch(`/api/tracks?${params}`);
+  const response = await fetch(`${host}/api/tracks?${params}`);
   if (!response.ok) {
     throw new Error(`catalogue ${response.status}`);
   }
@@ -76,7 +78,7 @@ export type LoadResult = {
 };
 
 export async function loadDeck(deck: number, trackId: number): Promise<LoadResult> {
-  const response = await fetch(`/api/decks/${deck}/load`, {
+  const response = await fetch(`${host}/api/decks/${deck}/load`, {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ trackId }),
@@ -92,8 +94,7 @@ export function watchDecks(onMessage: (message: LiveMessage) => void): () => voi
   let socket: WebSocket | null = null;
   const connect = () => {
     if (closed) return;
-    const protocol = location.protocol === "https:" ? "wss:" : "ws:";
-    socket = new WebSocket(`${protocol}//${location.host}/api/live`);
+    socket = new WebSocket("ws://127.0.0.1:47321/api/live");
     socket.onmessage = (event) => {
       if (typeof event.data !== "string") return;
       onMessage(JSON.parse(event.data) as LiveMessage);
@@ -112,8 +113,8 @@ export function watchDecks(onMessage: (message: LiveMessage) => void): () => voi
 
 export async function loadTrack(id: number): Promise<LoadedTrack> {
   const [detail, wave] = await Promise.all([
-    fetch(`/api/tracks/${id}`),
-    fetch(`/api/tracks/${id}/waveform`),
+    fetch(`${host}/api/tracks/${id}`),
+    fetch(`${host}/api/tracks/${id}/waveform`),
   ]);
   if (!detail.ok) {
     throw new Error(`track ${detail.status}`);

@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "The window shows the screen and does not gain extra permissions.",
+  "windows": ["main"],
+  "permissions": ["core:default"]
+}
