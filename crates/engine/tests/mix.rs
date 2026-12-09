@@ -116,6 +116,77 @@ fn a_cue_stores_the_playhead_and_a_late_press_waits() {
 }
 
 #[test]
+fn a_late_cue_set_stores_the_playhead_at_the_beat() {
+    let rate = 48_000;
+    let mut deck = Deck::new();
+    deck.load(tone(440.0, rate, rate * 2));
+    deck.set_grid(Some(grid(120.0)));
+    deck.seek_frames(18_000.0);
+    deck.play();
+
+    deck.apply(Command::SetCue(CueSlot::Hot(2)));
+    assert_eq!(deck.cue(CueSlot::Hot(2)), None, "a late press waits");
+    let mut out = vec![[0.0; 2]; 7_000];
+    deck.process(&mut out, rate);
+    let stored = deck.cue(CueSlot::Hot(2)).expect("cue stored at the beat");
+    assert!((stored - 24_000.0).abs() < 1.0, "stored at {stored}");
+}
+
+#[test]
+fn a_beat_jump_moves_by_whole_beats_and_a_late_press_waits() {
+    let rate = 48_000;
+    let beat = 24_000.0;
+    let mut deck = Deck::new();
+    deck.load(tone(440.0, rate, rate * 10));
+    deck.set_grid(Some(grid(120.0)));
+    deck.seek_frames(1_000.0);
+    deck.apply(Command::BeatJump(4.0));
+    assert!((deck.position_frames() - (1_000.0 + 4.0 * beat)).abs() < 1e-6);
+    deck.apply(Command::BeatJump(-2.0));
+    assert!((deck.position_frames() - (1_000.0 + 2.0 * beat)).abs() < 1e-6);
+
+    deck.seek_frames(18_000.0);
+    deck.play();
+    deck.apply(Command::BeatJump(1.0));
+    assert!((deck.position_frames() - 18_000.0).abs() < 1e-6);
+    let mut out = vec![[0.0; 2]; 7_000];
+    deck.process(&mut out, rate);
+    // Lands at the beat (24 000) plus one beat, then plays on 1 000 frames.
+    assert!(
+        (deck.position_frames() - 49_000.0).abs() < 2.0,
+        "position {}",
+        deck.position_frames()
+    );
+}
+
+#[test]
+fn quantized_loop_in_and_out_snap_to_the_nearest_beat() {
+    let rate = 48_000;
+    let mut deck = Deck::new();
+    deck.load(tone(440.0, rate, rate * 4));
+    deck.set_grid(Some(grid(120.0)));
+    deck.seek_frames(23_000.0);
+    deck.apply(Command::LoopIn);
+    deck.seek_frames(49_000.0);
+    deck.apply(Command::LoopOut);
+    assert_eq!(deck.loop_region(), Some((24_000.0, 48_000.0)));
+    assert!((deck.position_frames() - 24_000.0).abs() < 1e-6);
+}
+
+#[test]
+fn playback_stops_at_the_end_of_the_track() {
+    let rate = 48_000;
+    let mut deck = Deck::new();
+    deck.load(tone(440.0, rate, 1_000));
+    deck.play();
+    let mut out = vec![[0.0; 2]; 2_000];
+    deck.process(&mut out, rate);
+    assert!(!deck.is_playing());
+    assert_eq!(deck.position_frames(), 1_000.0);
+    assert!(out[1_500..].iter().all(|frame| *frame == [0.0, 0.0]));
+}
+
+#[test]
 fn a_loop_roll_returns_to_the_unheard_playhead() {
     let rate = 48_000u32;
     let beat = rate as f64 * 60.0 / 120.0;
