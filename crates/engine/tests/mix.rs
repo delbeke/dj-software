@@ -143,6 +143,51 @@ fn a_loop_roll_returns_to_the_unheard_playhead() {
 }
 
 #[test]
+fn a_second_roll_pad_keeps_the_first_return_point() {
+    let rate = 48_000u32;
+    let beat = rate as f64 * 60.0 / 120.0;
+    let mut deck = Deck::new();
+    deck.load(tone(440.0, rate, rate * 8));
+    deck.set_grid(Some(grid(120.0)));
+    deck.play();
+    deck.apply(Command::LoopRoll(1.0));
+    let mut out = vec![[0.0; 2]; beat as usize];
+    deck.process(&mut out, rate);
+
+    deck.apply(Command::LoopRoll(0.5));
+    deck.process(&mut out, rate);
+    deck.apply(Command::LoopRollRelease);
+    assert!(
+        deck.loop_region().is_none(),
+        "the first roll's loop was left enabled"
+    );
+    assert!(
+        (deck.position_frames() - beat * 2.0).abs() < 2.0,
+        "the deck should be where it would have been, position {}",
+        deck.position_frames()
+    );
+}
+
+#[test]
+fn clearing_the_loop_during_a_roll_drops_the_slip_playhead() {
+    let rate = 48_000u32;
+    let mut deck = Deck::new();
+    deck.load(tone(440.0, rate, rate * 4));
+    deck.set_grid(Some(grid(120.0)));
+    deck.play();
+    deck.apply(Command::LoopRoll(1.0));
+    assert!(deck.slip_position().is_some());
+
+    deck.apply(Command::ClearLoop);
+    assert!(!deck.is_rolling());
+    assert!(deck.loop_region().is_none());
+    assert!(
+        deck.slip_position().is_none(),
+        "a slip ghost was left behind"
+    );
+}
+
+#[test]
 fn sync_locks_double_time_once_then_bends() {
     let rate = 48_000u32;
     let mut engine = Engine::new(rate);

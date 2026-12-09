@@ -301,10 +301,16 @@ impl Deck {
         true
     }
 
+    /// Drop the loop. A roll in progress ends where it is, without the
+    /// return seek, so no slip playhead is left running behind it.
     pub fn clear_loop(&mut self) {
         self.loop_region = None;
         self.loop_in = None;
-        self.rolling = false;
+        if self.rolling {
+            self.rolling = false;
+            self.slip = None;
+            self.roll_previous = None;
+        }
     }
 
     pub fn loop_region(&self) -> Option<(f64, f64)> {
@@ -650,9 +656,13 @@ impl Deck {
         }
         let start = self.snapped(self.quantize.loop_in);
         let end = start + beats * grid.beat_frames(rate);
-        self.roll_previous = Some(self.loop_region);
-        self.slip = Some(self.position);
-        self.rolling = true;
+        // A second roll pad while one is held changes the size. The loop to
+        // restore and the unheard playhead still belong to the first press.
+        if !self.rolling {
+            self.roll_previous = Some(self.loop_region);
+            self.slip = Some(self.position);
+            self.rolling = true;
+        }
         let _ = self.set_loop(start, end);
     }
 
