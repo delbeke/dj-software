@@ -92,13 +92,17 @@ impl KeyLock {
                 raw[index][0] * self.window[index],
                 raw[index][1] * self.window[index],
             ];
+            // The first grain after a reset is heard unwindowed. Hann windows
+            // at half overlap sum to one, so this is what a previous grain's
+            // tail would have added up to, and the deck starts at full level
+            // instead of fading in from silence.
             self.overlap[index] = if self.primed {
                 [
                     self.tail[index][0] + windowed[0],
                     self.tail[index][1] + windowed[1],
                 ]
             } else {
-                windowed
+                raw[index]
             };
             let second = index + HOP;
             self.tail[index] = [

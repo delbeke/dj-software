@@ -145,6 +145,32 @@ fn key_lock_after_unity_tempo_plays_from_the_playhead() {
 }
 
 #[test]
+fn key_lock_takes_over_from_unity_without_a_click() {
+    let rate = 48_000;
+    let mut deck = Deck::new();
+    deck.load(sine(440.0, rate, rate * 2));
+    deck.set_key_lock(true);
+    deck.play();
+    let mut out = render_buffers(&mut deck, 4_096, rate);
+    // A sync bend of a fraction of a percent moves the deck off unity.
+    deck.set_tempo(1.003);
+    out.extend(render_buffers(&mut deck, 4_096, rate));
+
+    let around = &out[4_096 - 64..4_096 + 1_024];
+    let biggest = max_step(around);
+    let allowed = sine_max_step(440.0, rate) * 4.0;
+    assert!(
+        biggest < allowed,
+        "switching to the stretcher clicked: step {biggest} exceeded {allowed}"
+    );
+    // One 440 Hz cycle is about 109 frames, so each window holds a peak.
+    for cycle in around.chunks(110) {
+        let peak = cycle.iter().map(|frame| frame[0].abs()).fold(0.0, f32::max);
+        assert!(peak > 0.9, "the switch dropped out, peak {peak}");
+    }
+}
+
+#[test]
 fn leaving_a_key_locked_loop_plays_on_from_the_loop() {
     let rate = 48_000;
     let mut deck = Deck::new();
@@ -177,15 +203,13 @@ fn a_key_locked_loop_does_not_click() {
     deck.play();
 
     let out = render_buffers(&mut deck, rate, rate);
-    // Skip the stretcher's first grain, which fades in from silence.
-    let settled = &out[2_048..];
-    let biggest = max_step(settled);
+    let biggest = max_step(&out);
     let allowed = sine_max_step(440.0, rate) * 4.0;
     assert!(
         biggest < allowed,
         "key-locked loop click: step {biggest} exceeded {allowed}"
     );
-    assert!(settled.iter().any(|frame| frame[0].abs() > 0.5));
+    assert!(out.iter().any(|frame| frame[0].abs() > 0.5));
 }
 
 #[test]
