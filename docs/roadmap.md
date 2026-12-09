@@ -2,71 +2,130 @@
 
 What is built and what is next. [direction.md](direction.md) says what the player is, and [stack.md](stack.md) says how it is built. This file is the order of work.
 
-Tick an item when its commit is on `master`. Add a new item under the block it belongs to when it comes up, even in the middle of other work. An item that is not decided yet goes under **Later**, not into a block. A block is finished when every item in it is ticked or moved out.
+Tick an item when its commit is on `master`. A line that names the controller or the screen stays open until that surface has it. An engine command is not enough. Add a new item under the block it belongs to when it comes up, even in the middle of other work. An item that is not decided yet goes under **Later**, not into a block. A block is finished when every item in it is ticked or moved out.
 
 ## Order
 
-1. [x] Two-deck engine
-2. [x] DDJ-FLX4 mapping
-3. [x] SQLite library
-4. [ ] Screen
-5. [ ] Lighting OSC feed
-6. [ ] Loading and analysis that keep up with a real library (current)
-7. [ ] The rest of the controller
-8. [ ] Config file and control API
-9. [ ] Waveform look
+1. [x] Playback and the two-deck mix
+2. [x] Tempo, pitch, and key lock
+3. [x] Beat grid
+4. [x] Cues
+5. [x] Quantize
+6. [x] Looping
+7. [x] Sync
+8. [x] Jog, nudge, and scratch
+9. [x] DDJ-FLX4 mapping
+10. [x] SQLite library
+11. [x] Screen
+12. [ ] Mixer and the FLX4 outputs
+13. [ ] Controls the engine already has
+14. [ ] Cues and loops the deck still lacks
+15. [ ] Catalogue follow-ups
+16. [ ] Loading and analysis that keep up with a real library
+17. [ ] The rest of the controller
+18. [ ] Config file
+19. [ ] Control API and the host
+20. [ ] Waveform look
+21. [ ] Key-lock stretcher
+22. [ ] Lighting OSC feed
 
-The rest of the screen, and the lighting feed, wait. A deck has to start before the whole file is read. Blocks 7–9 stay unfixed until that load is in.
+Blocks 1–11 are on `master`. Block 12 is next. The master cue puts the master sum on the headphones, so the mix can be heard while the later blocks are tried. A deck still reads the whole file before it plays. The silence fade, the partial waveform, and sample-level zoom wait on block 16. The coloured waveform waits on the crossover in block 12. The lighting feed is last. It only listens.
 
-## 1. Two-deck engine
+## 1. Playback and the two-deck mix
+
+The callback owns playback. Play, the channel faders, and the crossfader are on the FLX4.
 
 - [x] The audio callback owns playback. Commands are `Copy`, queued, and applied at the start of the buffer
 - [x] The engine renders into a caller's buffer and does not open a device
 - [x] Two decks summed with an equal-power crossfader and a gain per deck
+- [x] Play on the FLX4
+- [x] Channel faders and the crossfader on the FLX4
+
+## 2. Tempo, pitch, and key lock
+
+Tempo and pitch are different numbers. Key lock is on in the engine. The hardware cannot turn it off yet (block 13). The overlap-add is the stretcher until block 21.
+
 - [x] Tempo and pitch are separate numbers
 - [x] Key lock with the overlap-add stretcher between 0.25× and 4×, bypassed at unity tempo
+- [x] Tempo fader, 14-bit, Pioneer direction, ±8%
+
+## 3. Beat grid
+
+One tempo and a first beat. Quantize, loop snap, and sync read this grid. A flexible grid is block 16. The deck keeps one tempo and a first beat either way.
+
+- [x] A fixed grid: one tempo and the frame of the first beat
+- [x] `library analyse` stores that grid
+- [x] The host copies the grid onto the deck at load
+- [x] The overview draws the grid
+
+## 4. Cues
+
+The main cue and eight hot cues, from the pad to the catalogue and back. The screen draws them. A memory cue can sit in the catalogue, and writeback leaves it there. The deck does not hold one yet (block 14).
+
+- [x] Main cue and eight hot cues at the exact playhead
+- [x] The cue button: store the playhead while paused, jump to it while playing
+- [x] Hot cue pads: set while paused, jump while playing
+- [x] Main and hot cues are put on the deck at load
+- [x] Cue edits are written back when playback stops, and a stored memory cue is left in place
+- [x] Cues are marks on the overview
+
+## 5. Quantize
+
+The engine reads the division, which gestures snap, and the phase source, every buffer. A controller button cannot change them yet (block 13). Phrase is one bar until phrase detection exists.
+
+- [x] Quantize, with a press in the second half of the division waiting for the next one
+- [x] Division, which gestures snap, and the master's phase while sync is on
+
+## 6. Looping
+
+The read wraps and the join crossfades. Loop in, loop out, and loop exit are on the FLX4. The screen draws the loop and the slip ghost. Loop roll and beat jump are commands with no binding (block 13). A latched beat loop, halve, and double are not commands yet (block 14).
+
 - [x] Loops wrap the read and crossfade the join
 - [x] Loop in and loop out snap to the grid
 - [x] Loop roll with slip returns to the unheard playhead
 - [x] Beat jump
-- [x] Main cue and eight hot cues at the exact playhead
-- [x] Quantize, with a press in the second half of the division waiting for the next one
+- [x] Loop in, loop out, and loop exit on the FLX4
+- [x] The overview draws the loop, and the zoomed wave draws the slip ghost
+
+## 7. Sync
+
+Sync seeks once, then bends. Sync and sync off are on the FLX4. The engine can be given a master and can arm the other deck. A mapping cannot send either, and the screen does not mark the cue that will fire (block 13).
+
 - [x] Sync seeks once on engage, then bends by at most 3%
 - [x] A 140 BPM track following 70 stays at double-time
 - [x] Start on the master's next cue
-- [x] Nudge, jog, and scratch are three separate inputs
-- [ ] A decoded chunk that is not ready yet plays as silence with a fade (needs streaming load, block 6)
-- [ ] Choose the master deck from a control, not only from the engine API
-- [ ] Arm start-on-next-cue from a control
-- [x] Slip ghost published with the playhead
-- [ ] Signalsmith stretch replaces the overlap-add once libclang builds on this machine
+- [x] Sync and sync off on the FLX4
 
-## 2. DDJ-FLX4 mapping
+## 8. Jog, nudge, and scratch
+
+Three inputs. The wheel is mapped. Touch scratches. A free wheel nudges while the deck is playing, and scrubs while it is paused.
+
+- [x] Nudge, jog, and scratch are three separate inputs
+- [x] Jog touch scratches, a free jog nudges
+
+## 9. DDJ-FLX4 mapping
+
+The file is data. The buttons for play, cue, sync, loop, tempo, and the wheel are ticked in the blocks above. Further buttons are read from the device when their block comes up.
 
 - [x] Mapping is a TOML file, and the engine does not mention the controller
-- [x] Play, cue, sync, sync off, loop in, loop out, loop exit
-- [x] Jog touch scratches, a free jog nudges
-- [x] Tempo fader, 14-bit, Pioneer direction, ±8%
-- [x] Channel faders and crossfader
 - [x] Soft takeover, with the fast-sweep exception
-- [x] Hot cue pads: set while paused, jump while playing
 - [x] `dj-host listen` prints messages so a mapping can be read from the device
 
-## 3. SQLite library
+## 10. SQLite library
+
+The catalogue. The grid and the main and hot cues are copied in the blocks above. Removing a missing file, saving a loop, and showing playlists are blocks 14 and 15. Search by key and tempo is a query; the screen's box sends words only (block 15).
 
 - [x] A track is the audio hash plus metadata. Retagging keeps it and a re-encode starts a new one
 - [x] A location is a library root plus a relative path. Moving the music folder changes the root
 - [x] `library scan` reads tags and skips a file whose size and modification time did not change
-- [x] `library analyse` stores a fixed beat grid and a waveform picture
+- [x] `library analyse` stores a waveform picture, a peak and a body level for each slice
 - [x] An old waveform picture is rewritten without measuring the tempo again
-- [x] Grid and main and hot cues are put on the deck at load
-- [x] Cue edits are written back when playback stops
 - [x] Search by words, key, and tempo range
 - [x] Playlists keep their order
-- [ ] Remove locations whose file is gone, without losing the track's cues
-- [ ] Save a loop from the deck back to the catalogue
 
-## 4. Screen
+## 11. Screen
+
+The window follows the deck. It loads a track and listens for position and speed. It does not send cue, loop, tempo, or sync.
 
 - [x] The host serves the catalogue on localhost. The window does not open the database
 - [x] Two stacked deck strips: facts on the left, the waveform on the right
@@ -75,17 +134,114 @@ The rest of the screen, and the lighting feed, wait. A deck has to start before 
 - [x] Choosing a track loads it onto the deck in the host
 - [x] The host publishes each deck's position and speed over a WebSocket
 - [x] Playhead and elapsed time follow the deck, extrapolated and capped at 0.1 s
-- [x] Beat grid, cues, and loops are marks on the overview
 - [x] The overview draws a body level and a peak per slice
+- [x] A zoomed waveform centred on the playhead, next to the overview
 - [x] Check on the hardware that the FLX4 drives the decks in `dj-host screen`, and the strip follows
 - [x] Tauri desktop shell, so the window is an app and not a browser tab
 - [x] The window says when the host is not running, and reconnects
-- [x] A zoomed waveform centred on the playhead, next to the overview
-- [x] Draw the slip ghost
-- [ ] Mark the cue that start-on-next-cue will fire
-- [ ] Playlists in the library pane
 
-## 5. Lighting OSC feed
+## 12. Mixer and the FLX4 outputs
+
+The sum today is one stereo buffer. `render_engine` writes that pair to the first two channels and writes silence on every channel after them, so a four-channel FLX4 plays the mix on main and nothing on the headphones. Master cue is the first slice: it is how a test hears the mix. EQ and a per-deck cue follow in this same block. The knobs and the per-deck cue buttons are block 17. The coloured waveform uses this crossover.
+
+- [ ] The FLX4, when it is plugged in, plays main on channels 1–2 and headphones on 3–4
+- [ ] A queued master-cue command. While it is on, the headphone pair plays the master sum. While it is off, that pair stays silent
+- [ ] The master cue button on the FLX4, read with `dj-host listen` and bound in the map
+- [ ] An offline test: master cue on, the headphone frames match the main frames; master cue off, the headphone frames are silence
+- [ ] EQ and a filter on each deck, with one crossover shared with the waveform bands
+- [ ] A per-deck headphone cue mixed into that same headphone pair
+
+## 13. Controls the engine already has
+
+Each of these already changes the engine. The map has no action for it, or the call is a method a queue cannot carry. Loop roll releases back to the slip playhead. Beat jump moves on the grid.
+
+- [ ] Key lock from the hardware
+- [ ] Quantize from the hardware: the division, and which gestures snap
+- [ ] Loop roll from a pad
+- [ ] Beat jump from a pad
+- [ ] A queued command chooses the master deck
+- [ ] The controller sends that command
+- [ ] A queued command arms start-on-next-cue, and a queued command clears the arm
+- [ ] The controller sends those commands
+- [ ] The live state names the cue that will fire, and the screen marks it
+
+## 14. Cues and loops the deck still lacks
+
+The catalogue and the waveform already know a memory cue and a saved loop. The deck does not. The FLX4 4 BEAT button is unbound until the latched beat loop exists. Bindings for that loop, and for halve and double, are block 17.
+
+- [ ] A latched beat loop of a given length. Releasing the pad leaves it on. Loop roll stays a hold
+- [ ] Halve and double the active loop. A change ahead of the playhead does not click
+- [ ] Memory cues on the deck: set, clear, and jump, restored on load, and start-on-next-cue can count them
+- [ ] The deck's loop is written back when playback stops. Loading leaves the loop stored
+
+## 15. Catalogue follow-ups
+
+- [ ] Remove locations whose file is gone, without losing the track's cues
+- [ ] Playlists in the library pane
+- [ ] The library pane can filter by key and tempo
+
+## 16. Loading and analysis that keep up with a real library
+
+Decode on a worker. The callback reads published chunks. Analysis stays off that thread.
+
+- [ ] Decode on a worker and publish chunks, so a deck starts before the whole file is read
+- [ ] A newer load on the same deck wins over a load still decoding
+- [ ] A decoded chunk that is not ready yet plays as silence with a fade
+- [ ] Speed up the beat-grid estimate enough for a full library
+- [ ] The loaded track is analysed before the batch queue
+- [ ] Batch analysis yields to a playing deck
+- [ ] Musical key
+- [ ] Loudness (EBU R128) and peak, stored for replay gain
+- [ ] A partial waveform while a track is still being read
+- [ ] The analyser can store a flexible grid
+- [ ] A grid edit writes back. The deck still holds one tempo and a first beat
+
+## 17. The rest of the controller
+
+Read from the device, then bind. Master cue is block 12. Loop roll and beat jump are block 13. Beat loop, halve, and double wait on block 14.
+
+- [ ] EQ and the filter on the hardware knobs
+- [ ] Headphone cue per deck on the hardware
+- [ ] Browse knob and load buttons
+- [ ] Beat loop, halve, and double on the pads, and the other pad modes read from the device
+- [ ] LEDs follow the engine
+
+## 18. Config file
+
+Many options, one file, a default for every key. Live controls win after launch. Restart stays limited to the sound card, the sample rate, the buffer size, and whether a port is bound.
+
+- [ ] One config file with a default for every key
+- [ ] Live controls win over the file for the rest of the session
+- [ ] The file chooses which cue kinds start-on-next-cue counts
+
+## 19. Control API and the host
+
+The screen loads a track over localhost and listens for position and speed. This block is the shared control socket.
+
+- [ ] Control over a WebSocket: load, seek, cues, loops, tempo, quantize, library queries
+- [ ] Message types defined once in `protocol` and generated for TypeScript
+- [ ] Handshake with a protocol version, and a refusal for the wrong version
+- [ ] An external block can take over a role
+- [ ] A crashed analyser, controller host, UI, or show publisher restarts without stopping playback
+- [ ] `cargo deny` installed and run before a commit that adds a dependency
+
+## 20. Waveform look
+
+- [ ] Three frequency bands in colour, from the same crossover as the EQ
+- [ ] Real samples at high zoom
+- [ ] Playhead latency compensation from the sound card's delay
+- [ ] Make the movement look smooth
+- [ ] Align track mode: both tracks zoomed out, a gesture moves the grid
+
+## 21. Key-lock stretcher
+
+The overlap-add path is what ships. This replacement waits until libclang builds on this machine. The blocks around it do not wait on it.
+
+- [ ] Signalsmith stretch replaces the overlap-add once libclang builds on this machine
+
+## 22. Lighting OSC feed
+
+Last. The show side listens. It cannot start a deck, move a fader, or write a cue. The callback publishes a lock-free snapshot. A network thread sends it.
 
 - [ ] A `show` crate that only listens to engine state and cannot control playback
 - [ ] The callback publishes a lock-free snapshot; a network thread sends it
@@ -97,46 +253,6 @@ The rest of the screen, and the lighting feed, wait. A deck has to start before 
 - [ ] An event when a deck loads a new track or a cue changes
 - [ ] 30–50 messages a second
 - [ ] An offline test: a click track at a known tempo gives the right beat phase
-
-## 6. Loading and analysis that keep up with a real library
-
-- [ ] Decode on a worker and publish chunks, so a deck starts before the whole file is read
-- [ ] A newer load on the same deck wins over a load still decoding
-- [ ] Speed up the beat-grid estimate enough for a full library
-- [ ] The loaded track is analysed before the batch queue
-- [ ] Batch analysis yields to a playing deck
-- [ ] Musical key
-- [ ] Loudness (EBU R128) and peak, stored for replay gain
-- [ ] A partial waveform while a track is still being read
-- [ ] Flexible grids from the analyser, and grid editing that writes back
-
-## 7. The rest of the controller
-
-- [ ] Audio goes to the FLX4 when it is plugged in: main on 1–2, headphones on 3–4
-- [ ] Headphone cue per deck
-- [ ] EQ and filter on the hardware knobs, with the crossover the waveform bands will use
-- [ ] Browse knob and load buttons
-- [ ] Pad modes: beat loop, beat jump, and the rest the hardware has
-- [ ] LEDs follow the engine
-- [ ] Key lock and quantize from the hardware
-
-## 8. Config file and control API
-
-- [ ] One config file with a default for every key
-- [ ] Live controls win over the file for the rest of the session
-- [ ] Control over a WebSocket: load, seek, cues, loops, tempo, quantize, library queries
-- [ ] Message types defined once in `protocol` and generated for TypeScript
-- [ ] Handshake with a protocol version, and a refusal for the wrong version
-- [ ] An external block can take over a role
-- [ ] A crashed analyser, show block, controller host, or UI restarts without stopping playback
-- [ ] `cargo deny` installed and run before a commit that adds a dependency
-
-## 9. Waveform look
-
-- [ ] Three frequency bands in colour, from the same crossover as the EQ
-- [ ] Real samples at high zoom
-- [ ] Playhead latency compensation from the sound card's delay
-- [ ] Align track mode: both tracks zoomed out, a gesture moves the grid
 
 ## Later
 
