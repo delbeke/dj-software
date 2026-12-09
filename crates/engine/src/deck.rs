@@ -123,10 +123,7 @@ impl Deck {
     pub fn apply(&mut self, command: Command) {
         match command {
             Command::Play => self.play(),
-            Command::Pause => {
-                self.playing = false;
-                self.scheduled = None;
-            }
+            Command::Pause => self.pause(),
             Command::SeekFrames(frames) => {
                 self.slip = None;
                 self.rolling = false;
@@ -169,12 +166,15 @@ impl Deck {
         }
     }
 
+    /// Start moving at the fader tempo. Does nothing until a file is loaded.
     pub fn play(&mut self) {
         self.playing = self.audio.is_some();
     }
 
+    /// Stop moving. A quantized jump or cue set that was waiting is dropped.
     pub fn pause(&mut self) {
         self.playing = false;
+        self.scheduled = None;
     }
 
     pub fn is_playing(&self) -> bool {
@@ -444,10 +444,11 @@ impl Deck {
                 *frame = [0.0, 0.0];
                 continue;
             }
-            // Copy the region first: a cue that just fired may have cleared it,
-            // and the audio borrow cannot be held across that update.
-            let loop_region = self.loop_region;
-            *frame = read(self.audio.as_ref().unwrap(), self.position, loop_region);
+            let Some(audio) = self.audio.as_ref() else {
+                *frame = [0.0, 0.0];
+                continue;
+            };
+            *frame = read(audio, self.position, self.loop_region);
             self.advance(step);
         }
     }
@@ -490,12 +491,16 @@ impl Deck {
         let step = self.playback_step(output_rate);
         let loop_region = self.loop_region;
         let start = self.position;
-        let end = {
-            let Deck { audio, key, .. } = self;
-            key.render(output, start, step, |at| {
-                read(audio.as_ref().unwrap(), at, loop_region)
-            })
+        let Deck {
+            audio: Some(audio),
+            key,
+            ..
+        } = self
+        else {
+            output.fill([0.0, 0.0]);
+            return;
         };
+        let end = key.render(output, start, step, |at| read(audio, at, loop_region));
         let advance = end - start;
         self.position = end;
         if let Some(slip) = &mut self.slip {
@@ -520,11 +525,27 @@ impl Deck {
             return;
         }
         self.scheduled = None;
-        match scheduled.action {
+        self.run(scheduled.action);
+    }
+
+    fn run(&mut self, action: ScheduledAction) {
+        match action {
             ScheduledAction::Jump(target) => self.seek_frames(target),
             ScheduledAction::StoreCue(slot) => self.store_cue(slot, self.position),
             ScheduledAction::BeatJump(beats) => self.jump_beats_now(beats),
         }
+    }
+
+    /// Run `action` now, or at the next division boundary when `snap` is on
+    /// and the press is in the second half of the division.
+    fn run_quantized(&mut self, snap: bool, action: ScheduledAction) {
+        if self.should_wait(snap) {
+            if let Some(at) = self.next_boundary() {
+                self.scheduled = Some(Scheduled { at, action });
+                return;
+            }
+        }
+        self.run(action);
     }
 
     fn wrap_or_stop(&mut self) {
@@ -549,15 +570,7 @@ impl Deck {
     }
 
     fn set_cue(&mut self, slot: CueSlot) {
-        if self.should_wait(self.quantize.cue_set) {
-            let at = self.next_boundary().unwrap_or(self.position);
-            self.scheduled = Some(Scheduled {
-                at,
-                action: ScheduledAction::StoreCue(slot),
-            });
-            return;
-        }
-        self.store_cue(slot, self.position);
+        self.run_quantized(self.quantize.cue_set, ScheduledAction::StoreCue(slot));
     }
 
     /// Put a cue at an exact source frame. Quantize does not move it.
@@ -600,27 +613,11 @@ impl Deck {
     /// Jump to `target`. When `snap` is on and the press is in the second half
     /// of the division, the current audio keeps playing until that boundary.
     pub fn jump_to(&mut self, target: f64, snap: bool) {
-        if self.should_wait(snap) {
-            let at = self.next_boundary().unwrap_or(self.position);
-            self.scheduled = Some(Scheduled {
-                at,
-                action: ScheduledAction::Jump(target),
-            });
-            return;
-        }
-        self.seek_frames(target);
+        self.run_quantized(snap, ScheduledAction::Jump(target));
     }
 
     fn beat_jump(&mut self, beats: f64) {
-        if self.should_wait(self.quantize.beat_jump) {
-            let at = self.next_boundary().unwrap_or(self.position);
-            self.scheduled = Some(Scheduled {
-                at,
-                action: ScheduledAction::BeatJump(beats),
-            });
-            return;
-        }
-        self.jump_beats_now(beats);
+        self.run_quantized(self.quantize.beat_jump, ScheduledAction::BeatJump(beats));
     }
 
     fn jump_beats_now(&mut self, beats: f64) {
