@@ -54,6 +54,9 @@ pub struct Deck {
     playing: bool,
     key_lock: bool,
     key: KeyLock,
+    /// The last buffer went through the stretcher. When this is false, the
+    /// stretcher's grains are from an older playhead and must not be heard.
+    stretching: bool,
     /// Inclusive start, exclusive end, in source frames.
     loop_region: Option<(f64, f64)>,
     loop_in: Option<f64>,
@@ -82,6 +85,7 @@ impl Deck {
             playing: false,
             key_lock: false,
             key: KeyLock::new(),
+            stretching: false,
             loop_region: None,
             loop_in: None,
             rolling: false,
@@ -347,29 +351,30 @@ impl Deck {
     /// Fill `output` with the next chunk of stereo audio at `output_rate`.
     /// One frame is one `[left, right]` pair.
     pub fn process(&mut self, output: &mut [[f32; 2]], output_rate: u32) {
-        if !self.audible() || output_rate == 0 {
-            output.fill([0.0, 0.0]);
-            self.decay_gestures(output.len(), output_rate);
-            return;
+        let playable = self
+            .audio
+            .as_ref()
+            .is_some_and(|audio| !audio.frames.is_empty() && audio.sample_rate != 0);
+        if !playable {
+            self.playing = false;
         }
-        let Some(audio) = self.audio.as_ref() else {
+        if !playable || !self.audible() || output_rate == 0 {
             output.fill([0.0, 0.0]);
-            self.playing = false;
-            self.decay_gestures(output.len(), output_rate);
-            return;
-        };
-        if audio.frames.is_empty() || audio.sample_rate == 0 {
-            output.fill([0.0, 0.0]);
-            self.playing = false;
+            self.stretching = false;
             self.decay_gestures(output.len(), output_rate);
             return;
         }
 
-        if self.wants_stretch() && !self.stretch_would_end(output.len(), output_rate) {
+        let stretch = self.wants_stretch() && !self.stretch_would_end(output.len(), output_rate);
+        if stretch {
+            if !self.stretching {
+                self.key.reset();
+            }
             self.process_stretched(output, output_rate);
         } else {
             self.process_linear(output, output_rate);
         }
+        self.stretching = stretch;
         self.decay_gestures(output.len(), output_rate);
     }
 

@@ -18,10 +18,39 @@ fn sine(frequency: f64, sample_rate: u32, frames: u32) -> Audio {
     }
 }
 
+/// 440 Hz up to `switch_at`, 880 Hz after it, so the pitch says which part
+/// of the file is playing.
+fn two_tones(sample_rate: u32, switch_at: u32, frames: u32) -> Audio {
+    let samples = (0..frames)
+        .map(|i| {
+            let frequency = if i < switch_at { 440.0 } else { 880.0 };
+            let value = (2.0 * PI * frequency * i as f64 / sample_rate as f64).sin() as f32;
+            [value, value]
+        })
+        .collect();
+    Audio {
+        sample_rate,
+        frames: samples,
+    }
+}
+
 fn render(deck: &mut Deck, frames: u32, rate: u32) -> Vec<[f32; 2]> {
     let mut out = vec![[0.0; 2]; frames as usize];
     deck.process(&mut out, rate);
     out
+}
+
+/// Render in 256-frame buffers, the way a sound card asks.
+fn render_buffers(deck: &mut Deck, frames: u32, rate: u32) -> Vec<[f32; 2]> {
+    let mut out = vec![[0.0; 2]; frames as usize];
+    for buffer in out.chunks_mut(256) {
+        deck.process(buffer, rate);
+    }
+    out
+}
+
+fn left(frames: &[[f32; 2]]) -> Vec<f32> {
+    frames.iter().map(|frame| frame[0]).collect()
 }
 
 /// Power of `frequency` in `samples`, via the Goertzel algorithm. Compared
@@ -89,6 +118,74 @@ fn key_lock_at_double_tempo_keeps_the_pitch() {
         at_440 > at_880 * 50.0 && at_440 > 1_000.0,
         "key lock should stay at 440 Hz, 440={at_440} 880={at_880}"
     );
+}
+
+#[test]
+fn key_lock_after_unity_tempo_plays_from_the_playhead() {
+    let rate = 48_000;
+    let mut deck = Deck::new();
+    deck.load(two_tones(rate, rate, rate * 4));
+    deck.set_key_lock(true);
+    deck.set_tempo(1.05);
+    deck.play();
+    render_buffers(&mut deck, rate / 4, rate);
+
+    // Unity runs on the linear reader and walks into the 880 Hz half.
+    deck.set_tempo(1.0);
+    render_buffers(&mut deck, rate * 3 / 2, rate);
+
+    deck.set_tempo(1.05);
+    let out = left(&render_buffers(&mut deck, rate / 4, rate));
+    let at_440 = goertzel_power(&out[2_048..], rate, 440.0);
+    let at_880 = goertzel_power(&out[2_048..], rate, 880.0);
+    assert!(
+        at_880 > at_440 * 50.0,
+        "the stretcher replayed an old grain, 440={at_440} 880={at_880}"
+    );
+}
+
+#[test]
+fn leaving_a_key_locked_loop_plays_on_from_the_loop() {
+    let rate = 48_000;
+    let mut deck = Deck::new();
+    deck.load(two_tones(rate, rate, rate * 3));
+    deck.set_key_lock(true);
+    deck.set_tempo(1.05);
+    assert!(deck.set_loop(12_000.0, 24_000.0));
+    deck.play();
+    // Twelve laps. The stretcher must wrap with the playhead every time.
+    render_buffers(&mut deck, rate * 3, rate);
+
+    deck.apply(Command::ClearLoop);
+    let out = left(&render_buffers(&mut deck, rate / 5, rate));
+    let at_440 = goertzel_power(&out[2_048..], rate, 440.0);
+    let at_880 = goertzel_power(&out[2_048..], rate, 880.0);
+    assert!(
+        at_440 > at_880 * 50.0 && at_440 > 1_000.0,
+        "after the loop the deck should play on from inside it, 440={at_440} 880={at_880}"
+    );
+}
+
+#[test]
+fn a_key_locked_loop_does_not_click() {
+    let rate = 48_000;
+    let mut deck = Deck::new();
+    deck.load(sine(440.0, rate, rate * 2));
+    deck.set_key_lock(true);
+    deck.set_tempo(1.1);
+    assert!(deck.set_loop(10_000.0, 11_000.0));
+    deck.play();
+
+    let out = render_buffers(&mut deck, rate, rate);
+    // Skip the stretcher's first grain, which fades in from silence.
+    let settled = &out[2_048..];
+    let biggest = max_step(settled);
+    let allowed = sine_max_step(440.0, rate) * 4.0;
+    assert!(
+        biggest < allowed,
+        "key-locked loop click: step {biggest} exceeded {allowed}"
+    );
+    assert!(settled.iter().any(|frame| frame[0].abs() > 0.5));
 }
 
 #[test]

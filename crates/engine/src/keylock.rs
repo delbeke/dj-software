@@ -22,8 +22,6 @@ pub struct KeyLock {
     hop_at: usize,
     hop_ready: bool,
     primed: bool,
-    /// Source position the current hop was read from.
-    hop_origin: f64,
 }
 
 impl KeyLock {
@@ -41,7 +39,6 @@ impl KeyLock {
             hop_at: 0,
             hop_ready: false,
             primed: false,
-            hop_origin: 0.0,
         }
     }
 
@@ -52,12 +49,14 @@ impl KeyLock {
         self.hop_at = 0;
         self.hop_ready = false;
         self.primed = false;
-        self.hop_origin = 0.0;
     }
 
     /// Write `output` at the original pitch. `start` is the source frame of
     /// the first sample, and `step` is how far the playhead moves per output
     /// frame. Returns where the playhead ends, before any loop wrap.
+    ///
+    /// Each grain is read from the deck's playhead at the frame it starts, so
+    /// the stretcher has no read head of its own to drift or to miss a loop wrap.
     pub fn render(
         &mut self,
         output: &mut [[f32; 2]],
@@ -65,14 +64,9 @@ impl KeyLock {
         step: f64,
         mut read_at: impl FnMut(f64) -> [f32; 2],
     ) -> f64 {
-        for frame in output.iter_mut() {
+        for (index, frame) in output.iter_mut().enumerate() {
             if !self.hop_ready {
-                let at = if self.primed {
-                    self.hop_origin + step * HOP as f64
-                } else {
-                    start
-                };
-                self.build_hop(at, &mut read_at);
+                self.build_hop(start + step * index as f64, &mut read_at);
             }
             *frame = self.overlap[self.hop_at];
             self.hop_at += 1;
@@ -113,7 +107,6 @@ impl KeyLock {
             ];
             self.raw_tail[index] = raw[second];
         }
-        self.hop_origin = at;
         self.hop_at = 0;
         self.hop_ready = true;
         self.primed = true;
@@ -149,10 +142,10 @@ impl KeyLock {
 
     fn similarity(&self, at: f64, offset: isize, read_at: &mut impl FnMut(f64) -> [f32; 2]) -> f64 {
         let mut score = 0.0f64;
-        for index in 0..HOP {
+        for (index, tail) in self.raw_tail.iter().enumerate() {
             let sample = read_at(at + offset as f64 + index as f64);
-            score += sample[0] as f64 * self.raw_tail[index][0] as f64;
-            score += sample[1] as f64 * self.raw_tail[index][1] as f64;
+            score += sample[0] as f64 * tail[0] as f64;
+            score += sample[1] as f64 * tail[1] as f64;
         }
         score
     }
