@@ -29,6 +29,7 @@ pub enum Command {
     /// Jump to the cue in `slot`. A press in the second half of the division
     /// waits for that boundary.
     JumpCue(CueSlot),
+    /// Empty `slot`. Takes effect at once, whatever the quantize setting.
     ClearCue(CueSlot),
     /// Remember a loop start at the playhead, snapped when loop-in quantize is on.
     LoopIn,
@@ -63,5 +64,6 @@ pub enum Command {
     SetCrossfader(f32),
     /// Channel fader. `0` is silence, `1` is unity. Above 1 is still allowed.
     SetGain(f32),
+    /// Snap settings. Through the engine this applies to every deck.
     SetQuantize(crate::Quantize),
 }

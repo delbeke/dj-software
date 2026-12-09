@@ -73,6 +73,7 @@ pub struct Deck {
 }
 
 impl Deck {
+    /// An empty deck: no file, fader at 1, key lock off, quantize at its defaults.
     pub fn new() -> Self {
         Self {
             audio: None,
@@ -181,6 +182,8 @@ impl Deck {
         self.playing
     }
 
+    /// Set the fader: source seconds per output second, `1.0` as recorded.
+    /// Negative values stop at 0, and a value that is not a number is 0.
     pub fn set_tempo(&mut self, tempo: f64) {
         self.tempo = if tempo.is_finite() {
             tempo.max(0.0)
@@ -189,10 +192,12 @@ impl Deck {
         };
     }
 
+    /// The fader alone, without sync bend, nudge, jog, or scratch.
     pub fn tempo(&self) -> f64 {
         self.tempo
     }
 
+    /// Keep the recorded pitch when the tempo moves away from 1.
     pub fn set_key_lock(&mut self, enabled: bool) {
         if enabled != self.key_lock {
             self.key.reset();
@@ -208,10 +213,13 @@ impl Deck {
         self.rate_bend = if bend.is_finite() { bend.max(0.0) } else { 1.0 };
     }
 
+    /// True while sync bends this deck towards the master.
     pub fn is_following(&self) -> bool {
         self.following
     }
 
+    /// Mark the deck as following without the engage seek. Turning it off
+    /// drops the bend at once.
     pub fn set_following(&mut self, following: bool) {
         self.following = following;
         if !following {
@@ -219,6 +227,8 @@ impl Deck {
         }
     }
 
+    /// A hand is changing the rate: a held nudge, a jog still fading, or a
+    /// touched platter. Sync does not bend while this is true.
     pub fn is_nudging(&self) -> bool {
         self.nudge.is_some() || self.jog.abs() > 1e-4 || self.scratch.is_some()
     }
@@ -248,14 +258,18 @@ impl Deck {
         self.playback_tempo() * source_rate as f64 / output_rate as f64
     }
 
+    /// The playhead in source frames of the loaded file. Fractional.
     pub fn position_frames(&self) -> f64 {
         self.position
     }
 
+    /// The loaded file's own rate, or nothing before a load.
     pub fn sample_rate(&self) -> Option<u32> {
         self.audio.as_ref().map(|audio| audio.sample_rate)
     }
 
+    /// Replace the beat grid. A grid whose BPM is not positive, or whose
+    /// origin is not a number, is refused and leaves the deck without one.
     pub fn set_grid(&mut self, grid: Option<BeatGrid>) {
         self.grid =
             grid.filter(|grid| grid.bpm.is_finite() && grid.bpm > 0.0 && grid.origin.is_finite());
@@ -318,18 +332,22 @@ impl Deck {
         }
     }
 
+    /// The active loop as inclusive start and exclusive end, in source frames.
     pub fn loop_region(&self) -> Option<(f64, f64)> {
         self.loop_region
     }
 
+    /// True while a loop roll is held.
     pub fn is_rolling(&self) -> bool {
         self.rolling
     }
 
+    /// Where the track would be without the roll in progress, in source frames.
     pub fn slip_position(&self) -> Option<f64> {
         self.slip
     }
 
+    /// The stored source frame for `slot`. A hot cue index past the eighth pad is empty.
     pub fn cue(&self, slot: CueSlot) -> Option<f64> {
         match slot {
             CueSlot::Main => self.main_cue,
@@ -352,6 +370,7 @@ impl Deck {
         best
     }
 
+    /// Length of the loaded file in source frames, 0 before a load.
     pub fn duration_frames(&self) -> f64 {
         self.audio
             .as_ref()

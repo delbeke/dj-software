@@ -8,6 +8,7 @@ use crate::command::{Command, CueSlot};
 use crate::deck::Deck;
 use crate::grid::{phase_error, Playhead, Quantize};
 
+/// Most frames rendered between two sync updates. The per-deck buffers are this long.
 const CHUNK: usize = 256;
 /// Largest speed change sync will apply while already locked, as a fraction.
 const MAX_BEND: f64 = 0.03;
@@ -42,6 +43,8 @@ impl Engine {
         Self::with_decks(2, output_rate)
     }
 
+    /// `count` decks, at least one, each with key lock on. `output_rate` is
+    /// the sound card's rate; every file is resampled to it while playing.
     pub fn with_decks(count: usize, output_rate: u32) -> Self {
         let count = count.max(1);
         let mut decks = Vec::with_capacity(count);
@@ -76,12 +79,15 @@ impl Engine {
         self.decks.len()
     }
 
+    /// Channel fader for deck `index`. `0` is silence and `1` is unity.
+    /// Negative values stop at 0; an unknown deck is ignored.
     pub fn set_gain(&mut self, index: usize, gain: f32) {
         if let Some(slot) = self.gains.get_mut(index) {
             *slot = gain.max(0.0);
         }
     }
 
+    /// Channel fader for deck `index`, or unity for a deck that does not exist.
     pub fn gain(&self, index: usize) -> f32 {
         self.gains.get(index).copied().unwrap_or(1.0)
     }
@@ -97,14 +103,17 @@ impl Engine {
         self.crossfader
     }
 
+    /// Choose the sync leader. An index past the last deck clears it.
     pub fn set_master(&mut self, index: Option<usize>) {
         self.master = index.filter(|index| *index < self.decks.len());
     }
 
+    /// The sync leader. Sync and start-on-next-cue pick one when it is empty.
     pub fn master(&self) -> Option<usize> {
         self.master
     }
 
+    /// Set the snap settings on the engine and on every deck.
     pub fn set_quantize(&mut self, quantize: Quantize) {
         self.quantize = quantize;
         for deck in &mut self.decks {
@@ -127,10 +136,15 @@ impl Engine {
         true
     }
 
+    /// The deck waiting for the master's next cue, until it launches.
     pub fn armed_deck(&self) -> Option<usize> {
         self.armed
     }
 
+    /// Apply a command from the audio thread, at the start of a buffer.
+    /// Mixer commands ignore `deck`; any other command for a deck that does
+    /// not exist is dropped. Sync, play, and cue jumps go through the engine
+    /// because they need the master.
     pub fn apply(&mut self, deck: usize, command: Command) {
         if let Command::SetCrossfader(position) = command {
             self.set_crossfader(position);

@@ -16,16 +16,20 @@ use symphonia::core::probe::Hint;
 /// Interleaved stereo frames, native sample rate of the file.
 #[derive(Debug, Clone)]
 pub struct Audio {
+    /// Frames per second of the file, not of the sound card.
     pub sample_rate: u32,
+    /// One `[left, right]` pair per frame.
     pub frames: Vec<[f32; 2]>,
 }
 
 impl Audio {
+    /// Number of frames, as the `f64` a playhead is measured in.
     pub fn duration_frames(&self) -> f64 {
         self.frames.len() as f64
     }
 }
 
+/// Why [`decode`] returned no audio.
 #[derive(Debug)]
 pub enum DecodeError {
     /// The bytes were not a format we can read.

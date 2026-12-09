@@ -75,6 +75,8 @@ pub struct BeatGrid {
 }
 
 impl BeatGrid {
+    /// Source frames in one beat at `sample_rate`. A grid without a positive
+    /// BPM has no finite beat, so it answers `f64::MAX`.
     pub fn beat_frames(&self, sample_rate: u32) -> f64 {
         if self.bpm <= 0.0 || sample_rate == 0 {
             return f64::MAX;
@@ -150,8 +152,11 @@ pub fn matched_tempo(leader_bpm: f64, leader_tempo: f64, follower_bpm: f64) -> f
 /// Where a deck is, for comparing two of them without a long argument list.
 pub struct Playhead<'a> {
     pub grid: &'a BeatGrid,
+    /// Source frames.
     pub position: f64,
+    /// The fader, without the sync bend.
     pub tempo: f64,
+    /// The file's rate, which the grid is measured in.
     pub sample_rate: u32,
 }
 
