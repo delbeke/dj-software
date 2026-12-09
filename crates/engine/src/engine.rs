@@ -13,6 +13,8 @@ const CHUNK: usize = 256;
 const MAX_BEND: f64 = 0.03;
 /// Phase error, in beats, that is left alone so the fader does not hunt.
 const BEND_DEADZONE: f64 = 0.01;
+/// Speed change per beat of phase error, before the `MAX_BEND` cap.
+const BEND_GAIN: f64 = 0.25;
 
 /// The mix. Decks are numbered from 0 so a later client can open deck 3
 /// without a new engine.
@@ -241,7 +243,7 @@ impl Engine {
             let correction = if error.abs() < BEND_DEADZONE {
                 0.0
             } else {
-                (error * 0.25).clamp(-MAX_BEND, MAX_BEND)
+                (error * BEND_GAIN).clamp(-MAX_BEND, MAX_BEND)
             };
             self.decks[index].set_rate_bend(1.0 + correction);
         }
@@ -260,33 +262,33 @@ impl Engine {
         end - start < grid.beat_frames(rate)
     }
 
+    /// Phase error of `deck` against the master, or 0 when either has no grid.
     fn follower_error(&self, deck: usize, master: usize) -> f64 {
-        let Some(leader_grid) = self.decks[master].grid() else {
-            return 0.0;
-        };
-        let Some(follower_grid) = self.decks[deck].grid() else {
-            return 0.0;
-        };
-        let Some(leader_rate) = self.decks[master].sample_rate() else {
-            return 0.0;
-        };
-        let Some(follower_rate) = self.decks[deck].sample_rate() else {
-            return 0.0;
-        };
-        phase_error(
+        let position = self.decks[deck].position_frames();
+        self.phase_error_at(deck, position, master).unwrap_or(0.0)
+    }
+
+    /// How far the master is ahead of `deck` if `deck` were at `position`, in
+    /// `deck`'s beats. Nothing when either deck lacks a grid or a file.
+    fn phase_error_at(&self, deck: usize, position: f64, master: usize) -> Option<f64> {
+        let leader = &self.decks[master];
+        let follower = &self.decks[deck];
+        let leader_grid = leader.grid()?;
+        let follower_grid = follower.grid()?;
+        Some(phase_error(
             Playhead {
                 grid: &leader_grid,
-                position: self.decks[master].position_frames(),
-                tempo: self.decks[master].tempo(),
-                sample_rate: leader_rate,
+                position: leader.position_frames(),
+                tempo: leader.tempo(),
+                sample_rate: leader.sample_rate()?,
             },
             Playhead {
                 grid: &follower_grid,
-                position: self.decks[deck].position_frames(),
-                tempo: self.decks[deck].tempo(),
-                sample_rate: follower_rate,
+                position,
+                tempo: follower.tempo(),
+                sample_rate: follower.sample_rate()?,
             },
-        )
+        ))
     }
 
     fn engage_sync(&mut self, deck: usize) {
@@ -358,27 +360,8 @@ impl Engine {
             return target;
         };
         let half = (next - prev) * 0.5;
-        let error = {
-            let Some(leader_grid) = self.decks[master].grid() else {
-                return target;
-            };
-            let Some(leader_rate) = self.decks[master].sample_rate() else {
-                return target;
-            };
-            phase_error(
-                Playhead {
-                    grid: &leader_grid,
-                    position: self.decks[master].position_frames(),
-                    tempo: self.decks[master].tempo(),
-                    sample_rate: leader_rate,
-                },
-                Playhead {
-                    grid: &grid,
-                    position: target,
-                    tempo: self.decks[deck].tempo(),
-                    sample_rate: rate,
-                },
-            )
+        let Some(error) = self.phase_error_at(deck, target, master) else {
+            return target;
         };
         let delta = (error * grid.beat_frames(rate)).clamp(-half, half);
         target + delta
