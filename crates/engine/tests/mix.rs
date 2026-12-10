@@ -504,6 +504,142 @@ fn values_that_are_not_numbers_do_not_reach_the_mix() {
     assert!(deck.grid().is_none());
 }
 
+#[test]
+fn a_queued_command_chooses_the_master_deck() {
+    let mut engine = Engine::with_decks(3, 48_000);
+    assert!(engine.master().is_none());
+
+    engine.apply(2, Command::SetMaster);
+    assert_eq!(engine.master(), Some(2));
+
+    engine.apply(0, Command::SetMaster);
+    assert_eq!(engine.master(), Some(0));
+
+    engine.apply(3, Command::SetMaster);
+    assert!(engine.master().is_none());
+    assert!(engine.armed_deck().is_none());
+}
+
+#[test]
+fn a_queued_arm_names_the_next_cue_and_starts_the_other_deck() {
+    let rate = 48_000;
+    let mut engine = Engine::new(rate);
+    let audio = tone(440.0, rate, rate * 4);
+    engine.deck_mut(0).unwrap().load(audio.clone());
+    engine.deck_mut(1).unwrap().load(audio);
+    engine.deck_mut(0).unwrap().set_grid(Some(grid(120.0)));
+    engine.deck_mut(1).unwrap().set_grid(Some(grid(120.0)));
+    // The hot cue is earlier than the main cue, so it is the one that fires.
+    engine
+        .deck_mut(0)
+        .unwrap()
+        .restore_cue(CueSlot::Hot(1), 1_000.0);
+    engine
+        .deck_mut(0)
+        .unwrap()
+        .restore_cue(CueSlot::Main, 8_000.0);
+    engine
+        .deck_mut(1)
+        .unwrap()
+        .restore_cue(CueSlot::Main, 400.0);
+    engine.deck_mut(0).unwrap().play();
+
+    engine.apply(9, Command::ArmStartOnNextCue);
+    assert!(engine.armed_deck().is_none());
+
+    engine.apply(0, Command::SetMaster);
+    engine.apply(1, Command::ArmStartOnNextCue);
+    assert_eq!(engine.master(), Some(0));
+    assert_eq!(engine.armed_deck(), Some(1));
+    assert_eq!(engine.firing_cue(), Some((0, 1_000.0)));
+
+    let mut early = vec![[0.0; 2]; 400];
+    engine.process(&mut early);
+    assert!(!engine.deck(1).unwrap().is_playing());
+    assert_eq!(engine.firing_cue(), Some((0, 1_000.0)));
+
+    let mut later = vec![[0.0; 2]; 1_000];
+    engine.process(&mut later);
+    assert!(engine.deck(1).unwrap().is_playing());
+    assert!(engine.deck(1).unwrap().is_following());
+    assert!(engine.armed_deck().is_none());
+    assert!(engine.firing_cue().is_none());
+}
+
+#[test]
+fn a_queued_clear_drops_the_arm_before_the_cue() {
+    let rate = 48_000;
+    let mut engine = Engine::new(rate);
+    let audio = tone(440.0, rate, rate * 4);
+    engine.deck_mut(0).unwrap().load(audio.clone());
+    engine.deck_mut(1).unwrap().load(audio);
+    engine
+        .deck_mut(0)
+        .unwrap()
+        .restore_cue(CueSlot::Main, 1_000.0);
+    engine
+        .deck_mut(1)
+        .unwrap()
+        .restore_cue(CueSlot::Main, 100.0);
+    engine.deck_mut(0).unwrap().play();
+
+    engine.apply(0, Command::SetMaster);
+    engine.apply(1, Command::ArmStartOnNextCue);
+    assert_eq!(engine.firing_cue(), Some((0, 1_000.0)));
+
+    engine.apply(4, Command::ClearStartOnNextCue);
+    assert_eq!(engine.master(), Some(0));
+    assert!(engine.armed_deck().is_none());
+    assert!(engine.firing_cue().is_none());
+
+    let mut past = vec![[0.0; 2]; 2_000];
+    engine.process(&mut past);
+    assert!(
+        !engine.deck(1).unwrap().is_playing(),
+        "the deck started after the arm was cleared"
+    );
+}
+
+#[test]
+fn choosing_another_leader_moves_the_cue_that_will_fire() {
+    let mut engine = Engine::with_decks(3, 48_000);
+    engine
+        .deck_mut(0)
+        .unwrap()
+        .restore_cue(CueSlot::Main, 5_000.0);
+    engine
+        .deck_mut(1)
+        .unwrap()
+        .restore_cue(CueSlot::Hot(3), 8_000.0);
+
+    engine.apply(0, Command::SetMaster);
+    engine.apply(2, Command::ArmStartOnNextCue);
+    assert_eq!(engine.firing_cue(), Some((0, 5_000.0)));
+
+    engine.apply(1, Command::SetMaster);
+    assert_eq!(engine.master(), Some(1));
+    assert_eq!(engine.armed_deck(), Some(2));
+    assert_eq!(engine.firing_cue(), Some((1, 8_000.0)));
+
+    engine.apply(2, Command::SetMaster);
+    assert_eq!(engine.master(), Some(2));
+    assert!(engine.armed_deck().is_none());
+    assert!(engine.firing_cue().is_none());
+}
+
+#[test]
+fn an_arm_with_nothing_ahead_names_no_cue() {
+    let mut engine = Engine::new(48_000);
+    engine.apply(1, Command::ArmStartOnNextCue);
+    assert_eq!(engine.master(), Some(0));
+    assert_eq!(engine.armed_deck(), Some(1));
+    assert!(engine.firing_cue().is_none());
+
+    engine.apply(0, Command::ClearStartOnNextCue);
+    assert_eq!(engine.master(), Some(0));
+    assert!(engine.armed_deck().is_none());
+}
+
 fn phase_between(engine: &Engine) -> f64 {
     let leader = engine.deck(0).unwrap();
     let follower = engine.deck(1).unwrap();

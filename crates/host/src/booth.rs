@@ -51,6 +51,8 @@ pub struct Stage {
     loop_end: [AtomicU64; DECKS],
     slip_on: [AtomicU8; DECKS],
     slip_position: [AtomicU64; DECKS],
+    firing_on: [AtomicU8; DECKS],
+    firing_cue: [AtomicU64; DECKS],
     tempo: [AtomicU64; DECKS],
     gain: [AtomicU64; DECKS],
     crossfader: AtomicU64,
@@ -76,6 +78,8 @@ impl Stage {
             loop_end: std::array::from_fn(|_| AtomicU64::new(0)),
             slip_on: std::array::from_fn(|_| AtomicU8::new(0)),
             slip_position: std::array::from_fn(|_| AtomicU64::new(0)),
+            firing_on: std::array::from_fn(|_| AtomicU8::new(0)),
+            firing_cue: std::array::from_fn(|_| AtomicU64::new(0)),
             tempo: std::array::from_fn(|_| AtomicU64::new(1.0f64.to_bits())),
             gain: std::array::from_fn(|_| AtomicU64::new(1.0f64.to_bits())),
             crossfader: AtomicU64::new(0.5f64.to_bits()),
@@ -151,6 +155,7 @@ impl Stage {
 
     pub fn publish(&self, engine: &Engine) {
         let output_rate = self.output_rate.load(Ordering::Relaxed);
+        let firing = engine.firing_cue();
         let mut playing = 0u8;
         for index in 0..DECKS {
             let Some(deck) = engine.deck(index) else {
@@ -180,6 +185,13 @@ impl Stage {
             } else {
                 self.slip_on[index].store(0, Ordering::Relaxed);
             }
+            match firing {
+                Some((deck_index, frame)) if deck_index == index => {
+                    self.firing_on[index].store(1, Ordering::Relaxed);
+                    self.firing_cue[index].store(frame.to_bits(), Ordering::Relaxed);
+                }
+                _ => self.firing_on[index].store(0, Ordering::Relaxed),
+            }
             if deck.is_playing() {
                 playing |= 1u8 << index;
             }
@@ -208,6 +220,8 @@ impl Stage {
                     .then(|| f64::from_bits(self.loop_end[index].load(Ordering::Relaxed))),
                 slip_position: slipping
                     .then(|| f64::from_bits(self.slip_position[index].load(Ordering::Relaxed))),
+                firing_cue: (self.firing_on[index].load(Ordering::Relaxed) == 1)
+                    .then(|| f64::from_bits(self.firing_cue[index].load(Ordering::Relaxed))),
             });
         }
         LiveState {
@@ -585,7 +599,9 @@ mod tests {
         service(&mut engine, &stage, &mut consumer, &mut data, 2);
         let shot = stage.snapshot();
         let deck = &shot.decks[0];
-        let slip = deck.slip_position.expect("a roll keeps an unheard playhead");
+        let slip = deck
+            .slip_position
+            .expect("a roll keeps an unheard playhead");
         assert!(
             slip > beat * 1.5,
             "the ghost should be near two beats, slip {slip}"
@@ -596,5 +612,109 @@ mod tests {
             deck.position
         );
         assert!(shot.decks[1].slip_position.is_none());
+        assert!(shot.decks[0].firing_cue.is_none());
+        assert!(shot.decks[1].firing_cue.is_none());
+    }
+
+    #[test]
+    fn a_queued_arm_names_the_cue_until_a_queued_clear() {
+        let stage = Stage::new();
+        stage.set_output_rate(48_000);
+        let mut engine = Engine::new(48_000);
+        let (mut producer, mut consumer) = RingBuffer::<Directed>::new(16);
+        let cue = 20_000.0;
+        let mut hot = [None; 8];
+        hot[2] = Some(cue);
+        let audio = Audio {
+            sample_rate: 48_000,
+            frames: vec![[0.0, 0.0]; 48_000 * 4],
+        };
+        stage.offer(
+            0,
+            Prepared {
+                track_id: 4,
+                audio: audio.clone(),
+                grid: Some(BeatGrid {
+                    bpm: 120.0,
+                    origin: 0.0,
+                }),
+                main: Some(40_000.0),
+                hot,
+            },
+        );
+        stage.offer(
+            1,
+            Prepared {
+                track_id: 5,
+                audio,
+                grid: Some(BeatGrid {
+                    bpm: 120.0,
+                    origin: 0.0,
+                }),
+                main: Some(100.0),
+                hot: [None; 8],
+            },
+        );
+        let mut data = vec![0.0f32; 64];
+        service(&mut engine, &stage, &mut consumer, &mut data, 2);
+
+        producer
+            .push(Directed {
+                deck: 0,
+                command: Command::Play,
+            })
+            .unwrap();
+        producer
+            .push(Directed {
+                deck: 0,
+                command: Command::SetMaster,
+            })
+            .unwrap();
+        producer
+            .push(Directed {
+                deck: 1,
+                command: Command::ArmStartOnNextCue,
+            })
+            .unwrap();
+        // Still sitting in the queue. The callback has not applied them.
+        assert!(engine.master().is_none());
+        assert!(engine.firing_cue().is_none());
+
+        service(&mut engine, &stage, &mut consumer, &mut data, 2);
+        assert_eq!(engine.master(), Some(0));
+        assert_eq!(engine.armed_deck(), Some(1));
+        assert_eq!(engine.firing_cue(), Some((0, cue)));
+        let shot = stage.snapshot();
+        assert_eq!(shot.decks[0].firing_cue, Some(cue));
+        assert!(shot.decks[1].firing_cue.is_none());
+        assert!(!shot.decks[1].playing);
+        let json = serde_json::to_value(&shot).unwrap();
+        assert_eq!(json["decks"][0]["firingCue"], serde_json::json!(cue));
+        assert!(json["decks"][1]["firingCue"].is_null());
+
+        producer
+            .push(Directed {
+                deck: 9,
+                command: Command::ClearStartOnNextCue,
+            })
+            .unwrap();
+        assert_eq!(stage.snapshot().decks[0].firing_cue, Some(cue));
+
+        service(&mut engine, &stage, &mut consumer, &mut data, 2);
+        let cleared = stage.snapshot();
+        assert!(cleared.decks[0].firing_cue.is_none());
+        assert!(cleared.decks[1].firing_cue.is_none());
+        assert!(!engine.deck(1).unwrap().is_playing());
+        assert_eq!(engine.master(), Some(0));
+
+        producer
+            .push(Directed {
+                deck: 6,
+                command: Command::SetMaster,
+            })
+            .unwrap();
+        assert_eq!(engine.master(), Some(0));
+        service(&mut engine, &stage, &mut consumer, &mut data, 2);
+        assert!(engine.master().is_none());
     }
 }

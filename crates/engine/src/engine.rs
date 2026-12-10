@@ -154,8 +154,17 @@ impl Engine {
     }
 
     /// Choose the sync leader. An index past the last deck clears it.
+    ///
+    /// While another deck is armed, the cue that will fire is read again from
+    /// the new leader. Choosing the armed deck itself drops the arm. Clearing
+    /// the leader leaves the arm waiting, with no cue until a leader returns.
     pub fn set_master(&mut self, index: Option<usize>) {
-        self.master = index.filter(|index| *index < self.decks.len());
+        let master = index.filter(|index| *index < self.decks.len());
+        if master == self.master {
+            return;
+        }
+        self.master = master;
+        self.retarget_armed_cue();
     }
 
     /// The sync leader. Sync and start-on-next-cue pick one when it is empty.
@@ -191,11 +200,28 @@ impl Engine {
         self.armed
     }
 
+    /// Drop the deck waiting for the leader's next cue. The leader stays.
+    pub fn clear_start_on_next_cue(&mut self) {
+        self.armed = None;
+        self.armed_at = None;
+    }
+
+    /// The cue that will start the armed deck: which deck holds it, and its
+    /// source frame. Empty when nothing is armed, the leader is unset, or no
+    /// stored cue is ahead.
+    pub fn firing_cue(&self) -> Option<(usize, f64)> {
+        let frame = self.armed_at?;
+        let deck = self.master?;
+        Some((deck, frame))
+    }
+
     /// Apply a command from the audio thread, at the start of a buffer.
-    /// The crossfader, the master cue, and the cue mix ignore `deck`. A
-    /// headphone cue and a channel fader use it. A command for a deck that
-    /// does not exist is dropped. Sync, play, and cue jumps go through the
-    /// engine because they need the master.
+    /// The crossfader, the master cue, the cue mix, and clearing the arm
+    /// ignore `deck`. [`Command::SetMaster`] takes `deck` as the leader, and
+    /// a deck past the last one clears it. A headphone cue and a channel
+    /// fader use `deck`. A command for a deck that does not exist is dropped.
+    /// Sync, play, cue jumps, and the arm go through the engine because they
+    /// need the master.
     pub fn apply(&mut self, deck: usize, command: Command) {
         if let Command::SetCrossfader(position) = command {
             self.set_crossfader(position);
@@ -215,6 +241,18 @@ impl Engine {
         }
         if let Command::SetGain(gain) = command {
             self.set_gain(deck, gain);
+            return;
+        }
+        if let Command::SetMaster = command {
+            self.set_master((deck < self.decks.len()).then_some(deck));
+            return;
+        }
+        if let Command::ArmStartOnNextCue = command {
+            let _ = self.arm_start_on_next_cue(deck);
+            return;
+        }
+        if let Command::ClearStartOnNextCue = command {
+            self.clear_start_on_next_cue();
             return;
         }
         if deck >= self.decks.len() {
@@ -495,6 +533,19 @@ impl Engine {
             }
         }
         (0..self.decks.len()).find(|index| *index != deck)
+    }
+
+    fn retarget_armed_cue(&mut self) {
+        if self.armed.is_none() {
+            return;
+        }
+        if self.master.is_some() && self.master == self.armed {
+            self.armed = None;
+            self.armed_at = None;
+            return;
+        }
+        self.armed_at = None;
+        self.refresh_armed_cue();
     }
 
     fn refresh_armed_cue(&mut self) {

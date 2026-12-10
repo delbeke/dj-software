@@ -117,7 +117,11 @@ fn commands_and_rendering_do_not_allocate() {
         engine.apply(1, Command::Scratch(-1.5));
         engine.process(&mut buffer);
         engine.apply(1, Command::ScratchRelease);
-        assert!(engine.arm_start_on_next_cue(1));
+        engine.apply(0, Command::SetMaster);
+        engine.apply(1, Command::ArmStartOnNextCue);
+        engine.process(&mut buffer);
+        engine.apply(1, Command::ClearStartOnNextCue);
+        engine.apply(4, Command::SetMaster);
         engine.process(&mut buffer);
     });
     assert_eq!(

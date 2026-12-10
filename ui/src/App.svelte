@@ -37,6 +37,7 @@
       loopStart: null,
       loopEnd: null,
       slipPosition: null,
+      firingCue: null,
       receivedAt: 0,
     };
   }

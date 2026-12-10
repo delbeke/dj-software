@@ -65,6 +65,7 @@ export type DeckLive = {
   loopStart: number | null;
   loopEnd: number | null;
   slipPosition: number | null;
+  firingCue: number | null;
 };
 
 export type LiveMessage = {

@@ -58,8 +58,11 @@
       const fraction = track ? (span > 0 ? frame / span : 0) : -1;
       const unheard = state ? ghost(state, now) : -1;
       const ghostFraction = track && unheard >= 0 && span > 0 ? unheard / span : -1;
-      overview?.head(fraction, ghostFraction);
-      detail?.head(fraction, ghostFraction);
+      const firingFrame = state?.firingCue;
+      const firingFraction =
+        track && firingFrame != null && span > 0 ? firingFrame / span : -1;
+      overview?.head(fraction, ghostFraction, firingFraction);
+      detail?.head(fraction, ghostFraction, firingFraction);
       handle = requestAnimationFrame(tick);
     };
     handle = requestAnimationFrame(tick);

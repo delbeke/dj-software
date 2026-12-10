@@ -169,7 +169,10 @@ impl Deck {
             Command::ScratchRelease => self.scratch = None,
             Command::SetEq(band, gain) => self.set_eq(band, gain),
             Command::SetFilter(position) => self.set_filter(position),
-            Command::SetCrossfader(_)
+            Command::SetMaster
+            | Command::ArmStartOnNextCue
+            | Command::ClearStartOnNextCue
+            | Command::SetCrossfader(_)
             | Command::SetMasterCue(_)
             | Command::SetHeadphoneCue(_)
             | Command::SetCueMix(_)
