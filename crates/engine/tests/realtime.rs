@@ -114,6 +114,8 @@ fn commands_and_rendering_do_not_allocate() {
             engine.process_buses(&mut buffer, &mut cue);
         }
         engine.apply(1, Command::LoopRollRelease);
+        engine.apply(1, Command::BeatLoop(4.0));
+        engine.process(&mut buffer);
         engine.apply(1, Command::Scratch(-1.5));
         engine.process(&mut buffer);
         engine.apply(1, Command::ScratchRelease);

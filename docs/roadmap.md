@@ -78,7 +78,7 @@ The engine reads the division, which gestures snap, and the phase source, every 
 
 ## 6. Looping
 
-The read wraps and the join crossfades. Loop in, loop out, and loop exit are on the FLX4. The screen draws the loop and the slip ghost. Loop roll and beat jump are commands with no binding (block 13). A latched beat loop, halve, and double are not commands yet (block 14).
+The read wraps and the join crossfades. Loop in, loop out, and loop exit are on the FLX4. The screen draws the loop and the slip ghost. Loop roll and beat jump are commands with no binding (block 13). A latched beat loop is a command (block 14). Halve and double are not yet.
 
 - [x] Loops wrap the read and crossfade the join
 - [x] Loop in and loop out snap to the grid
@@ -168,9 +168,9 @@ Each of these already changes the engine. The map has no action for it, or the c
 
 ## 14. Cues and loops the deck still lacks
 
-The catalogue and the waveform already know a memory cue and a saved loop. The deck does not. The FLX4 4 BEAT button is unbound until the latched beat loop exists. Bindings for that loop, and for halve and double, are block 17.
+The catalogue and the waveform already know a memory cue and a saved loop. The deck does not. The FLX4 4 BEAT button stays unbound. Bindings for the latched beat loop, and for halve and double, are block 17.
 
-- [ ] A latched beat loop of a given length. Releasing the pad leaves it on. Loop roll stays a hold
+- [x] A latched beat loop of a given length. Releasing the pad leaves it on. Loop roll stays a hold
 - [ ] Halve and double the active loop. A change ahead of the playhead does not click
 - [ ] Memory cues on the deck: set, clear, and jump, restored on load, and start-on-next-cue can count them
 - [ ] The deck's loop is written back when playback stops. Loading leaves the loop stored
@@ -199,7 +199,7 @@ Decode on a worker. The callback reads published chunks. Analysis stays off that
 
 ## 17. The rest of the controller
 
-Read from the device, then bind. Master cue is block 12. Loop roll and beat jump are block 13. Beat loop, halve, and double wait on block 14.
+Read from the device, then bind. Master cue is block 12. Loop roll and beat jump are block 13. Halve and double still wait on their commands in block 14. The latched beat loop is a command already; binding it is this block.
 
 - [ ] EQ and the filter on the hardware knobs
 - [ ] The headphone cue-mix knob, read from the device and bound in the map

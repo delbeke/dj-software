@@ -50,6 +50,11 @@ pub enum Command {
     /// Drop the roll, seek back to where the track would have been, and do not
     /// leave the roll's loop enabled.
     LoopRollRelease,
+    /// Set a loop of this many beats and leave it on. The start snaps the way
+    /// loop-in does. Lifting the pad does not clear it: a roll is
+    /// [`Command::LoopRoll`], and that one still ends on
+    /// [`Command::LoopRollRelease`].
+    BeatLoop(f64),
     /// Move by this many beats on the grid. Positive is later in the track.
     BeatJump(f64),
     /// Follow the master: one phase seek, then a small bend. The engine
