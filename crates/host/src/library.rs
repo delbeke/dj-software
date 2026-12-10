@@ -19,8 +19,8 @@ pub fn scan(db: &Path, folder: &Path) -> Result<dj_library::Scan, HostError> {
     let root = library.add_root(folder).map_err(library_error)?;
     let report = library.scan(root).map_err(library_error)?;
     println!(
-        "added {}, updated {}, unchanged {}, skipped {}",
-        report.added, report.updated, report.unchanged, report.skipped
+        "added {}, updated {}, unchanged {}, removed {}, skipped {}",
+        report.added, report.updated, report.unchanged, report.removed, report.skipped
     );
     Ok(report)
 }
