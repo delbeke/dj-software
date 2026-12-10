@@ -145,6 +145,7 @@ impl Deck {
             Command::ClearLoop => self.clear_loop(),
             Command::LoopRoll(beats) => self.loop_roll(beats),
             Command::LoopRollRelease => self.loop_roll_release(),
+            Command::BeatLoop(beats) => self.beat_loop(beats),
             Command::BeatJump(beats) => self.beat_jump(beats),
             Command::Sync => self.following = true,
             Command::SyncOff => {
@@ -709,17 +710,9 @@ impl Deck {
     }
 
     fn loop_roll(&mut self, beats: f64) {
-        let Some(grid) = self.grid else {
+        let Some((start, end)) = self.beats_region(beats) else {
             return;
         };
-        let Some(rate) = self.sample_rate() else {
-            return;
-        };
-        if !beats.is_finite() || beats <= 0.0 {
-            return;
-        }
-        let start = self.snapped(self.quantize.loop_in);
-        let end = start + beats * grid.beat_frames(rate);
         // A second roll pad while one is held changes the size. The loop to
         // restore and the unheard playhead still belong to the first press.
         if !self.rolling {
@@ -728,6 +721,33 @@ impl Deck {
             self.rolling = true;
         }
         let _ = self.set_loop(start, end);
+    }
+
+    /// A beat loop stays up after the command. A roll that was held is dropped
+    /// here, without the return seek, so its release cannot jump back out.
+    fn beat_loop(&mut self, beats: f64) {
+        let Some((start, end)) = self.beats_region(beats) else {
+            return;
+        };
+        if !self.set_loop(start, end) {
+            return;
+        }
+        self.rolling = false;
+        self.slip = None;
+        self.roll_previous = None;
+    }
+
+    /// Inclusive start and exclusive end for a loop of `beats`, snapped like
+    /// loop-in. Nothing when the length is not a positive number, or the deck
+    /// has no grid or no file.
+    fn beats_region(&self, beats: f64) -> Option<(f64, f64)> {
+        let grid = self.grid?;
+        let rate = self.sample_rate()?;
+        if !beats.is_finite() || beats <= 0.0 {
+            return None;
+        }
+        let start = self.snapped(self.quantize.loop_in);
+        Some((start, start + beats * grid.beat_frames(rate)))
     }
 
     fn loop_roll_release(&mut self) {

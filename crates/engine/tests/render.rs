@@ -3,7 +3,7 @@
 
 use std::f64::consts::PI;
 
-use dj_engine::{decode, Audio, Command, Deck};
+use dj_engine::{decode, Audio, BeatGrid, Command, Deck};
 
 fn sine(frequency: f64, sample_rate: u32, frames: u32) -> Audio {
     let frames = frames as usize;
@@ -228,6 +228,96 @@ fn double_tempo_doubles_the_frequency() {
         at_880 > at_440 * 100.0,
         "expected 880 Hz to dominate, 880={at_880} 440={at_440}"
     );
+}
+
+#[test]
+fn a_latched_beat_loop_stays_on_and_does_not_click() {
+    let rate = 48_000;
+    let beat = rate as f64 * 60.0 / 120.0;
+    let mut deck = Deck::new();
+    // A beat is not a whole number of 440 Hz cycles, so a hard wrap clicks.
+    deck.load(sine(440.0, rate, rate * 8));
+    deck.set_grid(Some(BeatGrid {
+        bpm: 120.0,
+        origin: 0.0,
+    }));
+    deck.seek_frames(1_000.0);
+    deck.play();
+
+    let lead = render(&mut deck, 500, rate);
+    deck.apply(Command::BeatLoop(1.0));
+    assert!(!deck.is_rolling());
+    assert!(deck.slip_position().is_none());
+    let (start, end) = deck.loop_region().expect("the beat loop latches");
+    assert!(
+        (start - 0.0).abs() < 1e-6 && (end - beat).abs() < 1e-6,
+        "region {start}..{end}, beat {beat}"
+    );
+
+    // Two laps, and no release. The pad coming up does not clear it.
+    let laps = render(&mut deck, (beat * 2.0) as u32, rate);
+    let (start, end) = deck
+        .loop_region()
+        .expect("releasing the pad left the loop on");
+    let position = deck.position_frames();
+    assert!(
+        position >= start && position < end,
+        "playhead {position} left the loop {start}..{end}"
+    );
+
+    let mut heard = lead;
+    heard.extend_from_slice(&laps);
+    let biggest = max_step(&heard);
+    let allowed = sine_max_step(440.0, rate) * 4.0;
+    assert!(
+        biggest < allowed,
+        "beat loop click: step {biggest} exceeded {allowed}"
+    );
+    assert!(laps.iter().any(|frame| frame[0].abs() > 0.5));
+
+    // The same length as a roll ends when the pad is released.
+    let mut roll = Deck::new();
+    roll.load(sine(440.0, rate, rate * 8));
+    roll.set_grid(Some(BeatGrid {
+        bpm: 120.0,
+        origin: 0.0,
+    }));
+    roll.play();
+    roll.apply(Command::LoopRoll(1.0));
+    let _ = render(&mut roll, beat as u32, rate);
+    assert!(roll.is_rolling());
+    roll.apply(Command::LoopRollRelease);
+    assert!(
+        roll.loop_region().is_none(),
+        "a roll must not stay on after release"
+    );
+    assert!(!roll.is_rolling());
+}
+
+#[test]
+fn a_key_locked_beat_loop_does_not_click() {
+    let rate = 48_000;
+    let mut deck = Deck::new();
+    deck.load(sine(440.0, rate, rate * 8));
+    deck.set_grid(Some(BeatGrid {
+        bpm: 120.0,
+        origin: 0.0,
+    }));
+    deck.set_key_lock(true);
+    deck.set_tempo(1.1);
+    deck.seek_frames(12_000.0);
+    deck.play();
+    deck.apply(Command::BeatLoop(1.0));
+
+    let out = render_buffers(&mut deck, rate, rate);
+    let biggest = max_step(&out);
+    let allowed = sine_max_step(440.0, rate) * 4.0;
+    assert!(
+        biggest < allowed,
+        "key-locked beat loop click: step {biggest} exceeded {allowed}"
+    );
+    assert!(deck.loop_region().is_some());
+    assert!(!deck.is_rolling());
 }
 
 #[test]

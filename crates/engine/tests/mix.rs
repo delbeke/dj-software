@@ -240,6 +240,76 @@ fn a_second_roll_pad_keeps_the_first_return_point() {
 }
 
 #[test]
+fn a_beat_loop_keeps_its_length_and_a_roll_cannot_undo_it() {
+    let rate = 48_000u32;
+    let beat = rate as f64 * 60.0 / 120.0;
+    let mut deck = Deck::new();
+    deck.load(tone(440.0, rate, rate * 8));
+    deck.set_grid(Some(grid(120.0)));
+    // Just after beat 2, so the start snaps back to that beat.
+    deck.seek_frames(beat * 2.0 + 1_000.0);
+    deck.apply(Command::BeatLoop(4.0));
+    let (start, end) = deck.loop_region().expect("four beats latch");
+    assert!((start - beat * 2.0).abs() < 1e-6, "start {start}");
+    assert!((end - beat * 6.0).abs() < 1e-6, "end {end}");
+    assert!(
+        (deck.position_frames() - (beat * 2.0 + 1_000.0)).abs() < 1e-6,
+        "the playhead was already inside the loop"
+    );
+    assert!(!deck.is_rolling());
+
+    deck.apply(Command::BeatLoop(0.0));
+    deck.apply(Command::BeatLoop(-2.0));
+    deck.apply(Command::BeatLoop(f64::NAN));
+    assert_eq!(deck.loop_region(), Some((start, end)));
+
+    let mut bare = Deck::new();
+    bare.load(tone(440.0, rate, rate));
+    bare.apply(Command::BeatLoop(4.0));
+    assert!(bare.loop_region().is_none(), "no grid, no beat loop");
+
+    let mut half = Deck::new();
+    half.load(tone(440.0, rate, rate * 4));
+    half.set_grid(Some(grid(120.0)));
+    half.apply(Command::BeatLoop(0.5));
+    let (start, end) = half.loop_region().expect("a half-beat loop latches");
+    assert!(
+        (end - start - beat * 0.5).abs() < 1e-6,
+        "length {}",
+        end - start
+    );
+
+    // The roll wraps, so the unheard playhead runs ahead of the audible one.
+    // A latched loop then has to survive the roll's release.
+    let mut rolling = Deck::new();
+    rolling.load(tone(440.0, rate, rate * 8));
+    rolling.set_grid(Some(grid(120.0)));
+    rolling.play();
+    rolling.apply(Command::LoopRoll(1.0));
+    let mut out = vec![[0.0; 2]; (beat * 1.5) as usize];
+    rolling.process(&mut out, rate);
+    let heard = rolling.position_frames();
+    let slipped = rolling
+        .slip_position()
+        .expect("a roll keeps a slip playhead");
+    assert!(
+        slipped > heard + beat * 0.5,
+        "slip {slipped} should be past the wrapped playhead {heard}"
+    );
+    rolling.apply(Command::BeatLoop(4.0));
+    assert!(!rolling.is_rolling());
+    assert!(rolling.slip_position().is_none());
+    let region = rolling.loop_region().expect("the latch replaced the roll");
+    rolling.apply(Command::LoopRollRelease);
+    assert_eq!(rolling.loop_region(), Some(region));
+    assert!(
+        (rolling.position_frames() - heard).abs() < 1.0,
+        "the roll release seek ran, position {} heard {heard}",
+        rolling.position_frames()
+    );
+}
+
+#[test]
 fn clearing_the_loop_during_a_roll_drops_the_slip_playhead() {
     let rate = 48_000u32;
     let mut deck = Deck::new();
