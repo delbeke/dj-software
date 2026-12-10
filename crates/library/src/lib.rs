@@ -33,6 +33,7 @@ pub enum Error {
     HotCueSlot(u8),
     EmptyGrid,
     LoopOrder,
+    UnknownLoop(i64),
     Schema(i64),
     Io(std::io::Error),
     NotAudio,
@@ -51,6 +52,7 @@ impl std::fmt::Display for Error {
             Error::HotCueSlot(slot) => write!(f, "hot cue slot {slot} is outside 0..8"),
             Error::EmptyGrid => write!(f, "a flexible grid needs at least one beat"),
             Error::LoopOrder => write!(f, "a loop ends after it starts"),
+            Error::UnknownLoop(id) => write!(f, "no loop {id}"),
             Error::Schema(version) => write!(f, "unsupported library schema {version}"),
             Error::Io(err) => write!(f, "{err}"),
             Error::NotAudio => write!(f, "unrecognised audio file"),
@@ -652,6 +654,31 @@ impl Library {
         Ok(id)
     }
 
+    /// Replace the start and end of one saved loop. The id stays.
+    ///
+    /// A range that does not run forward is refused, and so is a loop id
+    /// that is not on this track. Other loops on the track stay as they are.
+    pub fn update_loop(
+        &mut self,
+        track_id: i64,
+        loop_id: i64,
+        start_frame: f64,
+        end_frame: f64,
+    ) -> Result<()> {
+        self.require_track(track_id)?;
+        if !start_frame.is_finite() || !end_frame.is_finite() || end_frame <= start_frame {
+            return Err(Error::LoopOrder);
+        }
+        let updated = self.conn.execute(
+            "UPDATE loops SET start_frame = ?1, end_frame = ?2 WHERE track_id = ?3 AND id = ?4",
+            params![start_frame, end_frame, track_id, loop_id],
+        )?;
+        if updated == 0 {
+            return Err(Error::UnknownLoop(loop_id));
+        }
+        Ok(())
+    }
+
     pub fn loops(&self, track_id: i64) -> Result<Vec<SavedLoop>> {
         let mut statement = self.conn.prepare(
             "SELECT id, start_frame, end_frame FROM loops WHERE track_id = ?1 ORDER BY id",
@@ -1203,6 +1230,39 @@ mod tests {
                 start_frame: 1000.0,
                 end_frame: 2000.0,
             }]
+        );
+    }
+
+    #[test]
+    fn updating_a_saved_loop_keeps_its_id() {
+        let music = Music::new();
+        music.write("one.wav", &[1, 2, 3, 4], "");
+        let mut library = Library::memory().unwrap();
+        let id = imported(&mut library, &music, "one.wav", "One", "Ada");
+        let first = library.save_loop(id, 10.0, 20.0).unwrap();
+        let second = library.save_loop(id, 30.0, 40.0).unwrap();
+        library.update_loop(id, first, 12.0, 22.0).unwrap();
+        assert!(library.update_loop(id, first, 5.0, 5.0).is_err());
+        assert!(library.update_loop(id, first, f64::NAN, 9.0).is_err());
+        assert!(library.update_loop(id, first, 1.0, f64::INFINITY).is_err());
+        assert!(matches!(
+            library.update_loop(id, second + 10, 1.0, 2.0),
+            Err(Error::UnknownLoop(_))
+        ));
+        assert_eq!(
+            library.loops(id).unwrap(),
+            vec![
+                SavedLoop {
+                    id: first,
+                    start_frame: 12.0,
+                    end_frame: 22.0,
+                },
+                SavedLoop {
+                    id: second,
+                    start_frame: 30.0,
+                    end_frame: 40.0,
+                },
+            ]
         );
     }
 

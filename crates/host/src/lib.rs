@@ -43,8 +43,9 @@ play and mix use the default output, or the device whose name contains
 <name>. midi lists inputs. listen prints messages so a mapping can be filled
 in. mix plays two decks and, with --midi, applies the mapping (the DDJ-FLX4
 file when --map is left off). Ctrl+C stops playback. A file that is already
-in the catalogue starts with its grid and cues, and cue edits are stored
-when playback stops. library scan reads a music folder into the catalogue.
+in the catalogue starts with its grid and cues. Cue edits and a latched
+loop are written back when playback stops. Loading leaves a saved loop
+stored. library scan reads a music folder into the catalogue.
 library analyse stores a beat grid for tracks that do not have one yet, and
 rewrites an old waveform picture without measuring the tempo again. The
 database is dj-library.sqlite in the working directory when --db is left off.
