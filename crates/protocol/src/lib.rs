@@ -4,6 +4,8 @@
 
 use serde::Serialize;
 
+pub mod crossover;
+
 /// Bump this when a message changes shape in a way an old peer would misread.
 pub const PROTOCOL_VERSION: u32 = 1;
 

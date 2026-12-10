@@ -6,12 +6,14 @@ mod audio;
 mod command;
 mod deck;
 mod engine;
+mod eq;
 mod grid;
 mod keylock;
 
 pub use audio::{decode, Audio, DecodeError};
-pub use command::{Command, CueSlot};
+pub use command::{Command, CueSlot, EqBand};
 pub use deck::Deck;
+pub use dj_protocol::crossover;
 pub use engine::Engine;
 pub use grid::{matched_tempo, phase_error, BeatGrid, Division, Playhead, Quantize};
 
