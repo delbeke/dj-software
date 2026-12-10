@@ -5,8 +5,9 @@
 use dj_engine::{Command, Deck, Engine};
 use rtrb::Consumer;
 
-/// A command aimed at one deck. The crossfader, the cue mix, and the master-cue
-/// button ignore the deck number.
+/// A command aimed at one deck. The crossfader, the cue mix, the master-cue
+/// button, and clearing the arm ignore the deck number. Choosing the master
+/// uses it as the leader.
 #[derive(Debug, Clone, Copy)]
 pub struct Directed {
     pub deck: u8,

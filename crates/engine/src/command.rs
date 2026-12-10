@@ -71,6 +71,14 @@ pub enum Command {
     ScratchRelease,
     /// Mixer crossfader. `0` is deck 0, `1` is deck 1. The deck index is ignored.
     SetCrossfader(f32),
+    /// Choose this deck as the sync leader. An index past the last deck clears
+    /// the leader. This is not the headphone master cue ([`Command::SetMasterCue`]).
+    SetMaster,
+    /// Arm this deck to start from its main cue when the leader reaches the
+    /// next stored cue. Nothing ahead waits; the cue does not wrap.
+    ArmStartOnNextCue,
+    /// Drop that arm. The sync leader stays where it is.
+    ClearStartOnNextCue,
     /// Headphone master-cue button. On gates the master sum into the cue mix.
     /// Off leaves that side silent. The deck index is ignored.
     SetMasterCue(bool),

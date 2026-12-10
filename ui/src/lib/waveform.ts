@@ -36,6 +36,7 @@ uniform float loopEnd[4];
 uniform int loopCount;
 uniform float playhead;
 uniform float ghost;
+uniform float firing;
 
 void main() {
   vec2 level = texture(wave, vec2(uv.x, 0.5)).rg;
@@ -72,6 +73,14 @@ void main() {
     else if (cueKind[i] > 0.5) mark = vec3(0.49, 0.71, 1.0);
     shade = mix(shade, mark, line);
   }
+  if (firing >= 0.0) {
+    float x = clamp(firing, 0.002, 0.998);
+    float fired = abs(uv.x - x);
+    float glow = smoothstep(0.007, 0.0, fired);
+    float core = smoothstep(0.002, 0.0, fired);
+    shade = mix(shade, vec3(0.45, 0.95, 0.72), glow * 0.9);
+    shade = mix(shade, vec3(0.92, 1.0, 0.96), core);
+  }
   if (ghost >= 0.0) {
     float x = clamp(ghost, 0.002, 0.998);
     float ghostLine = smoothstep(0.0022, 0.0, abs(uv.x - x));
@@ -92,7 +101,7 @@ const DETAIL_SECONDS = 8;
 export function attachWaveform(canvas: HTMLCanvasElement, detail = false) {
   const context = canvas.getContext("webgl2", { alpha: false, antialias: false });
   if (!context) {
-    return { draw(_wave: Wave) {}, head(_fraction: number, _ghost = -1) {}, drop() {} };
+    return { draw(_wave: Wave) {}, head(_fraction: number, _ghost = -1, _firing = -1) {}, drop() {} };
   }
   const gl: WebGL2RenderingContext = context;
   const program = programOf(gl, VERT, FRAG);
@@ -113,6 +122,7 @@ export function attachWaveform(canvas: HTMLCanvasElement, detail = false) {
   observer.observe(canvas);
   let playAt = -1;
   let ghostAt = -1;
+  let firingAt = -1;
   let viewOrigin = 0;
   let viewSpan = 1;
   let drawnKey = "";
@@ -202,6 +212,7 @@ export function attachWaveform(canvas: HTMLCanvasElement, detail = false) {
     gl.uniform1i(gl.getUniformLocation(program, "wave"), 0);
     gl.uniform1f(gl.getUniformLocation(program, "playhead"), needle());
     gl.uniform1f(gl.getUniformLocation(program, "ghost"), ghostNeedle());
+    gl.uniform1f(gl.getUniformLocation(program, "firing"), firingNeedle());
     gl.drawArrays(gl.TRIANGLES, 0, 3);
   }
 
@@ -229,6 +240,10 @@ export function attachWaveform(canvas: HTMLCanvasElement, detail = false) {
     return marker(ghostAt);
   }
 
+  function firingNeedle(): number {
+    return marker(firingAt);
+  }
+
   function marker(at: number): number {
     if (at < 0 || viewSpan <= 0) return -1;
     const x = intoView(at);
@@ -247,6 +262,7 @@ export function attachWaveform(canvas: HTMLCanvasElement, detail = false) {
     gl.useProgram(program);
     gl.uniform1f(gl.getUniformLocation(program, "playhead"), needle());
     gl.uniform1f(gl.getUniformLocation(program, "ghost"), ghostNeedle());
+    gl.uniform1f(gl.getUniformLocation(program, "firing"), firingNeedle());
     gl.drawArrays(gl.TRIANGLES, 0, 3);
   }
 
@@ -257,9 +273,10 @@ export function attachWaveform(canvas: HTMLCanvasElement, detail = false) {
       drawnKey = "";
       paint();
     },
-    head(fraction: number, ghostFraction = -1) {
+    head(fraction: number, ghostFraction = -1, firingFraction = -1) {
       playAt = fraction;
       ghostAt = ghostFraction;
+      firingAt = firingFraction;
       if (detail) paint();
       else mark();
     },

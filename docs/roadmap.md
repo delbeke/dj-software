@@ -89,7 +89,7 @@ The read wraps and the join crossfades. Loop in, loop out, and loop exit are on 
 
 ## 7. Sync
 
-Sync seeks once, then bends. Sync and sync off are on the FLX4. The engine can be given a master and can arm the other deck. A mapping cannot send either, and the screen does not mark the cue that will fire (block 13).
+Sync seeks once, then bends. Sync and sync off are on the FLX4. A queued command chooses the master, and a queued command arms or clears the other deck. The controller does not send those yet (block 13). The screen marks the cue that will fire.
 
 - [x] Sync seeks once on engage, then bends by at most 3%
 - [x] A 140 BPM track following 70 stays at double-time
@@ -160,11 +160,11 @@ Each of these already changes the engine. The map has no action for it, or the c
 - [ ] Quantize from the hardware: the division, and which gestures snap
 - [ ] Loop roll from a pad
 - [ ] Beat jump from a pad
-- [ ] A queued command chooses the master deck
+- [x] A queued command chooses the master deck
 - [ ] The controller sends that command
-- [ ] A queued command arms start-on-next-cue, and a queued command clears the arm
+- [x] A queued command arms start-on-next-cue, and a queued command clears the arm
 - [ ] The controller sends those commands
-- [ ] The live state names the cue that will fire, and the screen marks it
+- [x] The live state names the cue that will fire, and the screen marks it
 
 ## 14. Cues and loops the deck still lacks
 

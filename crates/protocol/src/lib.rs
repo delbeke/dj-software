@@ -18,6 +18,10 @@ pub const PROTOCOL_VERSION: u32 = 1;
 /// `slip_position` is the unheard playhead while a slip is running, in the
 /// same frames. It is absent otherwise. The screen moves it with `speed` and
 /// does not wrap it inside the loop the audible head is held in.
+///
+/// `firing_cue` is the stored cue on this deck that will start the armed
+/// deck, in the same frames. It is absent unless this deck is the leader and
+/// a cue is still ahead. The screen marks that frame.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DeckState {
@@ -30,6 +34,7 @@ pub struct DeckState {
     pub loop_start: Option<f64>,
     pub loop_end: Option<f64>,
     pub slip_position: Option<f64>,
+    pub firing_cue: Option<f64>,
 }
 
 /// Both decks, plus a counter that moves only when a deck takes a new file.
