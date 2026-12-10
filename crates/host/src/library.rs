@@ -6,10 +6,10 @@
 
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, AtomicU64, Ordering};
 
 use dj_analyser::{encode_waveform, estimate_grid, measure_waveform, WAVEFORM_MAGIC};
-use dj_engine::{decode, BeatGrid, CueSlot, Deck};
+use dj_engine::{decode, BeatGrid, Command, CueSlot, Deck, MEMORY_CUES};
 use dj_library::{Cue, CueKind, Grid, Library, Query};
 
 use crate::HostError;
@@ -180,7 +180,8 @@ fn downmix(frames: &[[f32; 2]]) -> Vec<f32> {
 
 /// Copy a catalogue grid and its cues onto a deck. A missing database, a
 /// file that is not in the catalogue, or a busy database leaves the deck as it
-/// was. Saved loops stay in the catalogue: enabling one would trap playback.
+/// was. Memory cues fill the deck's list in catalogue order. Saved loops stay
+/// in the catalogue: enabling one would trap playback.
 pub fn recall(deck: &mut Deck, db: &Path, file: &Path) -> bool {
     if !db.is_file() {
         return false;
@@ -199,14 +200,41 @@ pub fn recall(deck: &mut Deck, db: &Path, file: &Path) -> bool {
     let Ok(cues) = library.cues(id) else {
         return true;
     };
-    for cue in cues {
+    for slot in 0..MEMORY_CUES as u8 {
+        deck.apply(Command::ClearCue(CueSlot::Memory(slot)));
+    }
+    for cue in &cues {
         match cue.kind {
             CueKind::Main => deck.restore_cue(CueSlot::Main, cue.position_frame),
             CueKind::Hot(slot) => deck.restore_cue(CueSlot::Hot(slot), cue.position_frame),
+            // Packed by `memory_frames` below, so a new kind is not silent here.
             CueKind::Memory => {}
         }
     }
+    for (slot, frame) in memory_frames(&cues).into_iter().enumerate() {
+        if let Some(frame) = frame {
+            deck.restore_cue(CueSlot::Memory(slot as u8), frame);
+        }
+    }
     true
+}
+
+/// Memory cues in catalogue order, packed from the start of the deck's list.
+/// A frame that is not a real position is skipped. Past [`MEMORY_CUES`], the
+/// cue stays out of this list.
+pub(crate) fn memory_frames(cues: &[Cue]) -> [Option<f64>; MEMORY_CUES] {
+    let mut memory = [None; MEMORY_CUES];
+    let mut index = 0;
+    for cue in cues {
+        if cue.kind != CueKind::Memory || index >= MEMORY_CUES {
+            continue;
+        }
+        if cue.position_frame.is_finite() && cue.position_frame >= 0.0 {
+            memory[index] = Some(cue.position_frame);
+            index += 1;
+        }
+    }
+    memory
 }
 
 pub(crate) fn engine_grid(grid: &Grid) -> Option<BeatGrid> {
@@ -221,14 +249,15 @@ pub(crate) fn engine_grid(grid: &Grid) -> Option<BeatGrid> {
     }
 }
 
-/// Main cue plus the eight hot cues, as the deck holds them.
+/// Main cue, the eight hot cues, and the memory-cue list, as the deck holds them.
 ///
 /// The sound-card thread publishes this. The host thread writes it after the
-/// stream has stopped. Memory cues are not on the deck.
+/// stream has stopped. A saved loop is not part of this snapshot.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct DeckCues {
     pub main: Option<f64>,
     pub hot: [Option<f64>; 8],
+    pub memory: [Option<f64>; MEMORY_CUES],
 }
 
 impl DeckCues {
@@ -237,12 +266,19 @@ impl DeckCues {
         for slot in 0..8u8 {
             hot[slot as usize] = kept_cue(deck.cue(CueSlot::Hot(slot)));
         }
+        let mut memory = [None; MEMORY_CUES];
+        for (index, slot) in memory.iter_mut().enumerate() {
+            *slot = kept_cue(deck.cue(CueSlot::Memory(index as u8)));
+        }
         Self {
             main: kept_cue(deck.cue(CueSlot::Main)),
             hot,
+            memory,
         }
     }
 }
+
+const _: () = assert!(MEMORY_CUES <= 32);
 
 /// Cue positions copied out of the audio callback with atomics.
 ///
@@ -251,6 +287,8 @@ impl DeckCues {
 pub struct CueMirror {
     bits: [AtomicU64; 9],
     present: AtomicU16,
+    memory: [AtomicU64; MEMORY_CUES],
+    memory_present: AtomicU32,
     published: AtomicBool,
 }
 
@@ -259,6 +297,8 @@ impl CueMirror {
         Self {
             bits: std::array::from_fn(|_| AtomicU64::new(0)),
             present: AtomicU16::new(0),
+            memory: std::array::from_fn(|_| AtomicU64::new(0)),
+            memory_present: AtomicU32::new(0),
             published: AtomicBool::new(false),
         }
     }
@@ -277,7 +317,19 @@ impl CueMirror {
                 present |= 1 << (index + 1);
             }
         }
+        let mut memory_present = 0u32;
+        for (index, position) in cues.memory.into_iter().enumerate() {
+            if let Some(position) = position {
+                self.memory[index].store(position.to_bits(), Ordering::Relaxed);
+                if let Ok(shift) = u32::try_from(index) {
+                    if let Some(bit) = 1u32.checked_shl(shift) {
+                        memory_present |= bit;
+                    }
+                }
+            }
+        }
         self.present.store(present, Ordering::Relaxed);
+        self.memory_present.store(memory_present, Ordering::Relaxed);
         self.published.store(true, Ordering::Release);
     }
 
@@ -294,13 +346,27 @@ impl CueMirror {
                 *slot = Some(f64::from_bits(self.bits[index + 1].load(Ordering::Relaxed)));
             }
         }
-        Some(DeckCues { main, hot })
+        let memory_present = self.memory_present.load(Ordering::Relaxed);
+        let mut memory = [None; MEMORY_CUES];
+        for (index, slot) in memory.iter_mut().enumerate() {
+            let Ok(shift) = u32::try_from(index) else {
+                continue;
+            };
+            let Some(bit) = 1u32.checked_shl(shift) else {
+                continue;
+            };
+            if memory_present & bit != 0 {
+                *slot = Some(f64::from_bits(self.memory[index].load(Ordering::Relaxed)));
+            }
+        }
+        Some(DeckCues { main, hot, memory })
     }
 }
 
-/// Write the deck's main and hot cues back. A missing database, a file that
-/// is not in the catalogue, or a busy database leaves the catalogue as it was.
-/// Memory cues stay. The grid stays too: the deck does not hold a flexible grid.
+/// Write the deck's main, hot, and memory cues back. A missing database, a
+/// file that is not in the catalogue, or a busy database leaves the catalogue
+/// as it was. A saved loop stays stored. The grid stays too: the deck does
+/// not hold a flexible grid.
 pub fn remember(cues: &DeckCues, db: &Path, file: &Path) -> bool {
     if !db.is_file() {
         return false;
@@ -330,7 +396,44 @@ pub fn remember(cues: &DeckCues, db: &Path, file: &Path) -> bool {
             return false;
         }
     }
-    true
+    sync_memory(&mut library, id, &stored, &cues.memory).is_ok()
+}
+
+/// Replace the catalogue's memory cues with the deck's list.
+///
+/// An unchanged list keeps its row ids. When the deck's list is full and
+/// matches the start of a longer catalogue list, the cues that did not fit
+/// stay. Any other edit replaces the whole list with the frames the deck holds.
+fn sync_memory(
+    library: &mut Library,
+    track_id: i64,
+    stored: &[Cue],
+    memory: &[Option<f64>; MEMORY_CUES],
+) -> Result<(), dj_library::Error> {
+    let deck_positions: Vec<f64> = memory.iter().copied().flatten().collect();
+    let existing: Vec<&Cue> = stored
+        .iter()
+        .filter(|cue| cue.kind == CueKind::Memory)
+        .collect();
+    let same_prefix = existing.len() >= deck_positions.len()
+        && existing
+            .iter()
+            .zip(&deck_positions)
+            .all(|(cue, position)| cue.position_frame.to_bits() == position.to_bits());
+    let unchanged = same_prefix && existing.len() == deck_positions.len();
+    let overflow_kept = same_prefix
+        && deck_positions.len() == MEMORY_CUES
+        && existing.len() > MEMORY_CUES;
+    if unchanged || overflow_kept {
+        return Ok(());
+    }
+    for cue in existing {
+        library.clear_cue(track_id, cue.id)?;
+    }
+    for position in deck_positions {
+        library.set_cue(track_id, CueKind::Memory, position)?;
+    }
+    Ok(())
 }
 
 fn kept_cue(position: Option<f64>) -> Option<f64> {
@@ -484,6 +587,9 @@ mod tests {
                 .unwrap();
             library.set_cue(id, CueKind::Main, 12.25).unwrap();
             library.set_cue(id, CueKind::Hot(1), 80.0).unwrap();
+            library.set_cue(id, CueKind::Memory, 30.0).unwrap();
+            library.set_cue(id, CueKind::Memory, 90.5).unwrap();
+            library.save_loop(id, 100.0, 200.0).unwrap();
         }
         let mut deck = Deck::new();
         deck.load(Audio {
@@ -496,7 +602,13 @@ mod tests {
         assert!((grid.origin - 10.0).abs() < 1e-9);
         assert_eq!(deck.cue(CueSlot::Main), Some(12.25));
         assert_eq!(deck.cue(CueSlot::Hot(1)), Some(80.0));
+        assert_eq!(deck.cue(CueSlot::Memory(0)), Some(30.0));
+        assert_eq!(deck.cue(CueSlot::Memory(1)), Some(90.5));
+        assert_eq!(deck.cue(CueSlot::Memory(2)), None);
+        assert!(deck.loop_region().is_none());
         assert_eq!(deck.position_frames(), 0.0);
+        let library = Library::open(&db).unwrap();
+        assert_eq!(library.loops(id).unwrap().len(), 1);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -549,6 +661,8 @@ mod tests {
         assert_eq!(cues.main, Some(50.0));
         assert_eq!(cues.hot[1], None);
         assert_eq!(cues.hot[2], Some(70.0));
+        assert_eq!(cues.memory[0], Some(30.0));
+        assert!(cues.memory[1..].iter().all(|cue| cue.is_none()));
         assert!(remember(&cues, &db, &file));
         assert!(remember(&cues, &db, &file));
         let library = Library::open(&db).unwrap();
@@ -578,6 +692,80 @@ mod tests {
         assert!(!remember(&cues, &missing, &file));
         assert!(!missing.exists());
         let _ = std::fs::remove_file(&outside);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_memory_cue_edit_is_written_back_and_the_saved_loop_stays() {
+        static N: AtomicU64 = AtomicU64::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "dj-memory-{}-{}",
+            std::process::id(),
+            N.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("one.wav");
+        std::fs::write(&file, click_wav(1, 120.0)).unwrap();
+        let db = dir.join("library.sqlite");
+        let id = {
+            let mut library = Library::open(&db).unwrap();
+            let root = library.add_root(&dir).unwrap();
+            let id = library
+                .import(
+                    root,
+                    "one.wav",
+                    TrackDraft {
+                        title: "One",
+                        artist: "Ada",
+                        album: "",
+                        duration_frames: None,
+                        sample_rate: Some(48_000),
+                    },
+                )
+                .unwrap();
+            library.set_cue(id, CueKind::Memory, 30.0).unwrap();
+            library.set_cue(id, CueKind::Memory, 90.0).unwrap();
+            library.save_loop(id, 100.0, 200.0).unwrap();
+            id
+        };
+        let mut deck = Deck::new();
+        deck.load(Audio {
+            sample_rate: 48_000,
+            frames: vec![[0.0, 0.0]; 200],
+        });
+        assert!(recall(&mut deck, &db, &file));
+        assert_eq!(deck.cue(CueSlot::Memory(0)), Some(30.0));
+        assert_eq!(deck.cue(CueSlot::Memory(1)), Some(90.0));
+        assert!(deck.loop_region().is_none());
+
+        deck.apply(Command::ClearCue(CueSlot::Memory(0)));
+        deck.seek_frames(44.0);
+        deck.apply(Command::SetCue(CueSlot::Memory(0)));
+        assert_eq!(deck.cue(CueSlot::Memory(0)), Some(44.0));
+        assert_eq!(deck.cue(CueSlot::Memory(1)), Some(90.0));
+        assert!(deck.loop_region().is_none());
+
+        let mirror = CueMirror::new();
+        mirror.publish(&deck);
+        let cues = mirror.load().unwrap();
+        assert_eq!(cues.memory[0], Some(44.0));
+        assert_eq!(cues.memory[1], Some(90.0));
+        assert!(remember(&cues, &db, &file));
+        assert!(remember(&cues, &db, &file));
+
+        let library = Library::open(&db).unwrap();
+        let stored: Vec<f64> = library
+            .cues(id)
+            .unwrap()
+            .into_iter()
+            .filter(|cue| cue.kind == CueKind::Memory)
+            .map(|cue| cue.position_frame)
+            .collect();
+        assert_eq!(stored, vec![44.0, 90.0]);
+        let loops = library.loops(id).unwrap();
+        assert_eq!(loops.len(), 1);
+        assert_eq!(loops[0].start_frame, 100.0);
+        assert_eq!(loops[0].end_frame, 200.0);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -116,6 +116,57 @@ fn a_cue_stores_the_playhead_and_a_late_press_waits() {
 }
 
 #[test]
+fn a_memory_cue_sets_clears_and_jumps() {
+    let rate = 48_000;
+    let mut deck = Deck::new();
+    deck.load(tone(440.0, rate, rate * 2));
+    deck.set_grid(Some(grid(120.0)));
+
+    deck.seek_frames(1_234.0);
+    deck.apply(Command::SetCue(CueSlot::Memory(0)));
+    assert_eq!(deck.cue(CueSlot::Memory(0)), Some(1_234.0));
+
+    deck.seek_frames(4_000.0);
+    deck.apply(Command::SetCue(CueSlot::Memory(1)));
+    assert_eq!(deck.cue(CueSlot::Memory(1)), Some(4_000.0));
+    deck.apply(Command::SetCue(CueSlot::Memory(dj_engine::MEMORY_CUES as u8)));
+    assert_eq!(deck.cue(CueSlot::Memory(0)), Some(1_234.0));
+    assert_eq!(deck.cue(CueSlot::Memory(1)), Some(4_000.0));
+
+    deck.apply(Command::ClearCue(CueSlot::Memory(0)));
+    assert_eq!(deck.cue(CueSlot::Memory(0)), None);
+    assert_eq!(deck.cue(CueSlot::Memory(1)), Some(4_000.0));
+    deck.seek_frames(500.0);
+    deck.apply(Command::JumpCue(CueSlot::Memory(0)));
+    assert!(
+        (deck.position_frames() - 500.0).abs() < 1e-6,
+        "an empty memory cue does not jump"
+    );
+
+    deck.seek_frames(18_000.0);
+    deck.play();
+    deck.apply(Command::JumpCue(CueSlot::Memory(1)));
+    assert!(
+        (deck.position_frames() - 18_000.0).abs() < 1e-6,
+        "a press in the second half must not seek yet"
+    );
+    let mut early = vec![[0.0; 2]; 3_000];
+    deck.process(&mut early, rate);
+    assert!(
+        (deck.position_frames() - 21_000.0).abs() < 1.0,
+        "audio should keep running, position {}",
+        deck.position_frames()
+    );
+    let mut rest = vec![[0.0; 2]; 3_001];
+    deck.process(&mut rest, rate);
+    assert!(
+        (deck.position_frames() - 4_001.0).abs() < 2.0,
+        "the memory cue should land on its frame, position {}",
+        deck.position_frames()
+    );
+}
+
+#[test]
 fn a_late_cue_set_stores_the_playhead_at_the_beat() {
     let rate = 48_000;
     let mut deck = Deck::new();
@@ -712,6 +763,47 @@ fn a_queued_command_chooses_the_master_deck() {
     engine.apply(3, Command::SetMaster);
     assert!(engine.master().is_none());
     assert!(engine.armed_deck().is_none());
+}
+
+#[test]
+fn start_on_next_cue_counts_a_memory_cue() {
+    let rate = 48_000;
+    let mut engine = Engine::new(rate);
+    let audio = tone(440.0, rate, rate * 4);
+    engine.deck_mut(0).unwrap().load(audio.clone());
+    engine.deck_mut(1).unwrap().load(audio);
+    engine.deck_mut(0).unwrap().set_grid(Some(grid(120.0)));
+    engine.deck_mut(1).unwrap().set_grid(Some(grid(120.0)));
+    // The memory cue is earlier than the hot cue, so it is the one that fires.
+    engine
+        .deck_mut(0)
+        .unwrap()
+        .restore_cue(CueSlot::Memory(0), 1_000.0);
+    engine
+        .deck_mut(0)
+        .unwrap()
+        .restore_cue(CueSlot::Hot(1), 8_000.0);
+    engine
+        .deck_mut(1)
+        .unwrap()
+        .restore_cue(CueSlot::Main, 400.0);
+    engine.deck_mut(0).unwrap().play();
+
+    engine.apply(0, Command::SetMaster);
+    engine.apply(1, Command::ArmStartOnNextCue);
+    assert_eq!(engine.firing_cue(), Some((0, 1_000.0)));
+
+    let mut early = vec![[0.0; 2]; 400];
+    engine.process(&mut early);
+    assert!(!engine.deck(1).unwrap().is_playing());
+    assert_eq!(engine.firing_cue(), Some((0, 1_000.0)));
+
+    let mut later = vec![[0.0; 2]; 1_000];
+    engine.process(&mut later);
+    assert!(engine.deck(1).unwrap().is_playing());
+    assert!(engine.deck(1).unwrap().is_following());
+    assert!(engine.armed_deck().is_none());
+    assert!(engine.firing_cue().is_none());
 }
 
 #[test]

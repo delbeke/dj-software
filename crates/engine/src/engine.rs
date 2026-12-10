@@ -181,7 +181,8 @@ impl Engine {
     }
 
     /// Arm `deck` to start from its main cue when the master reaches the next
-    /// stored cue. The arm waits if nothing is ahead; it does not wrap.
+    /// stored cue. Main, hot, and memory cues all count. The arm waits if
+    /// nothing is ahead; it does not wrap.
     pub fn arm_start_on_next_cue(&mut self, deck: usize) -> bool {
         if deck >= self.decks.len() {
             return false;
