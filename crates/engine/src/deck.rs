@@ -399,8 +399,23 @@ impl Deck {
     }
 
     /// The active loop as inclusive start and exclusive end, in source frames.
+    ///
+    /// While a roll is held this is the temporary roll.
     pub fn loop_region(&self) -> Option<(f64, f64)> {
         self.loop_region
+    }
+
+    /// The loop to write back when playback stops.
+    ///
+    /// A roll is a hold, so this is the loop that was on before the press.
+    /// [`Self::loop_region`] during that hold is the temporary roll. A roll
+    /// that started clear answers nothing.
+    pub fn stored_loop(&self) -> Option<(f64, f64)> {
+        if self.rolling {
+            self.roll_previous.flatten()
+        } else {
+            self.loop_region
+        }
     }
 
     /// True while a loop roll is held.

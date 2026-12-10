@@ -173,7 +173,7 @@ The catalogue and the waveform already know a memory cue and a saved loop. The d
 - [x] A latched beat loop of a given length. Releasing the pad leaves it on. Loop roll stays a hold
 - [x] Halve and double the active loop. A change ahead of the playhead does not click
 - [x] Memory cues on the deck: set, clear, and jump, restored on load, and start-on-next-cue can count them
-- [ ] The deck's loop is written back when playback stops. Loading leaves the loop stored
+- [x] The deck's loop is written back when playback stops. Loading leaves the loop stored
 
 ## 15. Catalogue follow-ups
 

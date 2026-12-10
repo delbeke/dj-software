@@ -249,15 +249,18 @@ pub(crate) fn engine_grid(grid: &Grid) -> Option<BeatGrid> {
     }
 }
 
-/// Main cue, the eight hot cues, and the memory-cue list, as the deck holds them.
+/// Main cue, the eight hot cues, the memory-cue list, and the latched loop.
 ///
 /// The sound-card thread publishes this. The host thread writes it after the
-/// stream has stopped. A saved loop is not part of this snapshot.
+/// stream has stopped. The loop is the one to keep: a roll publishes the loop
+/// that was on before the hold, and a roll that started clear publishes none.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct DeckCues {
     pub main: Option<f64>,
     pub hot: [Option<f64>; 8],
     pub memory: [Option<f64>; MEMORY_CUES],
+    /// Inclusive start and exclusive end, in source frames.
+    pub loop_region: Option<(f64, f64)>,
 }
 
 impl DeckCues {
@@ -274,13 +277,14 @@ impl DeckCues {
             main: kept_cue(deck.cue(CueSlot::Main)),
             hot,
             memory,
+            loop_region: kept_loop(deck.stored_loop()),
         }
     }
 }
 
 const _: () = assert!(MEMORY_CUES <= 32);
 
-/// Cue positions copied out of the audio callback with atomics.
+/// Cues and the latched loop, copied out of the audio callback with atomics.
 ///
 /// `load` stays empty until `publish` has run once, so a stream that never
 /// called back cannot wipe the catalogue.
@@ -289,6 +293,9 @@ pub struct CueMirror {
     present: AtomicU16,
     memory: [AtomicU64; MEMORY_CUES],
     memory_present: AtomicU32,
+    loop_start: AtomicU64,
+    loop_end: AtomicU64,
+    loop_on: AtomicBool,
     published: AtomicBool,
 }
 
@@ -299,11 +306,15 @@ impl CueMirror {
             present: AtomicU16::new(0),
             memory: std::array::from_fn(|_| AtomicU64::new(0)),
             memory_present: AtomicU32::new(0),
+            loop_start: AtomicU64::new(0),
+            loop_end: AtomicU64::new(0),
+            loop_on: AtomicBool::new(false),
             published: AtomicBool::new(false),
         }
     }
 
-    /// Copy the deck's cues. No allocation. Call this at the end of the buffer.
+    /// Copy the deck's cues and the loop to write back. No allocation.
+    /// Call this at the end of the buffer.
     pub fn publish(&self, deck: &Deck) {
         let cues = DeckCues::from_deck(deck);
         let mut present = 0u16;
@@ -330,6 +341,13 @@ impl CueMirror {
         }
         self.present.store(present, Ordering::Relaxed);
         self.memory_present.store(memory_present, Ordering::Relaxed);
+        if let Some((start, end)) = cues.loop_region {
+            self.loop_start.store(start.to_bits(), Ordering::Relaxed);
+            self.loop_end.store(end.to_bits(), Ordering::Relaxed);
+            self.loop_on.store(true, Ordering::Relaxed);
+        } else {
+            self.loop_on.store(false, Ordering::Relaxed);
+        }
         self.published.store(true, Ordering::Release);
     }
 
@@ -359,14 +377,26 @@ impl CueMirror {
                 *slot = Some(f64::from_bits(self.memory[index].load(Ordering::Relaxed)));
             }
         }
-        Some(DeckCues { main, hot, memory })
+        let loop_region = self.loop_on.load(Ordering::Relaxed).then(|| {
+            (
+                f64::from_bits(self.loop_start.load(Ordering::Relaxed)),
+                f64::from_bits(self.loop_end.load(Ordering::Relaxed)),
+            )
+        });
+        Some(DeckCues {
+            main,
+            hot,
+            memory,
+            loop_region,
+        })
     }
 }
 
-/// Write the deck's main, hot, and memory cues back. A missing database, a
-/// file that is not in the catalogue, or a busy database leaves the catalogue
-/// as it was. A saved loop stays stored. The grid stays too: the deck does
-/// not hold a flexible grid.
+/// Write the deck's main, hot, and memory cues back, and a latched loop that
+/// runs forward. A missing database, a file that is not in the catalogue, or
+/// a busy database leaves the catalogue as it was. An empty loop, a roll that
+/// started clear, or a range that does not run forward leaves saved loops in
+/// place. The grid stays too: the deck does not hold a flexible grid.
 pub fn remember(cues: &DeckCues, db: &Path, file: &Path) -> bool {
     if !db.is_file() {
         return false;
@@ -396,7 +426,34 @@ pub fn remember(cues: &DeckCues, db: &Path, file: &Path) -> bool {
             return false;
         }
     }
-    sync_memory(&mut library, id, &stored, &cues.memory).is_ok()
+    if sync_memory(&mut library, id, &stored, &cues.memory).is_err() {
+        return false;
+    }
+    sync_loop(&mut library, id, cues.loop_region).is_ok()
+}
+
+/// Write a forward latched loop. No loop, or a range that does not run
+/// forward, leaves every saved loop in place. The first saved loop, by id,
+/// is the one a deck replaces. A second write of the same pair keeps that id.
+fn sync_loop(
+    library: &mut Library,
+    track_id: i64,
+    region: Option<(f64, f64)>,
+) -> Result<(), dj_library::Error> {
+    let Some((start, end)) = kept_loop(region) else {
+        return Ok(());
+    };
+    let existing = library.loops(track_id)?;
+    if let Some(earliest) = existing.first() {
+        if earliest.start_frame.to_bits() == start.to_bits()
+            && earliest.end_frame.to_bits() == end.to_bits()
+        {
+            return Ok(());
+        }
+        library.update_loop(track_id, earliest.id, start, end)
+    } else {
+        library.save_loop(track_id, start, end).map(|_| ())
+    }
 }
 
 /// Replace the catalogue's memory cues with the deck's list.
@@ -421,9 +478,8 @@ fn sync_memory(
             .zip(&deck_positions)
             .all(|(cue, position)| cue.position_frame.to_bits() == position.to_bits());
     let unchanged = same_prefix && existing.len() == deck_positions.len();
-    let overflow_kept = same_prefix
-        && deck_positions.len() == MEMORY_CUES
-        && existing.len() > MEMORY_CUES;
+    let overflow_kept =
+        same_prefix && deck_positions.len() == MEMORY_CUES && existing.len() > MEMORY_CUES;
     if unchanged || overflow_kept {
         return Ok(());
     }
@@ -438,6 +494,11 @@ fn sync_memory(
 
 fn kept_cue(position: Option<f64>) -> Option<f64> {
     position.filter(|position| position.is_finite() && *position >= 0.0)
+}
+
+/// A loop the catalogue can store: both ends finite, and the end after the start.
+fn kept_loop(region: Option<(f64, f64)>) -> Option<(f64, f64)> {
+    region.filter(|(start, end)| start.is_finite() && end.is_finite() && *start < *end)
 }
 
 fn sync_slot(
@@ -471,12 +532,58 @@ fn library_error(err: dj_library::Error) -> HostError {
 
 #[cfg(test)]
 mod tests {
+    use std::alloc::{GlobalAlloc, Layout, System};
+    use std::cell::Cell;
     use std::sync::atomic::{AtomicU64, Ordering};
 
     use dj_engine::{Audio, Command, CueSlot};
     use dj_library::{CueKind, Grid, Library, TrackDraft};
 
     use super::*;
+
+    struct Counting;
+
+    thread_local! {
+        static COUNTING: Cell<bool> = const { Cell::new(false) };
+        static ALLOCATIONS: Cell<usize> = const { Cell::new(0) };
+    }
+
+    unsafe impl GlobalAlloc for Counting {
+        unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+            note_allocation();
+            unsafe { System.alloc(layout) }
+        }
+
+        unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+            note_allocation();
+            unsafe { System.dealloc(ptr, layout) }
+        }
+
+        unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+            note_allocation();
+            unsafe { System.realloc(ptr, layout, new_size) }
+        }
+    }
+
+    fn note_allocation() {
+        // `try_with` because the allocator also runs while thread locals are torn down.
+        let _ = COUNTING.try_with(|counting| {
+            if counting.get() {
+                let _ = ALLOCATIONS.try_with(|count| count.set(count.get() + 1));
+            }
+        });
+    }
+
+    #[global_allocator]
+    static GLOBAL: Counting = Counting;
+
+    fn counted(work: impl FnOnce()) -> usize {
+        ALLOCATIONS.with(|count| count.set(0));
+        COUNTING.with(|counting| counting.set(true));
+        work();
+        COUNTING.with(|counting| counting.set(false));
+        ALLOCATIONS.with(Cell::get)
+    }
 
     #[test]
     fn a_click_track_keeps_its_tempo_in_the_catalogue() {
@@ -750,6 +857,7 @@ mod tests {
         let cues = mirror.load().unwrap();
         assert_eq!(cues.memory[0], Some(44.0));
         assert_eq!(cues.memory[1], Some(90.0));
+        assert!(cues.loop_region.is_none());
         assert!(remember(&cues, &db, &file));
         assert!(remember(&cues, &db, &file));
 
@@ -767,6 +875,289 @@ mod tests {
         assert_eq!(loops[0].start_frame, 100.0);
         assert_eq!(loops[0].end_frame, 200.0);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_latched_loop_is_written_back_and_remembering_again_keeps_the_row() {
+        let (dir, db, file, id) = catalogue("loop-write");
+        let mut deck = deck_for(&file, &db);
+        assert!(deck.loop_region().is_none());
+        assert!(deck.set_loop(1_000.0, 4_000.0));
+        let mirror = CueMirror::new();
+        mirror.publish(&deck);
+        let cues = mirror.load().unwrap();
+        assert_eq!(cues.loop_region, Some((1_000.0, 4_000.0)));
+        assert!(remember(&cues, &db, &file));
+
+        let library = Library::open(&db).unwrap();
+        let loops = library.loops(id).unwrap();
+        assert_eq!(loops.len(), 1);
+        let loop_id = loops[0].id;
+        assert_eq!(loops[0].start_frame, 1_000.0);
+        assert_eq!(loops[0].end_frame, 4_000.0);
+        drop(library);
+
+        assert!(remember(&cues, &db, &file));
+        let library = Library::open(&db).unwrap();
+        let again = library.loops(id).unwrap();
+        assert_eq!(again.len(), 1);
+        assert_eq!(again[0].id, loop_id);
+        assert_eq!(again[0].start_frame, 1_000.0);
+        assert_eq!(again[0].end_frame, 4_000.0);
+        drop(library);
+
+        let mut loaded = Deck::new();
+        loaded.load(Audio {
+            sample_rate: 48_000,
+            frames: vec![[0.0, 0.0]; 200],
+        });
+        assert!(recall(&mut loaded, &db, &file));
+        assert!(loaded.loop_region().is_none());
+        let library = Library::open(&db).unwrap();
+        let kept = library.loops(id).unwrap();
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].id, loop_id);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_earlier_saved_loop_is_the_one_the_deck_replaces() {
+        let (dir, db, file, id) = catalogue("loop-update");
+        let (first, second) = {
+            let mut library = Library::open(&db).unwrap();
+            let first = library.save_loop(id, 100.0, 200.0).unwrap();
+            let second = library.save_loop(id, 300.0, 400.0).unwrap();
+            assert!(first < second);
+            (first, second)
+        };
+        let mut deck = deck_for(&file, &db);
+        assert!(deck.loop_region().is_none());
+        assert!(deck.set_loop(1_000.0, 4_000.0));
+        let mirror = CueMirror::new();
+        mirror.publish(&deck);
+        assert!(remember(&mirror.load().unwrap(), &db, &file));
+        assert!(remember(&mirror.load().unwrap(), &db, &file));
+
+        let library = Library::open(&db).unwrap();
+        let loops = library.loops(id).unwrap();
+        assert_eq!(loops.len(), 2);
+        assert_eq!(loops[0].id, first);
+        assert_eq!(loops[0].start_frame, 1_000.0);
+        assert_eq!(loops[0].end_frame, 4_000.0);
+        assert_eq!(loops[1].id, second);
+        assert_eq!(loops[1].start_frame, 300.0);
+        assert_eq!(loops[1].end_frame, 400.0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_deck_with_no_loop_leaves_saved_loops_in_place() {
+        let (dir, db, file, id) = catalogue("loop-absent");
+        let saved = {
+            let mut library = Library::open(&db).unwrap();
+            let first = library.save_loop(id, 100.0, 200.0).unwrap();
+            library.save_loop(id, 300.0, 400.0).unwrap();
+            first
+        };
+        let deck = deck_for(&file, &db);
+        assert!(deck.stored_loop().is_none());
+        let mirror = CueMirror::new();
+        mirror.publish(&deck);
+        let cues = mirror.load().unwrap();
+        assert!(cues.loop_region.is_none());
+        assert!(remember(&cues, &db, &file));
+        assert!(remember(&cues, &db, &file));
+
+        let library = Library::open(&db).unwrap();
+        let loops = library.loops(id).unwrap();
+        assert_eq!(loops.len(), 2);
+        assert_eq!(loops[0].id, saved);
+        assert_eq!(loops[0].start_frame, 100.0);
+        assert_eq!(loops[0].end_frame, 200.0);
+        assert_eq!(loops[1].start_frame, 300.0);
+        assert_eq!(loops[1].end_frame, 400.0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_roll_stores_the_loop_that_was_on_before_it() {
+        let (dir, db, file, id) = catalogue("loop-roll");
+        let mut deck = deck_for(&file, &db);
+        assert!(deck.set_loop(1_000.0, 5_000.0));
+        deck.apply(Command::LoopRoll(1.0));
+        assert!(deck.is_rolling());
+        let roll = deck.loop_region().expect("the roll is the active loop");
+        assert_ne!(roll, (1_000.0, 5_000.0));
+        assert_eq!(deck.stored_loop(), Some((1_000.0, 5_000.0)));
+        let mirror = CueMirror::new();
+        mirror.publish(&deck);
+        let cues = mirror.load().unwrap();
+        assert_eq!(cues.loop_region, Some((1_000.0, 5_000.0)));
+        assert!(remember(&cues, &db, &file));
+        assert!(remember(&cues, &db, &file));
+
+        let library = Library::open(&db).unwrap();
+        let loops = library.loops(id).unwrap();
+        assert_eq!(loops.len(), 1);
+        assert_eq!(loops[0].start_frame, 1_000.0);
+        assert_eq!(loops[0].end_frame, 5_000.0);
+        assert_ne!((loops[0].start_frame, loops[0].end_frame), roll);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_roll_that_started_clear_leaves_saved_loops_in_place() {
+        let (dir, db, file, id) = catalogue("loop-roll-clear");
+        let saved = {
+            let mut library = Library::open(&db).unwrap();
+            library.save_loop(id, 100.0, 200.0).unwrap()
+        };
+        let mut deck = deck_for(&file, &db);
+        assert!(deck.loop_region().is_none());
+        deck.apply(Command::LoopRoll(0.5));
+        assert!(deck.is_rolling());
+        assert!(deck.loop_region().is_some());
+        assert!(deck.stored_loop().is_none());
+        let mirror = CueMirror::new();
+        mirror.publish(&deck);
+        let cues = mirror.load().unwrap();
+        assert!(cues.loop_region.is_none());
+        assert!(remember(&cues, &db, &file));
+
+        let library = Library::open(&db).unwrap();
+        let loops = library.loops(id).unwrap();
+        assert_eq!(loops.len(), 1);
+        assert_eq!(loops[0].id, saved);
+        assert_eq!(loops[0].start_frame, 100.0);
+        assert_eq!(loops[0].end_frame, 200.0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_loop_that_does_not_run_forward_is_left_in_the_catalogue() {
+        let (dir, db, file, id) = catalogue("loop-order");
+        let saved = {
+            let mut library = Library::open(&db).unwrap();
+            library.save_loop(id, 100.0, 200.0).unwrap()
+        };
+        let base = DeckCues {
+            main: None,
+            hot: [None; 8],
+            memory: [None; MEMORY_CUES],
+            loop_region: None,
+        };
+        for region in [
+            Some((10.0, 10.0)),
+            Some((20.0, 10.0)),
+            Some((f64::NAN, 4.0)),
+            Some((1.0, f64::NAN)),
+            Some((f64::INFINITY, 4.0)),
+            Some((1.0, f64::INFINITY)),
+            Some((f64::NEG_INFINITY, 1.0)),
+        ] {
+            let cues = DeckCues {
+                loop_region: region,
+                ..base
+            };
+            assert!(remember(&cues, &db, &file));
+        }
+        let library = Library::open(&db).unwrap();
+        let loops = library.loops(id).unwrap();
+        assert_eq!(loops.len(), 1);
+        assert_eq!(loops[0].id, saved);
+        assert_eq!(loops[0].start_frame, 100.0);
+        assert_eq!(loops[0].end_frame, 200.0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn publishing_a_loop_does_not_allocate() {
+        let latched = looping_deck(Some((1_000.0, 5_000.0)), false);
+        let rolling = looping_deck(Some((1_000.0, 5_000.0)), true);
+        let clear = looping_deck(None, false);
+        assert_ne!(rolling.loop_region(), rolling.stored_loop());
+        let mirror = CueMirror::new();
+        let roll_mirror = CueMirror::new();
+        let _ = counted(|| {});
+        let allocations = counted(|| {
+            mirror.publish(&latched);
+            mirror.publish(&clear);
+            roll_mirror.publish(&rolling);
+        });
+        assert_eq!(allocations, 0, "publish allocated {allocations} times");
+        assert!(mirror.load().unwrap().loop_region.is_none());
+        let published = roll_mirror.load().unwrap();
+        assert_eq!(published.main, Some(12.0));
+        assert_eq!(published.loop_region, Some((1_000.0, 5_000.0)));
+        assert_ne!(rolling.loop_region(), Some((1_000.0, 5_000.0)));
+    }
+
+    fn catalogue(label: &str) -> (PathBuf, PathBuf, PathBuf, i64) {
+        static N: AtomicU64 = AtomicU64::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "dj-{label}-{}-{}",
+            std::process::id(),
+            N.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("one.wav");
+        std::fs::write(&file, click_wav(8, 120.0)).unwrap();
+        let db = dir.join("library.sqlite");
+        let id = {
+            let mut library = Library::open(&db).unwrap();
+            let root = library.add_root(&dir).unwrap();
+            library
+                .import(
+                    root,
+                    "one.wav",
+                    TrackDraft {
+                        title: "One",
+                        artist: "Ada",
+                        album: "",
+                        duration_frames: None,
+                        sample_rate: Some(48_000),
+                    },
+                )
+                .unwrap()
+        };
+        (dir, db, file, id)
+    }
+
+    fn deck_for(file: &Path, db: &Path) -> Deck {
+        let mut deck = Deck::new();
+        deck.load(Audio {
+            sample_rate: 48_000,
+            frames: vec![[0.0, 0.0]; 48_000 * 8],
+        });
+        assert!(recall(&mut deck, db, file));
+        deck.set_grid(Some(BeatGrid {
+            bpm: 120.0,
+            origin: 0.0,
+        }));
+        deck
+    }
+
+    fn looping_deck(region: Option<(f64, f64)>, roll: bool) -> Deck {
+        let mut deck = Deck::new();
+        deck.load(Audio {
+            sample_rate: 48_000,
+            frames: vec![[0.0, 0.0]; 48_000 * 8],
+        });
+        deck.set_grid(Some(BeatGrid {
+            bpm: 120.0,
+            origin: 0.0,
+        }));
+        deck.restore_cue(CueSlot::Main, 12.0);
+        deck.restore_cue(CueSlot::Hot(1), 80.0);
+        deck.restore_cue(CueSlot::Memory(0), 30.0);
+        if let Some((start, end)) = region {
+            assert!(deck.set_loop(start, end));
+        }
+        if roll {
+            deck.apply(Command::LoopRoll(1.0));
+            assert!(deck.is_rolling());
+        }
+        deck
     }
 
     fn click_wav(seconds: u32, bpm: f64) -> Vec<u8> {
