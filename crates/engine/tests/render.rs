@@ -396,6 +396,131 @@ fn render_resized(key_lock: bool, tempo: f64, command: Option<Command>) -> Vec<[
     heard
 }
 
+/// A rising ramp. A sine hides a moved out point when both land on the same
+/// phase; each frame here is a different sample.
+fn ramp(slope: f32, sample_rate: u32, frames: u32) -> Audio {
+    let frames = (0..frames)
+        .map(|i| {
+            let value = i as f32 * slope;
+            [value, value]
+        })
+        .collect();
+    Audio {
+        sample_rate,
+        frames,
+    }
+}
+
+#[test]
+fn a_resize_inside_the_loop_join_does_not_click() {
+    // 6 ms at 48 kHz is 288 frames. The playhead is 12 frames into that blend.
+    for (key_lock, tempo, lead_in) in [
+        (false, 1.0, 0),
+        (false, 1.0, 12),
+        (true, 1.0, 0),
+        (true, 1.0, 12),
+        (true, 1.1, 0),
+        (true, 1.1, 12),
+    ] {
+        let plain = render_join(key_lock, tempo, None, lead_in);
+        let halved = render_join(key_lock, tempo, Some(Command::LoopHalve), lead_in);
+        let doubled = render_join(key_lock, tempo, Some(Command::LoopDouble), lead_in);
+        let label = format!("key_lock {key_lock} tempo {tempo} lead {lead_in}");
+        assert_audio_matches(&halved, &plain, &format!("halve {label}"));
+        assert_audio_matches(&doubled, &plain, &format!("double {label}"));
+    }
+}
+
+/// The lap after the resize blends from the out point the loop has now, not
+/// the one the previous join was already using.
+#[test]
+fn the_next_lap_after_a_resize_uses_the_new_out_point() {
+    let rate = 48_000u32;
+    let slope = 0.002f32;
+    let fade = 0.006 * rate as f32;
+    let mut deck = Deck::new();
+    deck.load(ramp(slope, rate, rate));
+    assert!(deck.set_loop(0.0, 2_000.0));
+    deck.seek_frames(12.0);
+    deck.play();
+    deck.apply(Command::LoopDouble);
+    assert_eq!(deck.loop_region(), Some((0.0, 4_000.0)));
+
+    let out = render(&mut deck, 4_000, rate);
+    // Frame i reads source frame 12 + i. Frame 3988 reads the out point.
+    let wrap_at = 3_988;
+    let at_out = 4_000.0 * slope;
+    assert!(
+        (out[wrap_at][0] - at_out).abs() < 1e-3,
+        "the wrap sample was {}, the new out point is {at_out}",
+        out[wrap_at][0]
+    );
+    let rel = 1.0f32;
+    let head = rel * slope;
+    let t = rel / fade;
+    let from_new = (4_001.0 * slope) + (head - 4_001.0 * slope) * t;
+    let from_old = (2_001.0 * slope) + (head - 2_001.0 * slope) * t;
+    let next = out[wrap_at + 1][0];
+    assert!(
+        (next - from_new).abs() < 1e-3,
+        "the new lap blended from the old out point, sample {next} wanted {from_new}"
+    );
+    assert!(
+        (next - from_old).abs() > 1.0,
+        "sample {next} still matches the out point from before the double"
+    );
+}
+
+/// Playhead inside the 6 ms join. `lead_in` is how many frames run before the resize.
+fn render_join(
+    key_lock: bool,
+    tempo: f64,
+    command: Option<Command>,
+    lead_in: u32,
+) -> Vec<[f32; 2]> {
+    let rate = 48_000u32;
+    let mut deck = Deck::new();
+    deck.load(ramp(0.002, rate, rate * 2));
+    deck.set_key_lock(key_lock);
+    deck.set_tempo(tempo);
+    assert!(deck.set_loop(0.0, 24_000.0));
+    deck.seek_frames(12.0);
+    deck.play();
+
+    let mut heard = render(&mut deck, lead_in, rate);
+    let position = deck.position_frames();
+    assert!(
+        position < 288.0,
+        "left the join before the resize, position {position}"
+    );
+    if let Some(command) = command {
+        let (start, end) = deck.loop_region().expect("the loop is on");
+        deck.apply(command);
+        assert!(
+            (deck.position_frames() - position).abs() < 1e-6,
+            "a resize inside the join seeked"
+        );
+        let factor = match command {
+            Command::LoopHalve => 0.5,
+            Command::LoopDouble => 2.0,
+            _ => unreachable!(),
+        };
+        let (_, new_end) = deck.loop_region().expect("resize keeps the loop");
+        assert!(
+            (new_end - (start + (end - start) * factor)).abs() < 1e-4,
+            "end {new_end}"
+        );
+    }
+    heard.extend(render(&mut deck, 400, rate));
+    let after = deck.position_frames();
+    let limit = deck.loop_region().unwrap().1;
+    assert!(
+        after < limit - 2_000.0,
+        "playback reached the out point, position {after} end {limit}"
+    );
+    heard
+}
+
 fn assert_audio_matches(got: &[[f32; 2]], want: &[[f32; 2]], label: &str) {
     assert_eq!(got.len(), want.len(), "{label}");
     let mut worst = 0.0f32;

@@ -20,6 +20,18 @@ const STRETCH_MAX: f64 = 4.0;
 
 const HOT_CUES: usize = 8;
 
+/// The out point a loop join is already blending from.
+///
+/// Halve and double move the loop's out point at once. The first few
+/// milliseconds of a lap are a crossfade against the out point, so changing
+/// it mid-blend clicks. This keeps the out point that lap started with until
+/// the playhead leaves the fade. The next lap uses the loop's own out point.
+#[derive(Debug, Clone, Copy)]
+struct Join {
+    end: f64,
+    fade: f64,
+}
+
 /// Something the deck promised to do at a later source frame.
 #[derive(Debug, Clone, Copy)]
 struct Scheduled {
@@ -60,6 +72,9 @@ pub struct Deck {
     stretching: bool,
     /// Inclusive start, exclusive end, in source frames.
     loop_region: Option<(f64, f64)>,
+    /// Set while a resize has moved the out point and the playhead is still
+    /// inside the join that was blending from the old one.
+    join: Option<Join>,
     loop_in: Option<f64>,
     rolling: bool,
     roll_previous: Option<Option<(f64, f64)>>,
@@ -91,6 +106,7 @@ impl Deck {
             key: KeyLock::new(),
             stretching: false,
             loop_region: None,
+            join: None,
             loop_in: None,
             rolling: false,
             roll_previous: None,
@@ -112,6 +128,7 @@ impl Deck {
         self.position = 0.0;
         self.playing = false;
         self.loop_region = None;
+        self.join = None;
         self.loop_in = None;
         self.rolling = false;
         self.roll_previous = None;
@@ -344,6 +361,7 @@ impl Deck {
             }
         }
         self.scheduled = None;
+        self.join = None;
         self.key.reset();
     }
 
@@ -356,6 +374,8 @@ impl Deck {
             return false;
         }
         self.loop_region = Some((start, end));
+        // A newly placed loop starts its own join from this out point.
+        self.join = None;
         if self.position >= end || self.position < start {
             self.position = start;
         }
@@ -366,6 +386,7 @@ impl Deck {
     /// return seek, so no slip playhead is left running behind it.
     pub fn clear_loop(&mut self) {
         self.loop_region = None;
+        self.join = None;
         self.loop_in = None;
         if self.rolling {
             self.rolling = false;
@@ -513,7 +534,9 @@ impl Deck {
                 *frame = [0.0, 0.0];
                 continue;
             };
-            *frame = read(audio, self.position, self.loop_region);
+            let join = self.join;
+            let region = self.loop_region;
+            *frame = read(audio, self.position, region, join);
             self.advance(step);
         }
     }
@@ -555,6 +578,7 @@ impl Deck {
     fn stretch_chunk(&mut self, output: &mut [[f32; 2]], output_rate: u32) {
         let step = self.playback_step(output_rate);
         let loop_region = self.loop_region;
+        let join = self.join;
         let start = self.position;
         let Deck {
             audio: Some(audio),
@@ -565,7 +589,7 @@ impl Deck {
             output.fill([0.0, 0.0]);
             return;
         };
-        let end = key.render(output, start, step, |at| read(audio, at, loop_region));
+        let end = key.render(output, start, step, |at| read(audio, at, loop_region, join));
         let advance = end - start;
         self.position = end;
         if let Some(slip) = &mut self.slip {
@@ -616,15 +640,25 @@ impl Deck {
     fn wrap_or_stop(&mut self) {
         if let Some((start, end)) = self.loop_region {
             let len = end - start;
+            let mut wrapped = false;
             if len > 0.0 && self.position >= end {
                 let past = self.position - end;
                 self.position = start + past.rem_euclid(len);
+                wrapped = true;
             } else if len > 0.0 && self.position < start {
                 let before = start - self.position;
                 self.position = end - before.rem_euclid(len);
+                wrapped = true;
+            }
+            if wrapped {
+                // The new lap blends from the out point it just left.
+                self.join = None;
+            } else {
+                self.retire_join();
             }
             return;
         }
+        self.join = None;
         if self.position < 0.0 {
             self.position = 0.0;
         }
@@ -742,11 +776,16 @@ impl Deck {
     /// Move the out point. The in point stays. A deck with no loop, and a
     /// result past the end of the file, are left as they are.
     ///
-    /// The nearer out point — the old one or the new one — is the boundary
-    /// the edit changes. When that boundary is still ahead of the playhead
-    /// and of the stretch grain, the audio already in flight is the same
-    /// either way. Resetting the stretcher there would drop the grain and
-    /// click. A playhead already past the new out point wraps in, as a lap does.
+    /// The first few milliseconds of a lap blend the out point into the loop
+    /// head. That blend is what the speakers are playing, so a resize during
+    /// it keeps the old out point until the playhead leaves the fade. The
+    /// loop's own out point is what the next lap blends from. A second resize
+    /// in the same fade keeps the original out point.
+    ///
+    /// A boundary still ahead of the playhead and of the stretch grain is the
+    /// same audio either way. Resetting the stretcher there would drop the
+    /// grain and click. A playhead already past the new out point wraps in,
+    /// as a lap does.
     fn resize_loop(&mut self, factor: f64) {
         let Some((start, end)) = self.loop_region else {
             return;
@@ -759,15 +798,50 @@ impl Deck {
         if !new_end.is_finite() || new_end > self.duration_frames() {
             return;
         }
+        if self.join.is_none() {
+            if let Some(fade) = self.playhead_join_fade(start, end) {
+                self.join = Some(Join { end, fade });
+            }
+        }
         let nearer = new_end.min(end);
         let fed_past = self.stretching && self.key.fed_through().is_some_and(|fed| fed >= nearer);
         self.loop_region = Some((start, new_end));
         let inside = self.position >= start && self.position < new_end;
         if !inside {
+            self.join = None;
             self.wrap_or_stop();
         }
         if self.stretching && (fed_past || !inside) {
             self.key.reset();
+        }
+    }
+
+    /// Fade length, when the playhead is inside this loop's join crossfade.
+    fn playhead_join_fade(&self, start: f64, end: f64) -> Option<f64> {
+        let rate = self.sample_rate()?;
+        let len = end - start;
+        if len <= 0.0 || self.position < start || self.position >= end {
+            return None;
+        }
+        let fade = (LOOP_FADE_SECONDS * rate as f64).min(len / 2.0);
+        if fade > 0.0 && self.position - start < fade {
+            Some(fade)
+        } else {
+            None
+        }
+    }
+
+    /// Drop a remembered join once the playhead has left its fade.
+    fn retire_join(&mut self) {
+        let Some(join) = self.join else {
+            return;
+        };
+        let Some((start, _)) = self.loop_region else {
+            self.join = None;
+            return;
+        };
+        if self.position < start || self.position >= start + join.fade {
+            self.join = None;
         }
     }
 
@@ -792,6 +866,7 @@ impl Deck {
         let slip = self.slip.take();
         let previous = self.roll_previous.take().flatten();
         self.loop_region = None;
+        self.join = None;
         self.loop_in = None;
         if let Some((start, end)) = previous {
             let _ = self.set_loop(start, end);
@@ -852,13 +927,31 @@ impl Default for Deck {
 /// Read one stereo frame at `position`. Inside a loop, the first few
 /// milliseconds of each lap blend in the audio that sits just past the out
 /// point, so the join is a crossfade instead of a splice.
-fn read(audio: &Audio, position: f64, loop_region: Option<(f64, f64)>) -> [f32; 2] {
+///
+/// `join` is an out point a resize moved away from while this lap's blend was
+/// already playing. Positions still inside that fade keep using it. Anywhere
+/// else, including the next lap, uses the loop's own out point.
+fn read(
+    audio: &Audio,
+    position: f64,
+    loop_region: Option<(f64, f64)>,
+    join: Option<Join>,
+) -> [f32; 2] {
     let Some((start, end)) = loop_region else {
         return read_linear(audio, position);
     };
     let len = end - start;
     if len <= 0.0 {
         return read_linear(audio, position);
+    }
+    if let Some(join) = join {
+        if position >= start && position - start < join.fade {
+            let rel = position - start;
+            let head = read_linear(audio, start + rel);
+            let t = (rel / join.fade) as f32;
+            let continued = read_linear(audio, join.end + rel);
+            return lerp(continued, head, t);
+        }
     }
     let rel = (position - start).rem_euclid(len);
     let fade = (LOOP_FADE_SECONDS * audio.sample_rate as f64).min(len / 2.0);
