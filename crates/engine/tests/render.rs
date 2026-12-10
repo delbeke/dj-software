@@ -321,6 +321,95 @@ fn a_key_locked_beat_loop_does_not_click() {
 }
 
 #[test]
+fn resizing_a_loop_ahead_of_the_playhead_does_not_click() {
+    // The out point stays thousands of frames ahead of the grain, so a reset
+    // would be a click on audio the listener has not reached.
+    let unchanged = render_resized(false, 1.0, None);
+    let halved = render_resized(false, 1.0, Some(Command::LoopHalve));
+    let doubled = render_resized(false, 1.0, Some(Command::LoopDouble));
+    assert_audio_matches(&halved, &unchanged, "linear halve");
+    assert_audio_matches(&doubled, &unchanged, "linear double");
+
+    let locked = render_resized(true, 1.1, None);
+    let locked_halved = render_resized(true, 1.1, Some(Command::LoopHalve));
+    let locked_doubled = render_resized(true, 1.1, Some(Command::LoopDouble));
+    assert_audio_matches(&locked_halved, &locked, "key-locked halve");
+    assert_audio_matches(&locked_doubled, &locked, "key-locked double");
+}
+
+/// Play inside a long loop, then optionally resize it while the out point is
+/// still far ahead of the playhead. The returned audio includes that edit.
+fn render_resized(key_lock: bool, tempo: f64, command: Option<Command>) -> Vec<[f32; 2]> {
+    let rate = 48_000;
+    let mut deck = Deck::new();
+    deck.load(sine(440.0, rate, rate * 8));
+    deck.set_key_lock(key_lock);
+    deck.set_tempo(tempo);
+    assert!(deck.set_loop(0.0, 96_000.0));
+    deck.seek_frames(2_000.0);
+    deck.play();
+
+    let mut heard = render_buffers(&mut deck, 4_096, rate);
+    let position = deck.position_frames();
+    let (start, end) = deck.loop_region().expect("the loop is on");
+    assert!(
+        end - position > 8_000.0,
+        "the out point is not ahead of the playhead: position {position} end {end}"
+    );
+    if let Some(command) = command {
+        deck.apply(command);
+        let (moved_start, moved_end) = deck.loop_region().expect("resize keeps the loop");
+        assert!((moved_start - start).abs() < 1e-6, "the in point moved");
+        let factor = match command {
+            Command::LoopHalve => 0.5,
+            Command::LoopDouble => 2.0,
+            _ => panic!("unexpected command"),
+        };
+        assert!(
+            (moved_end - (start + (end - start) * factor)).abs() < 1e-6,
+            "end {moved_end}"
+        );
+        assert!(
+            (deck.position_frames() - position).abs() < 1e-6,
+            "a resize ahead of the playhead seeked"
+        );
+        assert!(
+            moved_end - position > 8_000.0,
+            "the new out point is not ahead: position {position} end {moved_end}"
+        );
+    }
+    heard.extend(render_buffers(&mut deck, 4_096, rate));
+    let after = deck.position_frames();
+    let limit = deck.loop_region().unwrap().1;
+    assert!(
+        after < limit - 2_000.0,
+        "playback reached the out point during the comparison, position {after} end {limit}"
+    );
+
+    let biggest = max_step(&heard);
+    let allowed = sine_max_step(440.0, rate) * 4.0;
+    assert!(
+        biggest < allowed,
+        "resize click: step {biggest} exceeded {allowed}"
+    );
+    assert!(heard.iter().any(|frame| frame[0].abs() > 0.5));
+    heard
+}
+
+fn assert_audio_matches(got: &[[f32; 2]], want: &[[f32; 2]], label: &str) {
+    assert_eq!(got.len(), want.len(), "{label}");
+    let mut worst = 0.0f32;
+    for (got, want) in got.iter().zip(want) {
+        worst = worst.max((got[0] - want[0]).abs());
+        worst = worst.max((got[1] - want[1]).abs());
+    }
+    assert!(
+        worst < 1e-4,
+        "{label} changed the audio by {worst} before the playhead reached the edit"
+    );
+}
+
+#[test]
 fn a_loop_stays_inside_and_does_not_click() {
     let rate = 48_000;
     // 1000 frames is not a whole number of 440 Hz cycles, so a hard wrap

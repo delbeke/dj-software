@@ -146,6 +146,8 @@ impl Deck {
             Command::LoopRoll(beats) => self.loop_roll(beats),
             Command::LoopRollRelease => self.loop_roll_release(),
             Command::BeatLoop(beats) => self.beat_loop(beats),
+            Command::LoopHalve => self.resize_loop(0.5),
+            Command::LoopDouble => self.resize_loop(2.0),
             Command::BeatJump(beats) => self.beat_jump(beats),
             Command::Sync => self.following = true,
             Command::SyncOff => {
@@ -735,6 +737,38 @@ impl Deck {
         self.rolling = false;
         self.slip = None;
         self.roll_previous = None;
+    }
+
+    /// Move the out point. The in point stays. A deck with no loop, and a
+    /// result past the end of the file, are left as they are.
+    ///
+    /// The nearer out point — the old one or the new one — is the boundary
+    /// the edit changes. When that boundary is still ahead of the playhead
+    /// and of the stretch grain, the audio already in flight is the same
+    /// either way. Resetting the stretcher there would drop the grain and
+    /// click. A playhead already past the new out point wraps in, as a lap does.
+    fn resize_loop(&mut self, factor: f64) {
+        let Some((start, end)) = self.loop_region else {
+            return;
+        };
+        let new_len = (end - start) * factor;
+        if !new_len.is_finite() || new_len <= 0.0 {
+            return;
+        }
+        let new_end = start + new_len;
+        if !new_end.is_finite() || new_end > self.duration_frames() {
+            return;
+        }
+        let nearer = new_end.min(end);
+        let fed_past = self.stretching && self.key.fed_through().is_some_and(|fed| fed >= nearer);
+        self.loop_region = Some((start, new_end));
+        let inside = self.position >= start && self.position < new_end;
+        if !inside {
+            self.wrap_or_stop();
+        }
+        if self.stretching && (fed_past || !inside) {
+            self.key.reset();
+        }
     }
 
     /// Inclusive start and exclusive end for a loop of `beats`, snapped like
