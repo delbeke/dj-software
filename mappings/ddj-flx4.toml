@@ -13,7 +13,7 @@
 # edge = "press"       # press, release, or change
 # invert = true        # Pioneer tempo: up on the fader is slower
 # range = 0.08         # tempo throw, ±8% around 1.0
-# scale = 0.02         # one jog tick
+# scale = 0.16         # one jog tick, as a fraction of recorded speed
 
 name = "DDJ-FLX4"
 match = "FLX4"
@@ -92,6 +92,7 @@ deck = 2
 action = "jog-touch"
 
 # Right deck, top of the platter. 65 is one step clockwise, 63 is one step back.
+# One step is 0.16 of recorded speed, so a few steps reach the record.
 [[input]]
 message = "cc"
 channel = 2
@@ -99,8 +100,11 @@ number = 34
 deck = 2
 action = "jog-ticks"
 ticks = "center"
+scale = 0.16
 
-# Right deck, outer ring. Same step size as the platter top.
+# Right deck, outer ring. Same step size as the platter top. While the deck
+# is playing, the ring bends by a quarter of this, which is a pitch change
+# you can hear.
 [[input]]
 message = "cc"
 channel = 2
@@ -108,6 +112,7 @@ number = 33
 deck = 2
 action = "jog-ticks"
 ticks = "center"
+scale = 0.16
 
 # Right deck tempo. Same pair as the left deck. Toward + is faster.
 [[input]]
@@ -179,6 +184,7 @@ deck = 1
 action = "jog-touch"
 
 # Left deck, top of the platter. 65 is one step clockwise, 63 is one step back.
+# One step is 0.16 of recorded speed, the same as the right deck.
 [[input]]
 message = "cc"
 channel = 1
@@ -186,6 +192,7 @@ number = 34
 deck = 1
 action = "jog-ticks"
 ticks = "center"
+scale = 0.16
 
 # Left deck, outer ring. Same step size as the platter top. A free wheel nudges.
 [[input]]
@@ -195,6 +202,7 @@ number = 33
 deck = 1
 action = "jog-ticks"
 ticks = "center"
+scale = 0.16
 
 # Left deck tempo. CC 0 is the coarse position, CC 32 the fine one.
 # Toward + the value rises, so the plus end is faster. Full travel is ±8%.

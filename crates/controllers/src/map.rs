@@ -12,6 +12,15 @@ use serde::Deserialize;
 use crate::midi::{centered_ticks, relative_ticks, MidiMessage};
 use crate::takeover::Takeover;
 
+/// Scratch rate for one jog tick when a mapping does not set `scale`.
+///
+/// A touched platter uses this rate. A free wheel on a playing deck bends by
+/// a quarter of it. 0.02 left both too small to hear: one step was a 2%
+/// scratch and a 0.5% pitch bend, and each fades in a twentieth of a second.
+/// At 0.16 a few steps reach recorded speed, and the ring is a pitch change
+/// you can hear.
+const DEFAULT_JOG_SCALE: f64 = 0.16;
+
 /// What a MIDI message asked for, already turned into an engine command.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Output {
@@ -38,7 +47,8 @@ struct Bind {
     invert: bool,
     /// Half-width of the tempo fader. `0.08` is ±8% around 1.0.
     range: f64,
-    /// Tempo change, or scratch rate, for one jog tick.
+    /// Scratch rate for one jog tick. A free wheel on a playing deck bends by
+    /// a quarter of this. Omitted in the file means [`DEFAULT_JOG_SCALE`].
     scale: f64,
     /// Note jog: each press is this many ticks. Relative CC ignores it.
     sign: i32,
@@ -204,7 +214,7 @@ impl FileBind {
             edge,
             invert: self.invert,
             range: self.range.unwrap_or(0.08),
-            scale: self.scale.unwrap_or(0.02),
+            scale: self.scale.unwrap_or(DEFAULT_JOG_SCALE),
             sign: self.sign.unwrap_or(1),
             ticks,
             fine: self.fine,
@@ -482,6 +492,8 @@ fn tempo_throw(tempo: f64, range: f64, invert: bool) -> f64 {
 
 #[cfg(test)]
 mod tests {
+    use dj_engine::{Audio, Deck};
+
     use super::*;
 
     const MAP: &str = r#"
@@ -905,5 +917,104 @@ range = 0.08
             0.5,
         );
         assert!(right_release.is_empty());
+    }
+
+    /// What one clockwise step used to do. Scratch took the scale as a rate.
+    /// A playing ring bent by a quarter of it.
+    const OLD_JOG_SCALE: f64 = 0.02;
+
+    #[test]
+    fn one_flx4_tick_moves_further_than_the_old_scale() {
+        let scratch = flx4_tick(0, 34, true);
+        let bend = flx4_tick(0, 33, false);
+        assert_eq!(scratch, flx4_tick(1, 34, true), "both platters");
+        assert_eq!(bend, flx4_tick(1, 33, false), "both rings");
+        assert!(
+            matches!(scratch, Command::Scratch(rate) if rate > OLD_JOG_SCALE),
+            "a platter tick should scratch harder, got {scratch:?}"
+        );
+        assert!(
+            matches!(bend, Command::Jog(amount) if amount > OLD_JOG_SCALE * 0.25),
+            "a ring tick should bend harder, got {bend:?}"
+        );
+
+        // One buffer, so the fade that follows a tick has not run yet.
+        let frames = 4_800;
+        let old_scratch = playhead(Some(Command::Scratch(OLD_JOG_SCALE)), false, frames);
+        let new_scratch = playhead(Some(scratch), false, frames);
+        assert!(
+            new_scratch > old_scratch * 4.0,
+            "one scratch tick moved {new_scratch} frames, the old scale moved {old_scratch}"
+        );
+
+        let coast = playhead(None, true, frames);
+        let old_bend = playhead(Some(Command::Jog(OLD_JOG_SCALE * 0.25)), true, frames) - coast;
+        let new_bend = playhead(Some(bend), true, frames) - coast;
+        assert!(
+            new_bend > old_bend * 4.0,
+            "one ring tick bent {new_bend} frames, the old scale bent {old_bend}"
+        );
+    }
+
+    /// One clockwise step. Channel 0 is the left deck. Controller 34 is the
+    /// platter top and 33 is the outer ring, the bindings already in the map.
+    fn flx4_tick(channel: u8, number: u8, touched: bool) -> Command {
+        let mut session = Session::new(
+            Map::parse(include_str!("../../../mappings/ddj-flx4.toml")).expect("flx4 map"),
+        );
+        if touched {
+            let down = session.handle(
+                MidiMessage::Note {
+                    channel,
+                    note: 54,
+                    velocity: 127,
+                },
+                |_| true,
+                |_| 1.0,
+                |_| 1.0,
+                |_| false,
+                0.5,
+            );
+            assert_eq!(
+                down,
+                vec![Output::Deck {
+                    deck: channel,
+                    command: Command::Scratch(0.0)
+                }]
+            );
+        }
+        let outputs = session.handle(
+            MidiMessage::Control {
+                channel,
+                number,
+                value: 65,
+            },
+            |_| true,
+            |_| 1.0,
+            |_| 1.0,
+            |_| false,
+            0.5,
+        );
+        match outputs.as_slice() {
+            [Output::Deck { deck, command }] if *deck == channel => *command,
+            other => panic!("one tick should be one command, got {other:?}"),
+        }
+    }
+
+    fn playhead(command: Option<Command>, playing: bool, frames: u32) -> f64 {
+        let mut deck = Deck::new();
+        deck.load(Audio {
+            sample_rate: 48_000,
+            frames: vec![[0.0, 0.0]; 16_000],
+        });
+        if playing {
+            deck.apply(Command::Play);
+        }
+        if let Some(command) = command {
+            deck.apply(command);
+        }
+        let mut out = vec![[0.0; 2]; frames as usize];
+        deck.process(&mut out, 48_000);
+        deck.position_frames()
     }
 }
