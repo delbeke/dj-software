@@ -29,6 +29,8 @@ pub struct Engine {
     cue_mix: f32,
     /// Headphone master-cue button. Gates the master sum into the cue mix.
     master_cue: bool,
+    /// Per deck, whether that deck is in the channel-cue sum.
+    headphone_cue: Vec<bool>,
     output_rate: u32,
     quantize: Quantize,
     master: Option<usize>,
@@ -64,6 +66,7 @@ impl Engine {
             crossfader: 0.5,
             cue_mix: 0.0,
             master_cue: false,
+            headphone_cue: vec![false; count],
             output_rate,
             quantize: Quantize::default(),
             master: None,
@@ -110,9 +113,10 @@ impl Engine {
     }
 
     /// Headphone cue mix. `0` is channel cues only and `1` is the gated master.
-    /// Channel cues are silence until a per-deck cue exists. The master-cue
-    /// button gates the master sum, so this fraction reaches the headphones
-    /// only while that button is on. A value that is not a number is ignored.
+    /// The channel-cue sum is every deck whose headphone cue is on. With none
+    /// on, that side is silence. The master-cue button gates the master sum,
+    /// so this fraction reaches the headphones only while that button is on.
+    /// A value that is not a number is ignored.
     pub fn set_cue_mix(&mut self, position: f32) {
         if position.is_finite() {
             self.cue_mix = position.clamp(0.0, 1.0);
@@ -125,7 +129,8 @@ impl Engine {
     }
 
     /// Headphone master-cue button. On gates the master sum into the cue mix.
-    /// Off leaves the headphones silent at every cue-mix position.
+    /// Off leaves that side silent at every cue-mix position. Channel cues
+    /// still follow one minus the cue mix.
     pub fn set_master_cue(&mut self, enabled: bool) {
         self.master_cue = enabled;
     }
@@ -133,6 +138,19 @@ impl Engine {
     /// Whether the master-cue button is gating the master sum into the headphones.
     pub fn master_cue(&self) -> bool {
         self.master_cue
+    }
+
+    /// Headphone cue for deck `index`. On adds that deck to the channel-cue
+    /// sum. An unknown deck is ignored.
+    pub fn set_headphone_cue(&mut self, index: usize, enabled: bool) {
+        if let Some(slot) = self.headphone_cue.get_mut(index) {
+            *slot = enabled;
+        }
+    }
+
+    /// Whether deck `index` is in the channel-cue sum. An unknown deck is off.
+    pub fn headphone_cue(&self, index: usize) -> bool {
+        self.headphone_cue.get(index).copied().unwrap_or(false)
     }
 
     /// Choose the sync leader. An index past the last deck clears it.
@@ -174,9 +192,10 @@ impl Engine {
     }
 
     /// Apply a command from the audio thread, at the start of a buffer.
-    /// Mixer commands ignore `deck`; any other command for a deck that does
-    /// not exist is dropped. Sync, play, and cue jumps go through the engine
-    /// because they need the master.
+    /// The crossfader, the master cue, and the cue mix ignore `deck`. A
+    /// headphone cue and a channel fader use it. A command for a deck that
+    /// does not exist is dropped. Sync, play, and cue jumps go through the
+    /// engine because they need the master.
     pub fn apply(&mut self, deck: usize, command: Command) {
         if let Command::SetCrossfader(position) = command {
             self.set_crossfader(position);
@@ -184,6 +203,10 @@ impl Engine {
         }
         if let Command::SetMasterCue(enabled) = command {
             self.set_master_cue(enabled);
+            return;
+        }
+        if let Command::SetHeadphoneCue(enabled) = command {
+            self.set_headphone_cue(deck, enabled);
             return;
         }
         if let Command::SetCueMix(position) = command {
@@ -216,15 +239,30 @@ impl Engine {
         }
     }
 
-    /// Fill `output`. The master is rendered before the decks that follow it,
-    /// and a cue crossed in this buffer can start an armed deck on that same
-    /// sample.
+    /// Fill `output` with the master sum. The master is rendered before the
+    /// decks that follow it, and a cue crossed in this buffer can start an
+    /// armed deck on that same sample.
     pub fn process(&mut self, output: &mut [[f32; 2]]) {
+        let mut cue = [[0.0f32; 2]; CHUNK];
         let mut offset = 0;
         while offset < output.len() {
+            let count = (output.len() - offset).min(CHUNK);
+            self.process_buses(&mut output[offset..offset + count], &mut cue[..count]);
+            offset += count;
+        }
+    }
+
+    /// Fill `master` with the master sum and `cue` with the channel-cue sum.
+    /// Both buffers receive the same frames, stopping at the shorter one.
+    /// `cue` is every deck whose headphone cue is on, after that deck's EQ and
+    /// filter and before its channel fader and the crossfader.
+    pub fn process_buses(&mut self, master: &mut [[f32; 2]], cue: &mut [[f32; 2]]) {
+        let mut offset = 0;
+        let len = master.len().min(cue.len());
+        while offset < len {
             self.refresh_armed_cue();
             self.fire_master_events();
-            let room = (output.len() - offset).min(CHUNK);
+            let room = (len - offset).min(CHUNK);
             let mut take = self.frames_until_master_event(room);
             if take == 0 {
                 self.fire_master_events();
@@ -233,18 +271,21 @@ impl Engine {
                     take = room;
                 }
             }
-            self.render_chunk(&mut output[offset..offset + take]);
+            self.render_chunk(
+                &mut master[offset..offset + take],
+                &mut cue[offset..offset + take],
+            );
             offset += take;
         }
     }
 
-    fn render_chunk(&mut self, output: &mut [[f32; 2]]) {
+    fn render_chunk(&mut self, master: &mut [[f32; 2]], cue: &mut [[f32; 2]]) {
         self.update_bends();
-        let count = output.len();
+        let count = master.len();
         let rate = self.output_rate;
-        if let Some(master) = self.master {
-            if master < self.decks.len() {
-                self.decks[master].process(&mut self.buffers[master][..count], rate);
+        if let Some(master_deck) = self.master {
+            if master_deck < self.decks.len() {
+                self.decks[master_deck].process(&mut self.buffers[master_deck][..count], rate);
             }
         }
         for index in 0..self.decks.len() {
@@ -253,27 +294,35 @@ impl Engine {
             }
             self.decks[index].process(&mut self.buffers[index][..count], rate);
         }
-        self.mix(output);
+        self.mix(master, cue);
     }
 
-    fn mix(&self, output: &mut [[f32; 2]]) {
+    fn mix(&self, master: &mut [[f32; 2]], cue: &mut [[f32; 2]]) {
+        debug_assert_eq!(master.len(), cue.len());
         let angle = self.crossfader * std::f32::consts::FRAC_PI_2;
         let deck0 = angle.cos();
         let deck1 = angle.sin();
         let crossed = self.decks.len() >= 2;
-        for (index, frame) in output.iter_mut().enumerate() {
+        for (index, frame) in master.iter_mut().enumerate() {
             let mut mixed = [0.0f32; 2];
+            let mut cued = [0.0f32; 2];
             for deck in 0..self.decks.len() {
+                let sample = self.buffers[deck][index];
                 let mut gain = self.gains[deck];
                 if crossed && deck == 0 {
                     gain *= deck0;
                 } else if crossed && deck == 1 {
                     gain *= deck1;
                 }
-                mixed[0] += self.buffers[deck][index][0] * gain;
-                mixed[1] += self.buffers[deck][index][1] * gain;
+                mixed[0] += sample[0] * gain;
+                mixed[1] += sample[1] * gain;
+                if self.headphone_cue[deck] {
+                    cued[0] += sample[0];
+                    cued[1] += sample[1];
+                }
             }
             *frame = mixed;
+            cue[index] = cued;
         }
     }
 

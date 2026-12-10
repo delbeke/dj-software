@@ -171,6 +171,7 @@ impl Deck {
             Command::SetFilter(position) => self.set_filter(position),
             Command::SetCrossfader(_)
             | Command::SetMasterCue(_)
+            | Command::SetHeadphoneCue(_)
             | Command::SetCueMix(_)
             | Command::SetGain(_) => {}
             Command::SetQuantize(quantize) => self.quantize = quantize,

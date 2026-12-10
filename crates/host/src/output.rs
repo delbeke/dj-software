@@ -62,10 +62,12 @@ pub fn render_callback(
 ///
 /// Channels 1–2 are the master sum. Channels 3–4 are the headphones:
 /// `(1 - cue_mix) * channel_cues + cue_mix * gated_master`. The master-cue
-/// button gates that master sum, and channel cues are silence until a
-/// per-deck cue exists. The button off leaves the pair silent at every knob
-/// position. The button on leaves 0 silent, 1 equal to main, and 0.5 half
-/// the master. Any channel after the headphone pair stays silent.
+/// button gates that master sum. The channel-cue sum is every deck whose
+/// headphone cue is on, after its EQ and filter and before the fader and the
+/// crossfader. With none on, that side is silence, so the button off leaves
+/// the pair silent and the button on leaves 0 silent, 1 equal to main, and
+/// 0.5 half the master. With a deck cued, the button only silences the master
+/// side. Any channel after the headphone pair stays silent.
 pub fn render_engine(
     engine: &mut Engine,
     commands: &mut Consumer<Directed>,
@@ -75,25 +77,23 @@ pub fn render_engine(
     while let Ok(message) = commands.pop() {
         engine.apply(message.deck as usize, message.command);
     }
-    // Channel cues are silence, so the blend reduces to the gated master
-    // scaled by the cue mix.
-    let master_amount = if engine.master_cue() {
-        engine.cue_mix()
-    } else {
-        0.0
-    };
+    let cue_mix = engine.cue_mix();
+    let master_amount = if engine.master_cue() { cue_mix } else { 0.0 };
+    let cue_amount = 1.0 - cue_mix;
 
     let channels = channels.max(1) as usize;
     if data.len() < channels {
         return;
     }
     let frames = data.len() / channels;
-    let mut chunk = [[0.0f32; 2]; CHUNK];
+    let mut master = [[0.0f32; 2]; CHUNK];
+    let mut cue = [[0.0f32; 2]; CHUNK];
     let mut written = 0;
     while written < frames {
         let count = (frames - written).min(CHUNK);
-        engine.process(&mut chunk[..count]);
-        for (offset, frame) in chunk[..count].iter().enumerate() {
+        engine.process_buses(&mut master[..count], &mut cue[..count]);
+        for (offset, frame) in master[..count].iter().enumerate() {
+            let cued = cue[offset];
             let base = (written + offset) * channels;
             if channels == 1 {
                 data[base] = 0.5 * (frame[0] + frame[1]);
@@ -104,8 +104,8 @@ pub fn render_engine(
                     *sample = 0.0;
                 }
                 if channels >= 4 {
-                    data[base + 2] = frame[0] * master_amount;
-                    data[base + 3] = frame[1] * master_amount;
+                    data[base + 2] = cued[0] * cue_amount + frame[0] * master_amount;
+                    data[base + 3] = cued[1] * cue_amount + frame[1] * master_amount;
                 }
             }
         }

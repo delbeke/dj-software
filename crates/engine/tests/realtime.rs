@@ -105,8 +105,13 @@ fn commands_and_rendering_do_not_allocate() {
         engine.apply(9, Command::SetCueMix(0.5));
         engine.apply(9, Command::SetCueMix(f32::NAN));
         engine.apply(9, Command::SetMasterCue(false));
+        engine.apply(1, Command::SetHeadphoneCue(true));
+        engine.apply(0, Command::SetHeadphoneCue(false));
+        engine.apply(9, Command::SetHeadphoneCue(true));
+        let mut cue = [[0.0f32; 2]; 512];
         for _ in 0..20 {
             engine.process(&mut buffer);
+            engine.process_buses(&mut buffer, &mut cue);
         }
         engine.apply(1, Command::LoopRollRelease);
         engine.apply(1, Command::Scratch(-1.5));
