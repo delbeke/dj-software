@@ -11,7 +11,7 @@ mod grid;
 mod keylock;
 
 pub use audio::{decode, Audio, DecodeError};
-pub use command::{Command, CueSlot, EqBand};
+pub use command::{Command, CueSlot, EqBand, MEMORY_CUES};
 pub use deck::Deck;
 pub use dj_protocol::crossover;
 pub use engine::Engine;

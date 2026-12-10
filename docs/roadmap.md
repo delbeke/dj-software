@@ -168,11 +168,11 @@ Each of these already changes the engine. The map has no action for it, or the c
 
 ## 14. Cues and loops the deck still lacks
 
-The catalogue and the waveform already know a memory cue and a saved loop. The deck does not. The FLX4 4 BEAT button stays unbound. Bindings for the latched beat loop, and for halve and double, are block 17.
+The catalogue and the waveform already know a memory cue and a saved loop. The deck holds the memory cues. A saved loop stays stored, and loading does not arm it. The FLX4 4 BEAT button stays unbound. Bindings for the latched beat loop, and for halve and double, are block 17.
 
 - [x] A latched beat loop of a given length. Releasing the pad leaves it on. Loop roll stays a hold
 - [x] Halve and double the active loop. A change ahead of the playhead does not click
-- [ ] Memory cues on the deck: set, clear, and jump, restored on load, and start-on-next-cue can count them
+- [x] Memory cues on the deck: set, clear, and jump, restored on load, and start-on-next-cue can count them
 - [ ] The deck's loop is written back when playback stops. Loading leaves the loop stored
 
 ## 15. Catalogue follow-ups

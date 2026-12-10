@@ -2,6 +2,14 @@
 //! else only pushes them onto a queue. Keeping the enum `Copy` means the
 //! queue never allocates.
 
+/// How many memory cues a deck holds.
+///
+/// The list is separate from the main cue and the eight pads. The callback
+/// cannot grow it, so this is the whole list. The host packs the catalogue
+/// into the slots before playback and writes those slots back when playback
+/// stops.
+pub const MEMORY_CUES: usize = 32;
+
 /// Which stored point a cue command talks about.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CueSlot {
@@ -9,6 +17,9 @@ pub enum CueSlot {
     Main,
     /// One of the eight performance pads.
     Hot(u8),
+    /// One entry in the memory-cue list. Index 0 is the first. An index past
+    /// [`MEMORY_CUES`] is ignored.
+    Memory(u8),
 }
 
 /// One band of the isolator. The splits are [`crate::crossover::LOW_HZ`] and
@@ -88,7 +99,8 @@ pub enum Command {
     /// the leader. This is not the headphone master cue ([`Command::SetMasterCue`]).
     SetMaster,
     /// Arm this deck to start from its main cue when the leader reaches the
-    /// next stored cue. Nothing ahead waits; the cue does not wrap.
+    /// next stored cue. Main, hot, and memory cues all count. Nothing ahead
+    /// waits; the cue does not wrap.
     ArmStartOnNextCue,
     /// Drop that arm. The sync leader stays where it is.
     ClearStartOnNextCue,

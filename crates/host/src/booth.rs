@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use cpal::traits::{DeviceTrait, StreamTrait};
 use cpal::StreamConfig;
-use dj_engine::{Audio, BeatGrid, Command, CueSlot, Engine};
+use dj_engine::{Audio, BeatGrid, Command, CueSlot, Engine, MEMORY_CUES};
 use dj_protocol::{DeckState, LiveState};
 use rtrb::Consumer;
 
@@ -30,6 +30,7 @@ pub struct Prepared {
     pub grid: Option<BeatGrid>,
     pub main: Option<f64>,
     pub hot: [Option<f64>; 8],
+    pub memory: [Option<f64>; MEMORY_CUES],
 }
 
 /// Shared with the callback. Every field is an atomic or a pointer the
@@ -138,12 +139,20 @@ impl Stage {
             for slot in 0..8u8 {
                 deck.apply(Command::ClearCue(CueSlot::Hot(slot)));
             }
+            for slot in 0..MEMORY_CUES as u8 {
+                deck.apply(Command::ClearCue(CueSlot::Memory(slot)));
+            }
             if let Some(frame) = load.main {
                 deck.restore_cue(CueSlot::Main, frame);
             }
             for (slot, frame) in load.hot.iter().enumerate() {
                 if let Some(frame) = frame {
                     deck.restore_cue(CueSlot::Hot(slot as u8), *frame);
+                }
+            }
+            for (slot, frame) in load.memory.iter().enumerate() {
+                if let Some(frame) = frame {
+                    deck.restore_cue(CueSlot::Memory(slot as u8), *frame);
                 }
             }
             self.track[index].store(load.track_id, Ordering::Release);
@@ -483,6 +492,8 @@ mod tests {
         let (mut producer, mut consumer) = RingBuffer::<Directed>::new(16);
         let mut hot = [None; 8];
         hot[0] = Some(80.0);
+        let mut memory = [None; MEMORY_CUES];
+        memory[0] = Some(30.0);
         stage.offer(
             0,
             Prepared {
@@ -497,6 +508,7 @@ mod tests {
                 }),
                 main: Some(50.0),
                 hot,
+                memory,
             },
         );
         let mut data = vec![0.0f32; 64];
@@ -505,6 +517,7 @@ mod tests {
         assert_eq!(stage.track(0), 7);
         assert_eq!(deck.cue(CueSlot::Main), Some(50.0));
         assert_eq!(deck.cue(CueSlot::Hot(0)), Some(80.0));
+        assert_eq!(deck.cue(CueSlot::Memory(0)), Some(30.0));
         assert!((deck.grid().unwrap().bpm - 120.0).abs() < 1e-6);
         assert!(!deck.is_playing());
         assert_eq!(deck.position_frames(), 0.0);
@@ -520,6 +533,7 @@ mod tests {
                 grid: None,
                 main: None,
                 hot: [None; 8],
+                memory: [None; MEMORY_CUES],
             },
         );
         service(&mut engine, &stage, &mut consumer, &mut data, 2);
@@ -527,6 +541,7 @@ mod tests {
         assert_eq!(stage.track(0), 8);
         assert_eq!(deck.cue(CueSlot::Main), None);
         assert_eq!(deck.cue(CueSlot::Hot(0)), None);
+        assert_eq!(deck.cue(CueSlot::Memory(0)), None);
         assert!(deck.grid().is_none());
         stage.drain();
 
@@ -579,6 +594,7 @@ mod tests {
                 }),
                 main: None,
                 hot: [None; 8],
+                memory: [None; MEMORY_CUES],
             },
         );
         let mut install = vec![0.0f32; 64];
@@ -640,6 +656,7 @@ mod tests {
                 }),
                 main: Some(40_000.0),
                 hot,
+                memory: [None; MEMORY_CUES],
             },
         );
         stage.offer(
@@ -653,6 +670,7 @@ mod tests {
                 }),
                 main: Some(100.0),
                 hot: [None; 8],
+                memory: [None; MEMORY_CUES],
             },
         );
         let mut data = vec![0.0f32; 64];

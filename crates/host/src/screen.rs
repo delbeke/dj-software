@@ -19,7 +19,7 @@ use rtrb::RingBuffer;
 use serde::{Deserialize, Serialize};
 
 use crate::booth::{Output as DeckOutput, Prepared, Stage};
-use crate::library::{database_path, engine_grid};
+use crate::library::{database_path, engine_grid, memory_frames};
 use crate::midi::connect_first;
 use crate::output::Directed;
 use crate::ws::{accept_key, Client};
@@ -354,7 +354,7 @@ fn deck_index(path: &str) -> Option<usize> {
 }
 
 fn prepare(library: &Mutex<Library>, track_id: i64) -> Result<(Prepared, PathBuf), Reply> {
-    let (path, grid, main, hot) = {
+    let (path, grid, main, hot, memory) = {
         let library = library
             .lock()
             .map_err(|_| Reply::text(500, "Internal Server Error", "catalogue lock"))?;
@@ -380,7 +380,7 @@ fn prepare(library: &Mutex<Library>, track_id: i64) -> Result<(Prepared, PathBuf
             .map_err(|err| Reply::text(500, "Internal Server Error", &err.to_string()))?;
         let mut main = None;
         let mut hot = [None; 8];
-        for cue in cues {
+        for cue in &cues {
             match cue.kind {
                 CueKind::Main => main = Some(cue.position_frame),
                 CueKind::Hot(slot) => {
@@ -388,10 +388,12 @@ fn prepare(library: &Mutex<Library>, track_id: i64) -> Result<(Prepared, PathBuf
                         *place = Some(cue.position_frame);
                     }
                 }
+                // Packed below. This arm keeps a new kind from disappearing here.
                 CueKind::Memory => {}
             }
         }
-        (path, grid.as_ref().and_then(engine_grid), main, hot)
+        let memory = memory_frames(&cues);
+        (path, grid.as_ref().and_then(engine_grid), main, hot, memory)
     };
     let bytes =
         std::fs::read(&path).map_err(|_| Reply::text(404, "Not Found", "the file is missing"))?;
@@ -403,6 +405,7 @@ fn prepare(library: &Mutex<Library>, track_id: i64) -> Result<(Prepared, PathBuf
             grid,
             main,
             hot,
+            memory,
         },
         path,
     ))
@@ -846,6 +849,49 @@ mod tests {
     use dj_library::{CueKind, Grid, Library, TrackDraft};
 
     use super::*;
+
+    #[test]
+    fn loading_a_track_carries_its_memory_cues() {
+        let dir = std::env::temp_dir().join(format!("dj-memory-load-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let file = dir.join("marks.wav");
+        std::fs::write(&file, wav(&[0, 0, 0, 0])).unwrap();
+        let db = dir.join("library.sqlite");
+        let id = {
+            let mut library = Library::open(&db).unwrap();
+            let root = library.add_root(&dir).unwrap();
+            let id = library
+                .import(
+                    root,
+                    "marks.wav",
+                    TrackDraft {
+                        title: "Marks",
+                        artist: "Ada",
+                        album: "",
+                        duration_frames: Some(4),
+                        sample_rate: Some(48_000),
+                    },
+                )
+                .unwrap();
+            library.set_cue(id, CueKind::Memory, 30.0).unwrap();
+            library.set_cue(id, CueKind::Memory, 90.5).unwrap();
+            library.save_loop(id, 4.0, 8.0).unwrap();
+            id
+        };
+        let library = Mutex::new(Library::open(&db).unwrap());
+        let (prepared, _) = match prepare(&library, id) {
+            Ok(loaded) => loaded,
+            Err(reply) => panic!("load failed: {} {}", reply.status, reply.reason),
+        };
+        assert_eq!(prepared.memory[0], Some(30.0));
+        assert_eq!(prepared.memory[1], Some(90.5));
+        assert!(prepared.memory[2].is_none());
+        let loops = library.lock().unwrap().loops(id).unwrap();
+        assert_eq!(loops.len(), 1);
+        assert_eq!(loops[0].start_frame, 4.0);
+        assert_eq!(loops[0].end_frame, 8.0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn the_screen_reads_a_track_and_refuses_another_origin() {

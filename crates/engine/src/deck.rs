@@ -3,7 +3,7 @@
 //! every deck at once.
 
 use crate::audio::Audio;
-use crate::command::{Command, CueSlot, EqBand};
+use crate::command::{Command, CueSlot, EqBand, MEMORY_CUES};
 use crate::eq::Tone;
 use crate::grid::{BeatGrid, Quantize};
 use crate::keylock::KeyLock;
@@ -84,6 +84,8 @@ pub struct Deck {
     quantize: Quantize,
     main_cue: Option<f64>,
     hot_cues: [Option<f64>; HOT_CUES],
+    /// Exact frames, packed from index 0. Empty slots stay empty.
+    memory_cues: [Option<f64>; MEMORY_CUES],
     scheduled: Option<Scheduled>,
     following: bool,
     /// Isolator and filter. Built with the deck, so the callback does not allocate.
@@ -115,6 +117,7 @@ impl Deck {
             quantize: Quantize::default(),
             main_cue: None,
             hot_cues: [None; HOT_CUES],
+            memory_cues: [None; MEMORY_CUES],
             scheduled: None,
             following: false,
             tone: Tone::new(),
@@ -410,21 +413,27 @@ impl Deck {
         self.slip
     }
 
-    /// The stored source frame for `slot`. A hot cue index past the eighth pad is empty.
+    /// The stored source frame for `slot`. A hot cue past the eighth pad, or a
+    /// memory cue past [`MEMORY_CUES`], is empty.
     pub fn cue(&self, slot: CueSlot) -> Option<f64> {
         match slot {
             CueSlot::Main => self.main_cue,
             CueSlot::Hot(index) => self.hot_cues.get(index as usize).copied().flatten(),
+            CueSlot::Memory(index) => self.memory_cues.get(index as usize).copied().flatten(),
         }
     }
 
     /// The earliest stored cue strictly after `position`.
+    ///
+    /// Main, hot, and memory cues all count. Nothing ahead stays empty; the
+    /// search does not wrap.
     pub fn next_cue_after(&self, position: f64) -> Option<f64> {
         let mut best = None;
         for cue in self
             .main_cue
             .into_iter()
             .chain(self.hot_cues.into_iter().flatten())
+            .chain(self.memory_cues.into_iter().flatten())
         {
             if cue > position + 1e-6 {
                 best = Some(best.map_or(cue, |current: f64| current.min(cue)));
@@ -688,6 +697,11 @@ impl Deck {
                     *slot = Some(position);
                 }
             }
+            CueSlot::Memory(index) => {
+                if let Some(slot) = self.memory_cues.get_mut(index as usize) {
+                    *slot = Some(position);
+                }
+            }
         }
     }
 
@@ -696,6 +710,11 @@ impl Deck {
             CueSlot::Main => self.main_cue = None,
             CueSlot::Hot(index) => {
                 if let Some(slot) = self.hot_cues.get_mut(index as usize) {
+                    *slot = None;
+                }
+            }
+            CueSlot::Memory(index) => {
+                if let Some(slot) = self.memory_cues.get_mut(index as usize) {
                     *slot = None;
                 }
             }
@@ -998,7 +1017,7 @@ fn lerp(a: [f32; 2], b: [f32; 2], t: f32) -> [f32; 2] {
 mod tests {
     use super::*;
     use crate::audio::Audio;
-    use crate::command::CueSlot;
+    use crate::command::{CueSlot, MEMORY_CUES};
 
     #[test]
     fn a_restored_cue_keeps_the_exact_frame() {
@@ -1010,8 +1029,13 @@ mod tests {
         deck.restore_cue(CueSlot::Main, 12.25);
         deck.restore_cue(CueSlot::Hot(3), 40.0);
         deck.restore_cue(CueSlot::Hot(3), f64::NAN);
+        deck.restore_cue(CueSlot::Memory(1), 7.5);
+        deck.restore_cue(CueSlot::Memory(1), f64::NAN);
+        deck.restore_cue(CueSlot::Memory(MEMORY_CUES as u8), 9.0);
         assert_eq!(deck.cue(CueSlot::Main), Some(12.25));
         assert_eq!(deck.cue(CueSlot::Hot(3)), Some(40.0));
+        assert_eq!(deck.cue(CueSlot::Memory(1)), Some(7.5));
+        assert_eq!(deck.cue(CueSlot::Memory(0)), None);
         assert_eq!(deck.position_frames(), 0.0);
     }
 }

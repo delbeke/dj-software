@@ -89,6 +89,10 @@ fn commands_and_rendering_do_not_allocate() {
         engine.apply(1, Command::Sync);
         engine.apply(1, Command::SetTempo(1.04));
         engine.apply(1, Command::SetCue(CueSlot::Hot(0)));
+        engine.apply(1, Command::SetCue(CueSlot::Memory(0)));
+        engine.apply(1, Command::JumpCue(CueSlot::Memory(0)));
+        engine.apply(1, Command::ClearCue(CueSlot::Memory(0)));
+        engine.apply(1, Command::SetCue(CueSlot::Memory(u8::MAX)));
         for _ in 0..20 {
             engine.process(&mut buffer);
         }
