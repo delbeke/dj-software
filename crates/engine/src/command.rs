@@ -11,6 +11,15 @@ pub enum CueSlot {
     Hot(u8),
 }
 
+/// One band of the isolator. The splits are [`crate::crossover::LOW_HZ`] and
+/// [`crate::crossover::HIGH_HZ`], the same pair the coloured waveform uses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EqBand {
+    Low,
+    Mid,
+    High,
+}
+
 /// One change to apply at the start of the next audio buffer.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Command {
@@ -70,6 +79,15 @@ pub enum Command {
     SetCueMix(f32),
     /// Channel fader. `0` is silence, `1` is unity. Above 1 is still allowed.
     SetGain(f32),
+    /// Isolator gain for one band. `0` kills that band, `1` is unity, and
+    /// above 1 boosts. A value that is not a number is ignored. Negative
+    /// values stop at 0. All three bands at 1 leave the audio untouched.
+    /// The splits are [`crate::crossover::LOW_HZ`] and [`crate::crossover::HIGH_HZ`].
+    SetEq(EqBand, f32),
+    /// Filter position. `0` is a closed low-pass, `0.5` is bypass, `1` is a
+    /// closed high-pass. The cutoff moves with the position. A value that is
+    /// not a number is ignored. Values outside 0 to 1 stop at the ends.
+    SetFilter(f32),
     /// Snap settings. Through the engine this applies to every deck.
     SetQuantize(crate::Quantize),
 }

@@ -5,7 +5,7 @@ use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 use std::f64::consts::PI;
 
-use dj_engine::{Audio, BeatGrid, Command, CueSlot, Engine};
+use dj_engine::{Audio, BeatGrid, Command, CueSlot, Engine, EqBand};
 
 struct Counting;
 
@@ -96,6 +96,11 @@ fn commands_and_rendering_do_not_allocate() {
         engine.apply(1, Command::JumpCue(CueSlot::Hot(0)));
         engine.apply(1, Command::BeatJump(4.0));
         engine.apply(0, Command::SetCrossfader(0.3));
+        engine.apply(0, Command::SetEq(EqBand::Low, 0.0));
+        engine.apply(0, Command::SetEq(EqBand::Mid, 2.0));
+        engine.apply(0, Command::SetFilter(0.15));
+        engine.apply(1, Command::SetFilter(0.85));
+        engine.apply(1, Command::SetEq(EqBand::High, f32::NAN));
         engine.apply(9, Command::SetMasterCue(true));
         engine.apply(9, Command::SetCueMix(0.5));
         engine.apply(9, Command::SetCueMix(f32::NAN));

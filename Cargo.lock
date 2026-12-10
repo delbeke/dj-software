@@ -338,6 +338,7 @@ dependencies = [
 name = "dj-engine"
 version = "0.1.0"
 dependencies = [
+ "dj-protocol",
  "symphonia",
 ]
 

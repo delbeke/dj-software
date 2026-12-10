@@ -4,6 +4,9 @@
 //! transient. The body is the RMS of that same slice, which is the shape of
 //! the arrangement. A single peak across a whole section of a mastered track
 //! is almost always full scale, so the overview becomes a solid bar.
+//!
+//! Coloured bands are not in this picture yet. When they are, they split at
+//! `dj_protocol::crossover::LOW_HZ` and `HIGH_HZ`, the same pair the deck EQ uses.
 
 /// Slices stored per second of audio. Enough for the deck strip to show a
 /// few seconds around the playhead without going back to the file.

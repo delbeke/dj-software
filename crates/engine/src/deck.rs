@@ -3,7 +3,8 @@
 //! every deck at once.
 
 use crate::audio::Audio;
-use crate::command::{Command, CueSlot};
+use crate::command::{Command, CueSlot, EqBand};
+use crate::eq::Tone;
 use crate::grid::{BeatGrid, Quantize};
 use crate::keylock::KeyLock;
 
@@ -70,6 +71,8 @@ pub struct Deck {
     hot_cues: [Option<f64>; HOT_CUES],
     scheduled: Option<Scheduled>,
     following: bool,
+    /// Isolator and filter. Built with the deck, so the callback does not allocate.
+    tone: Tone,
 }
 
 impl Deck {
@@ -98,6 +101,7 @@ impl Deck {
             hot_cues: [None; HOT_CUES],
             scheduled: None,
             following: false,
+            tone: Tone::new(),
         }
     }
 
@@ -116,6 +120,7 @@ impl Deck {
         self.following = false;
         self.rate_bend = 1.0;
         self.key.reset();
+        self.tone.reset_state();
         previous
     }
 
@@ -162,12 +167,39 @@ impl Deck {
                 self.key.reset();
             }
             Command::ScratchRelease => self.scratch = None,
+            Command::SetEq(band, gain) => self.set_eq(band, gain),
+            Command::SetFilter(position) => self.set_filter(position),
             Command::SetCrossfader(_)
             | Command::SetMasterCue(_)
             | Command::SetCueMix(_)
             | Command::SetGain(_) => {}
             Command::SetQuantize(quantize) => self.quantize = quantize,
         }
+    }
+
+    /// Isolator gain for `band`. `0` kills the band and `1` is unity. Above 1
+    /// boosts. A value that is not a number is ignored. Negative values stop at 0.
+    /// All three bands at 1 leave the audio untouched. The splits are
+    /// [`crate::crossover::LOW_HZ`] and [`crate::crossover::HIGH_HZ`].
+    pub fn set_eq(&mut self, band: EqBand, gain: f32) {
+        self.tone.set_eq(band, gain);
+    }
+
+    /// Isolator gain for `band`. `1` until a command changes it.
+    pub fn eq(&self, band: EqBand) -> f32 {
+        self.tone.eq(band)
+    }
+
+    /// Filter position. `0` is a closed low-pass, `0.5` is bypass, `1` is a
+    /// closed high-pass. The cutoff moves with the position. A value that is
+    /// not a number is ignored. Values outside 0 to 1 stop at the ends.
+    pub fn set_filter(&mut self, position: f32) {
+        self.tone.set_filter(position);
+    }
+
+    /// Filter position. `0.5` until a command changes it.
+    pub fn filter(&self) -> f32 {
+        self.tone.filter()
     }
 
     /// Start moving at the fader tempo. Does nothing until a file is loaded.
@@ -395,6 +427,9 @@ impl Deck {
             output.fill([0.0, 0.0]);
             self.stretching = false;
             self.decay_gestures(output.len(), output_rate);
+            if output_rate != 0 {
+                self.tone.drain(output.len(), output_rate);
+            }
             return;
         }
 
@@ -409,6 +444,7 @@ impl Deck {
         }
         self.stretching = stretch;
         self.decay_gestures(output.len(), output_rate);
+        self.tone.apply(output, output_rate);
     }
 
     /// Jog ticks and platter speed fade when the wheel stops sending messages.
