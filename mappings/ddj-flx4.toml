@@ -8,8 +8,8 @@
 # channel = 1
 # number = 11
 # deck = 1             # omit for the crossfader
-# action = "play"      # play, cue, sync, sync-off, loop-in, loop-out,
-#                      # loop-exit, tempo, crossfader, jog-touch, jog-ticks
+# action = "play"      # play, cue, headphone-cue, sync, sync-off, loop-in,
+#                      # loop-out, loop-exit, tempo, crossfader, jog-touch, jog-ticks
 # edge = "press"       # press, release, or change
 # invert = true        # Pioneer tempo: up on the fader is slower
 # range = 0.08         # tempo throw, ±8% around 1.0
@@ -225,6 +225,23 @@ number = 19
 deck = 2
 action = "level"
 fine = 51
+
+# Left deck. Press adds the deck to the channel-cue sum. A second press
+# turns it off. The release is ignored.
+[[input]]
+message = "note"
+channel = 1
+number = 84
+deck = 1
+action = "headphone-cue"
+
+# Right deck. Same note as the left deck, on channel 2.
+[[input]]
+message = "note"
+channel = 2
+number = 84
+deck = 2
+action = "headphone-cue"
 
 # Left HIGH EQ is channel 1, CC 7 and CC 39. Fully left is 0, fully right is
 # 127 on both, and 12 o'clock is 64 and 0. Not bound: the engine has no EQ.

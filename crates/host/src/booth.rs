@@ -58,6 +58,7 @@ pub struct Stage {
     gain: [AtomicU64; DECKS],
     crossfader: AtomicU64,
     playing: AtomicU8,
+    headphone_cue: AtomicU8,
 }
 
 impl Stage {
@@ -85,6 +86,7 @@ impl Stage {
             gain: std::array::from_fn(|_| AtomicU64::new(1.0f64.to_bits())),
             crossfader: AtomicU64::new(0.5f64.to_bits()),
             playing: AtomicU8::new(0),
+            headphone_cue: AtomicU8::new(0),
         })
     }
 
@@ -166,6 +168,7 @@ impl Stage {
         let output_rate = self.output_rate.load(Ordering::Relaxed);
         let firing = engine.firing_cue();
         let mut playing = 0u8;
+        let mut cued = 0u8;
         for index in 0..DECKS {
             let Some(deck) = engine.deck(index) else {
                 continue;
@@ -204,10 +207,14 @@ impl Stage {
             if deck.is_playing() {
                 playing |= 1u8 << index;
             }
+            if engine.headphone_cue(index) {
+                cued |= 1u8 << index;
+            }
         }
         self.crossfader
             .store(f64::from(engine.crossfader()).to_bits(), Ordering::Relaxed);
         self.playing.store(playing, Ordering::Relaxed);
+        self.headphone_cue.store(cued, Ordering::Relaxed);
     }
 
     pub fn snapshot(&self) -> LiveState {
@@ -262,6 +269,15 @@ impl Stage {
             return false;
         };
         (self.playing.load(Ordering::Relaxed) & bit) != 0
+    }
+
+    /// Whether deck `deck` is in the channel-cue sum. The mapping reads this
+    /// so a second press turns that deck's headphone cue off.
+    pub fn headphone_cue(&self, deck: u8) -> bool {
+        let Some(bit) = 1u8.checked_shl(u32::from(deck)) else {
+            return false;
+        };
+        (self.headphone_cue.load(Ordering::Relaxed) & bit) != 0
     }
 
     /// Free files the callback has finished with. Never call this from the callback.
@@ -734,5 +750,33 @@ mod tests {
         assert_eq!(engine.master(), Some(0));
         service(&mut engine, &stage, &mut consumer, &mut data, 2);
         assert!(engine.master().is_none());
+    }
+
+    #[test]
+    fn a_headphone_cue_is_published_for_the_mapping() {
+        let stage = Stage::new();
+        let mut engine = Engine::new(48_000);
+        let (mut producer, mut consumer) = RingBuffer::<Directed>::new(8);
+        let mut data = vec![0.0f32; 64];
+        assert!(!stage.headphone_cue(0));
+        assert!(!stage.headphone_cue(1));
+        producer
+            .push(Directed {
+                deck: 1,
+                command: Command::SetHeadphoneCue(true),
+            })
+            .unwrap();
+        service(&mut engine, &stage, &mut consumer, &mut data, 2);
+        assert!(stage.headphone_cue(1));
+        assert!(!stage.headphone_cue(0));
+        assert!(engine.headphone_cue(1));
+        producer
+            .push(Directed {
+                deck: 1,
+                command: Command::SetHeadphoneCue(false),
+            })
+            .unwrap();
+        service(&mut engine, &stage, &mut consumer, &mut data, 2);
+        assert!(!stage.headphone_cue(1));
     }
 }

@@ -85,6 +85,7 @@ enum Action {
     JogTouch,
     JogTicks,
     HotCue,
+    HeadphoneCue,
 }
 
 #[derive(Debug, Deserialize)]
@@ -228,15 +229,17 @@ impl Action {
             "jog-touch" => Self::JogTouch,
             "jog-ticks" => Self::JogTicks,
             "hot-cue" => Self::HotCue,
+            "headphone-cue" => Self::HeadphoneCue,
             other => return Err(format!("unknown action \"{other}\"")),
         })
     }
 }
 
-struct Now<'a, P, T, G> {
+struct Now<'a, P, T, G, C> {
     playing: &'a P,
     tempo: &'a T,
     gain: &'a G,
+    headphone_cue: &'a C,
     crossfader: f64,
 }
 
@@ -269,14 +272,16 @@ impl Session {
         &self.map
     }
 
-    /// `playing` and `tempo` describe the engine right now. `tempo` is the
-    /// fader (1.0 is the recorded speed), not the scratch rate.
+    /// `playing`, `headphone_cue`, and `tempo` describe the engine right now.
+    /// `tempo` is the fader (1.0 is the recorded speed), not the scratch rate.
+    /// `headphone_cue` is whether that deck is already in the channel-cue sum.
     pub fn handle(
         &mut self,
         message: MidiMessage,
         playing: impl Fn(u8) -> bool,
         tempo: impl Fn(u8) -> f64,
         gain: impl Fn(u8) -> f64,
+        headphone_cue: impl Fn(u8) -> bool,
         crossfader: f64,
     ) -> Vec<Output> {
         let mut outputs = Vec::new();
@@ -289,6 +294,7 @@ impl Session {
                 playing: &playing,
                 tempo: &tempo,
                 gain: &gain,
+                headphone_cue: &headphone_cue,
                 crossfader,
             };
             if let Some(output) = self.fire(index, &bind, message, &now) {
@@ -317,7 +323,7 @@ impl Session {
         index: usize,
         bind: &Bind,
         message: MidiMessage,
-        now: &Now<impl Fn(u8) -> bool, impl Fn(u8) -> f64, impl Fn(u8) -> f64>,
+        now: &Now<impl Fn(u8) -> bool, impl Fn(u8) -> f64, impl Fn(u8) -> f64, impl Fn(u8) -> bool>,
     ) -> Option<Output> {
         let pressed = match message {
             MidiMessage::Note { velocity, .. } => velocity > 0,
@@ -336,6 +342,7 @@ impl Session {
         let command = match bind.action {
             Action::Play if (now.playing)(deck) => Command::Pause,
             Action::Play => Command::Play,
+            Action::HeadphoneCue => Command::SetHeadphoneCue(!(now.headphone_cue)(deck)),
             Action::Cue if (now.playing)(deck) => Command::JumpCue(CueSlot::Main),
             Action::Cue => Command::SetCue(CueSlot::Main),
             Action::HotCue if (now.playing)(deck) => Command::JumpCue(CueSlot::Hot(bind.slot)),
@@ -542,6 +549,7 @@ scale = 0.02
             |_| false,
             |_| 1.0,
             |_| 1.0,
+            |_| false,
             0.5,
         );
         assert_eq!(
@@ -560,6 +568,7 @@ scale = 0.02
             |_| false,
             |_| 1.0,
             |_| 1.0,
+            |_| false,
             0.5,
         );
         assert_eq!(
@@ -583,6 +592,7 @@ scale = 0.02
             |_| false,
             |_| 1.0,
             |_| 1.0,
+            |_| false,
             0.5,
         );
         assert!(quiet.is_empty(), "a fader parked at the end must not jump");
@@ -596,6 +606,7 @@ scale = 0.02
             |_| false,
             |_| 1.0,
             |_| 1.0,
+            |_| false,
             0.5,
         );
         let Output::Deck {
@@ -638,6 +649,7 @@ range = 0.08
             |_| false,
             |_| 1.0,
             |_| 1.0,
+            |_| false,
             0.5,
         );
         assert!(high.is_empty());
@@ -651,6 +663,7 @@ range = 0.08
             |_| false,
             |_| 1.0,
             |_| 1.0,
+            |_| false,
             0.5,
         );
         let _ = session.handle(
@@ -662,6 +675,7 @@ range = 0.08
             |_| false,
             |_| 1.0,
             |_| 1.0,
+            |_| false,
             0.5,
         );
         let _ = session.handle(
@@ -673,6 +687,7 @@ range = 0.08
             |_| false,
             |_| 1.0,
             |_| 1.0,
+            |_| false,
             0.5,
         );
         let full = session.handle(
@@ -684,6 +699,7 @@ range = 0.08
             |_| false,
             |_| 1.0,
             |_| 1.0,
+            |_| false,
             0.5,
         );
         let Output::Deck {
@@ -708,6 +724,7 @@ range = 0.08
             |_| true,
             |_| 1.0,
             |_| 1.0,
+            |_| false,
             0.5,
         );
         assert_eq!(
@@ -726,6 +743,7 @@ range = 0.08
             |_| true,
             |_| 1.0,
             |_| 1.0,
+            |_| false,
             0.5,
         );
         assert_eq!(
@@ -744,6 +762,7 @@ range = 0.08
             |_| true,
             |_| 1.0,
             |_| 1.0,
+            |_| false,
             0.5,
         );
         let nudge = session.handle(
@@ -755,6 +774,7 @@ range = 0.08
             |_| true,
             |_| 1.0,
             |_| 1.0,
+            |_| false,
             0.5,
         );
         assert_eq!(
@@ -778,6 +798,7 @@ range = 0.08
             |_| false,
             |_| 1.0,
             |_| 1.0,
+            |_| false,
             0.5,
         );
         assert_eq!(
@@ -795,5 +816,94 @@ range = 0.08
         let map = Map::parse(text).expect("flx4 map");
         assert!(map.matches_port("DDJ-FLX4"));
         assert!(!map.matches_port("Speakers"));
+    }
+
+    #[test]
+    fn flx4_headphone_cue_press_toggles_and_release_does_not() {
+        let text = include_str!("../../../mappings/ddj-flx4.toml");
+        let mut session = Session::new(Map::parse(text).unwrap());
+        let on = session.handle(
+            MidiMessage::Note {
+                channel: 0,
+                note: 84,
+                velocity: 127,
+            },
+            |_| false,
+            |_| 1.0,
+            |_| 1.0,
+            |_| false,
+            0.5,
+        );
+        assert_eq!(
+            on,
+            vec![Output::Deck {
+                deck: 0,
+                command: Command::SetHeadphoneCue(true)
+            }]
+        );
+        let release = session.handle(
+            MidiMessage::Note {
+                channel: 0,
+                note: 84,
+                velocity: 0,
+            },
+            |_| false,
+            |_| 1.0,
+            |_| 1.0,
+            |_| true,
+            0.5,
+        );
+        assert!(release.is_empty());
+        let off = session.handle(
+            MidiMessage::Note {
+                channel: 0,
+                note: 84,
+                velocity: 127,
+            },
+            |_| false,
+            |_| 1.0,
+            |_| 1.0,
+            |deck| deck == 0,
+            0.5,
+        );
+        assert_eq!(
+            off,
+            vec![Output::Deck {
+                deck: 0,
+                command: Command::SetHeadphoneCue(false)
+            }]
+        );
+        let right = session.handle(
+            MidiMessage::Note {
+                channel: 1,
+                note: 84,
+                velocity: 127,
+            },
+            |_| false,
+            |_| 1.0,
+            |_| 1.0,
+            |deck| deck == 0,
+            0.5,
+        );
+        assert_eq!(
+            right,
+            vec![Output::Deck {
+                deck: 1,
+                command: Command::SetHeadphoneCue(true)
+            }]
+        );
+        let right_release = session.handle(
+            MidiMessage::Note {
+                channel: 1,
+                note: 84,
+                velocity: 0,
+            },
+            |_| false,
+            |_| 1.0,
+            |_| 1.0,
+            |_| true,
+            0.5,
+        );
+        assert!(right_release.is_empty());
     }
 }

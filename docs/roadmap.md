@@ -203,7 +203,7 @@ Read from the device, then bind. Master cue is block 12. Loop roll and beat jump
 
 - [ ] EQ and the filter on the hardware knobs
 - [ ] The headphone cue-mix knob, read from the device and bound in the map
-- [ ] Headphone cue per deck on the hardware
+- [x] Headphone cue per deck on the hardware
 - [ ] Browse knob and load buttons
 - [ ] Beat loop, halve, and double on the pads, and the other pad modes read from the device
 - [ ] LEDs follow the engine
