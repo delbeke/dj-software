@@ -106,7 +106,7 @@ input {
 
 .library {
   display: grid;
-  grid-template-rows: auto minmax(0, 1fr);
+  grid-template-rows: auto auto minmax(0, 1fr);
   min-height: 0;
 }
 
@@ -114,11 +114,63 @@ input {
   display: flex;
   align-items: center;
   gap: 16px;
-  padding: 10px 16px;
-  border-bottom: 1px solid #2a2d34;
+  padding: 10px 16px 6px;
 }
 
-.library input {
+.playlists {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  padding: 0 12px 8px;
+  border-bottom: 1px solid #2a2d34;
+  overflow-x: auto;
+}
+
+.playlists button,
+.playlists select,
+.playlists input {
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  padding: 4px 8px;
+  font-size: 13px;
+  white-space: nowrap;
+}
+
+.playlists button[aria-pressed="true"] {
+  background: #1c2433;
+}
+
+.playlists button:disabled {
+  color: #5c616b;
+}
+
+.playlists select,
+.playlists input {
+  background: #12141a;
+  color: inherit;
+}
+
+.playlists select {
+  max-width: 14rem;
+}
+
+.playlists input {
+  width: 10rem;
+}
+
+.playlists .actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+  position: sticky;
+  right: 0;
+  background: #0e0f12;
+}
+
+.library header input {
   flex: 1;
   border: 0;
   background: transparent;

@@ -30,6 +30,8 @@ pub enum Error {
     Sqlite(rusqlite::Error),
     UnknownTrack(i64),
     UnknownPlaylist(i64),
+    EmptyPlaylist,
+    DuplicatePlaylist,
     HotCueSlot(u8),
     EmptyGrid,
     LoopOrder,
@@ -49,6 +51,8 @@ impl std::fmt::Display for Error {
             Error::Sqlite(err) => write!(f, "{err}"),
             Error::UnknownTrack(id) => write!(f, "no track {id}"),
             Error::UnknownPlaylist(id) => write!(f, "no playlist {id}"),
+            Error::EmptyPlaylist => write!(f, "a playlist needs a name"),
+            Error::DuplicatePlaylist => write!(f, "a playlist already has that name"),
             Error::HotCueSlot(slot) => write!(f, "hot cue slot {slot} is outside 0..8"),
             Error::EmptyGrid => write!(f, "a flexible grid needs at least one beat"),
             Error::LoopOrder => write!(f, "a loop ends after it starts"),
@@ -113,6 +117,13 @@ pub struct Placement {
     pub root_id: i64,
     pub relative_path: String,
     pub path: PathBuf,
+}
+
+/// A named list. Membership is ordered separately from the catalogue.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Playlist {
+    pub id: i64,
+    pub name: String,
 }
 
 /// A catalogue row for the screen. The waveform stays out of this, so a
@@ -737,35 +748,62 @@ impl Library {
         let rows = statement
             .query_map(
                 params![pattern, query.musical_key, query.min_bpm, query.max_bpm,],
-                |row| {
-                    Ok(BrowseHit {
-                        id: row.get(0)?,
-                        title: row.get(1)?,
-                        artist: row.get(2)?,
-                        album: row.get(3)?,
-                        musical_key: row.get(4)?,
-                        duration_frames: row.get(5)?,
-                        sample_rate: row.get(6)?,
-                        bpm: row.get(7)?,
-                    })
-                },
+                read_hit,
             )?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(rows)
     }
 
+    /// Store a playlist. The name is trimmed. A blank name is refused, and so
+    /// is a name already in the catalogue.
     pub fn create_playlist(&mut self, name: &str) -> Result<i64> {
-        let id = self.conn.query_row(
+        let name = name.trim();
+        if name.is_empty() {
+            return Err(Error::EmptyPlaylist);
+        }
+        match self.conn.query_row(
             "INSERT INTO playlists (name) VALUES (?1) RETURNING id",
             [name],
             |row| row.get(0),
-        )?;
-        Ok(id)
+        ) {
+            Ok(id) => Ok(id),
+            Err(rusqlite::Error::SqliteFailure(error, _))
+                if error.code == rusqlite::ErrorCode::ConstraintViolation =>
+            {
+                Err(Error::DuplicatePlaylist)
+            }
+            Err(err) => Err(err.into()),
+        }
     }
 
+    /// Every playlist, by name.
+    pub fn playlists(&self) -> Result<Vec<Playlist>> {
+        let mut statement = self
+            .conn
+            .prepare("SELECT id, name FROM playlists ORDER BY name, id")?;
+        let rows = statement
+            .query_map([], |row| {
+                Ok(Playlist {
+                    id: row.get(0)?,
+                    name: row.get(1)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    /// Append a track. A track that is already in the playlist stays where it is.
     pub fn add_to_playlist(&mut self, playlist_id: i64, track_id: i64) -> Result<()> {
         self.require_track(track_id)?;
         self.require_playlist(playlist_id)?;
+        let present: bool = self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM playlist_tracks WHERE playlist_id = ?1 AND track_id = ?2)",
+            params![playlist_id, track_id],
+            |row| row.get(0),
+        )?;
+        if present {
+            return Ok(());
+        }
         let position: i64 = self.conn.query_row(
             "SELECT COALESCE(MAX(position), -1) + 1 FROM playlist_tracks WHERE playlist_id = ?1",
             [playlist_id],
@@ -775,6 +813,25 @@ impl Library {
             "INSERT INTO playlist_tracks (playlist_id, position, track_id) VALUES (?1, ?2, ?3)",
             params![playlist_id, position, track_id],
         )?;
+        Ok(())
+    }
+
+    /// Take a track off a playlist. The track and its cues stay in the catalogue.
+    pub fn remove_from_playlist(&mut self, playlist_id: i64, track_id: i64) -> Result<()> {
+        self.require_track(track_id)?;
+        self.require_playlist(playlist_id)?;
+        self.conn.execute(
+            "DELETE FROM playlist_tracks WHERE playlist_id = ?1 AND track_id = ?2",
+            params![playlist_id, track_id],
+        )?;
+        Ok(())
+    }
+
+    /// Delete the playlist and its membership. Tracks and cues stay.
+    pub fn delete_playlist(&mut self, id: i64) -> Result<()> {
+        self.require_playlist(id)?;
+        self.conn
+            .execute("DELETE FROM playlists WHERE id = ?1", [id])?;
         Ok(())
     }
 
@@ -791,6 +848,26 @@ impl Library {
             .query_map([playlist_id], read_track)?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(tracks)
+    }
+
+    /// The same rows as [`Library::playlist`], without the waveform blob, in
+    /// the order tracks were added.
+    pub fn browse_playlist(&self, playlist_id: i64) -> Result<Vec<BrowseHit>> {
+        self.require_playlist(playlist_id)?;
+        let mut statement = self.conn.prepare(
+            "SELECT tracks.id, tracks.title, tracks.artist, tracks.album,
+                    tracks.musical_key, tracks.duration_frames, tracks.sample_rate,
+                    grids.bpm
+             FROM playlist_tracks
+             JOIN tracks ON tracks.id = playlist_tracks.track_id
+             LEFT JOIN grids ON grids.track_id = tracks.id
+             WHERE playlist_tracks.playlist_id = ?1
+             ORDER BY playlist_tracks.position, tracks.id",
+        )?;
+        let rows = statement
+            .query_map([playlist_id], read_hit)?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
     }
 
     fn require_track(&self, id: i64) -> Result<()> {
@@ -903,6 +980,19 @@ fn write_tags(tx: &rusqlite::Transaction<'_>, id: i64, draft: TrackDraft<'_>) ->
         ],
     )?;
     Ok(())
+}
+
+fn read_hit(row: &rusqlite::Row<'_>) -> rusqlite::Result<BrowseHit> {
+    Ok(BrowseHit {
+        id: row.get(0)?,
+        title: row.get(1)?,
+        artist: row.get(2)?,
+        album: row.get(3)?,
+        musical_key: row.get(4)?,
+        duration_frames: row.get(5)?,
+        sample_rate: row.get(6)?,
+        bpm: row.get(7)?,
+    })
 }
 
 fn read_track(row: &rusqlite::Row<'_>) -> rusqlite::Result<Track> {
@@ -1353,7 +1443,136 @@ mod tests {
             tracks.iter().map(|track| track.id).collect::<Vec<_>>(),
             vec![second, first]
         );
-        assert!(library.create_playlist("open").is_err());
+        assert!(matches!(
+            library.create_playlist("open"),
+            Err(Error::DuplicatePlaylist)
+        ));
+    }
+
+    #[test]
+    fn a_playlist_is_listed_and_removed_without_the_track() {
+        let music = Music::new();
+        music.write("a.wav", &[1, 0, 0, 0], "");
+        music.write("b.wav", &[0, 1, 0, 0], "");
+        let mut library = Library::memory().unwrap();
+        let first = imported(&mut library, &music, "a.wav", "One", "Ada");
+        let second = imported(&mut library, &music, "b.wav", "Two", "Bea");
+        library.set_cue(first, CueKind::Main, 12.25).unwrap();
+        library.set_cue(first, CueKind::Memory, 40.0).unwrap();
+        library.set_cue(second, CueKind::Hot(0), 8.0).unwrap();
+        library
+            .set_grid(
+                first,
+                &Grid::Fixed {
+                    bpm: 128.0,
+                    origin_frame: 0.0,
+                },
+            )
+            .unwrap();
+
+        assert!(matches!(
+            library.create_playlist("   "),
+            Err(Error::EmptyPlaylist)
+        ));
+        let friday = library.create_playlist("  Friday night  ").unwrap();
+        let warmup = library.create_playlist("Warmup").unwrap();
+        assert!(matches!(
+            library.create_playlist("Friday night"),
+            Err(Error::DuplicatePlaylist)
+        ));
+        assert_eq!(
+            library.playlists().unwrap(),
+            vec![
+                Playlist {
+                    id: friday,
+                    name: "Friday night".into(),
+                },
+                Playlist {
+                    id: warmup,
+                    name: "Warmup".into(),
+                },
+            ]
+        );
+
+        library.add_to_playlist(friday, second).unwrap();
+        library.add_to_playlist(friday, first).unwrap();
+        library.add_to_playlist(friday, second).unwrap();
+        let listed = library.browse_playlist(friday).unwrap();
+        assert_eq!(
+            listed.iter().map(|hit| hit.id).collect::<Vec<_>>(),
+            vec![second, first]
+        );
+        assert_eq!(listed[1].title, "One");
+        assert_eq!(listed[1].bpm, Some(128.0));
+        assert_eq!(
+            library
+                .playlist(friday)
+                .unwrap()
+                .iter()
+                .map(|track| track.id)
+                .collect::<Vec<_>>(),
+            vec![second, first]
+        );
+
+        library.remove_from_playlist(friday, second).unwrap();
+        assert_eq!(
+            library
+                .browse_playlist(friday)
+                .unwrap()
+                .iter()
+                .map(|hit| hit.id)
+                .collect::<Vec<_>>(),
+            vec![first]
+        );
+        assert_eq!(library.track(second).unwrap().unwrap().title, "Two");
+        assert_eq!(
+            library
+                .cues(second)
+                .unwrap()
+                .iter()
+                .find(|cue| cue.kind == CueKind::Hot(0))
+                .map(|cue| cue.position_frame),
+            Some(8.0)
+        );
+
+        library.delete_playlist(friday).unwrap();
+        assert_eq!(library.playlists().unwrap().len(), 1);
+        assert!(library
+            .playlists()
+            .unwrap()
+            .iter()
+            .all(|row| row.id != friday));
+        assert!(matches!(
+            library.playlist(friday),
+            Err(Error::UnknownPlaylist(_))
+        ));
+        assert!(matches!(
+            library.browse_playlist(friday),
+            Err(Error::UnknownPlaylist(_))
+        ));
+        assert!(matches!(
+            library.delete_playlist(friday),
+            Err(Error::UnknownPlaylist(_))
+        ));
+        assert_eq!(library.track(first).unwrap().unwrap().title, "One");
+        assert_eq!(library.track(second).unwrap().unwrap().title, "Two");
+        let cues = library.cues(first).unwrap();
+        assert_eq!(
+            cues.iter()
+                .find(|cue| cue.kind == CueKind::Main)
+                .map(|cue| cue.position_frame),
+            Some(12.25)
+        );
+        assert_eq!(
+            cues.iter()
+                .find(|cue| cue.kind == CueKind::Memory)
+                .map(|cue| cue.position_frame),
+            Some(40.0)
+        );
+        let Grid::Fixed { bpm, .. } = library.grid(first).unwrap().unwrap() else {
+            panic!("the grid stays with the track");
+        };
+        assert!((bpm - 128.0).abs() < 1e-9);
     }
 
     #[test]

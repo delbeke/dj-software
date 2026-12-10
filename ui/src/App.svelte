@@ -1,12 +1,20 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import {
+    addToPlaylist,
+    CatalogueError,
+    createPlaylist,
+    deletePlaylist,
+    listPlaylists,
     loadDeck,
     loadTrack,
+    playlistTracks,
+    removeFromPlaylist,
     searchTracks,
     watchDecks,
     type DeckLive,
     type LoadedTrack,
+    type PlaylistSummary,
     type TrackRow,
   } from "./lib/api";
   import Deck from "./lib/Deck.svelte";
@@ -17,9 +25,17 @@
   let query = $state("");
   let rows = $state<TrackRow[]>([]);
   let status = $state("Opening the catalogue…");
+  let notice = $state("");
   let hostDown = $state(false);
   let acceptEmpty = false;
   let selectedId = $state<number | null>(null);
+  let playlists = $state<PlaylistSummary[]>([]);
+  let openPlaylist = $state<number | null>(null);
+  let addTo = $state<number | null>(null);
+  let naming = $state(false);
+  let playlistName = $state("");
+  let nameField = $state<HTMLInputElement | null>(null);
+  let savingPlaylist = false;
   let decks = $state<(LoadedTrack | null)[]>([null, null]);
   let revision = 0;
   const shown: (number | null)[] = [null, null];
@@ -46,22 +62,115 @@
 
   let refreshToken = 0;
 
-  async function refresh(text: string) {
+  function narrow(found: TrackRow[], text: string, playlistId: number | null): TrackRow[] {
+    if (playlistId == null) return found;
+    const needle = text.trim().toLowerCase();
+    if (!needle) return found;
+    return found.filter((row) =>
+      [row.title, row.artist, row.album].some((part) => part.toLowerCase().includes(needle)),
+    );
+  }
+
+  async function refresh(text: string, playlistId: number | null) {
     const token = ++refreshToken;
     try {
-      const found = await searchTracks(text);
+      const [found, lists] = await Promise.all([
+        playlistId == null ? searchTracks(text) : playlistTracks(playlistId),
+        listPlaylists(),
+      ]);
       if (token !== refreshToken) return;
       const returning = hostDown;
-      rows = found;
-      if (!found.some((row) => row.id === selectedId)) {
-        selectedId = found[0]?.id ?? null;
+      const shownRows = narrow(found, text, playlistId);
+      rows = shownRows;
+      playlists = lists;
+      if (addTo == null || !lists.some((playlist) => playlist.id === addTo)) {
+        addTo = lists[0]?.id ?? null;
+      }
+      if (!shownRows.some((row) => row.id === selectedId)) {
+        selectedId = shownRows[0]?.id ?? null;
       }
       hostDown = false;
+      notice = "";
       if (returning) acceptEmpty = true;
-      status = found.length === 0 ? "Nothing matches." : "";
-    } catch {
+      if (shownRows.length === 0) {
+        status =
+          playlistId != null && text.trim() === "" ? "This playlist is empty." : "Nothing matches.";
+      } else {
+        status = "";
+      }
+    } catch (error) {
       if (token !== refreshToken) return;
+      if (playlistId != null && error instanceof CatalogueError && error.status === 404) {
+        openPlaylist = null;
+        return;
+      }
       hostDown = true;
+    }
+  }
+
+  function onNameKey(event: KeyboardEvent) {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      void commitPlaylist();
+    } else if (event.key === "Escape") {
+      event.preventDefault();
+      naming = false;
+      playlistName = "";
+    }
+  }
+
+  async function commitPlaylist() {
+    const name = playlistName.trim();
+    if (!name || savingPlaylist) return;
+    savingPlaylist = true;
+    try {
+      const created = await createPlaylist(name);
+      naming = false;
+      playlistName = "";
+      openPlaylist = created.id;
+      notice = "";
+      await refresh(query, created.id);
+    } catch (error) {
+      notice =
+        error instanceof CatalogueError && error.status === 409
+          ? "A playlist already has that name."
+          : "That playlist could not be saved.";
+    } finally {
+      savingPlaylist = false;
+    }
+  }
+
+  async function addSelected() {
+    if (selectedId == null || addTo == null) return;
+    try {
+      await addToPlaylist(addTo, selectedId);
+      notice = "";
+    } catch {
+      notice = "That track could not be added.";
+    }
+  }
+
+  async function removeSelected() {
+    if (selectedId == null || openPlaylist == null) return;
+    const playlistId = openPlaylist;
+    try {
+      await removeFromPlaylist(playlistId, selectedId);
+      notice = "";
+      await refresh(query, playlistId);
+    } catch {
+      notice = "That track could not be removed.";
+    }
+  }
+
+  async function deleteOpen() {
+    if (openPlaylist == null) return;
+    try {
+      await deletePlaylist(openPlaylist);
+      openPlaylist = null;
+      notice = "";
+      await refresh(query, null);
+    } catch {
+      notice = "That playlist could not be deleted.";
     }
   }
 
@@ -117,6 +226,9 @@
   }
 
   function onKey(event: KeyboardEvent) {
+    if (event.target instanceof HTMLInputElement && event.target.dataset.playlistName != null) {
+      return;
+    }
     const typing = event.target instanceof HTMLInputElement;
     if (event.key === "ArrowDown") {
       event.preventDefault();
@@ -137,9 +249,14 @@
   }
 
   $effect(() => {
+    if (naming) nameField?.focus();
+  });
+
+  $effect(() => {
     const text = query;
+    const playlistId = openPlaylist;
     const handle = setTimeout(() => {
-      void refresh(text);
+      void refresh(text, playlistId);
     }, 120);
     return () => clearTimeout(handle);
   });
@@ -147,7 +264,7 @@
   $effect(() => {
     if (!hostDown) return;
     const handle = setInterval(() => {
-      void refresh(query);
+      void refresh(query, openPlaylist);
     }, 1000);
     return () => clearInterval(handle);
   });
@@ -175,7 +292,7 @@
         }
         revision = 0;
         if (hostDown) acceptEmpty = true;
-        void refresh(query);
+        void refresh(query, openPlaylist);
       },
     );
     return () => {
@@ -198,16 +315,78 @@
         aria-label="Search"
         spellcheck="false"
       />
-      <span class="hint" class:down={hostDown && rows.length > 0}>
-        {hostDown && rows.length > 0 ? hostDownMessage : "Ctrl+1 deck 1 · Ctrl+2 deck 2"}
+      <span class="hint" class:down={(hostDown && rows.length > 0) || notice !== ""}>
+        {hostDown && rows.length > 0
+          ? hostDownMessage
+          : notice || "Ctrl+1 deck 1 · Ctrl+2 deck 2"}
       </span>
     </header>
-    <Library
-      {rows}
-      {selectedId}
-      status={hostDown && rows.length === 0 ? hostDownMessage : status}
-      onselect={(id) => (selectedId = id)}
-      onload={(row) => void assign(0, row)}
-    />
+    <div class="playlists" role="group" aria-label="Playlists">
+      <button
+        type="button"
+        aria-pressed={openPlaylist == null}
+        aria-label="All tracks"
+        onclick={() => (openPlaylist = null)}
+      >All</button>
+      {#each playlists as playlist (playlist.id)}
+        <button
+          type="button"
+          aria-pressed={openPlaylist === playlist.id}
+          onclick={() => (openPlaylist = playlist.id)}
+        >{playlist.name}</button>
+      {/each}
+      {#if naming}
+        <input
+          name="playlist"
+          data-playlist-name=""
+          bind:this={nameField}
+          bind:value={playlistName}
+          placeholder="Name"
+          aria-label="Playlist name"
+          spellcheck="false"
+          onkeydown={onNameKey}
+        />
+      {:else}
+        <button type="button" onclick={() => (naming = true)}>New</button>
+      {/if}
+      <div class="actions">
+        {#if openPlaylist == null && playlists.length > 0}
+          <select
+            aria-label="Playlist to add to"
+            value={addTo == null ? "" : String(addTo)}
+            onchange={(event) => {
+              const value = event.currentTarget.value;
+              addTo = value === "" ? null : Number(value);
+            }}
+          >
+            {#each playlists as playlist (playlist.id)}
+              <option value={String(playlist.id)}>{playlist.name}</option>
+            {/each}
+          </select>
+          <button type="button" onclick={() => void addSelected()} disabled={selectedId == null || addTo == null}>
+            Add
+          </button>
+        {:else if openPlaylist != null}
+          <button
+            type="button"
+            aria-label="Remove from playlist"
+            onclick={() => void removeSelected()}
+            disabled={selectedId == null}
+          >Remove</button>
+          <button type="button" aria-label="Delete playlist" onclick={() => void deleteOpen()}>
+            Delete
+          </button>
+        {/if}
+      </div>
+    </div>
+    {#key openPlaylist ?? "all"}
+      <Library
+        {rows}
+        {selectedId}
+        status={hostDown && rows.length === 0 ? hostDownMessage : status}
+        onselect={(id) => (selectedId = id)}
+        onload={(row) => void assign(0, row)}
+      />
+    {/key}
   </section>
 </div>
