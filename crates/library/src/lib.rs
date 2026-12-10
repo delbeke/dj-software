@@ -1432,6 +1432,94 @@ mod tests {
         let replacement = library.track_at(root, "ada/one.wav").unwrap().unwrap();
         assert_ne!(replacement, id);
         assert_eq!(library.cues(id).unwrap()[0].position_frame, 12.25);
+        assert_eq!(third.removed, 0);
+    }
+
+    #[test]
+    fn a_scan_drops_a_missing_location_and_keeps_the_cues() {
+        let music = Music::new();
+        music.write("ada/one.wav", &[1, 2, 3, 4], "Ada");
+        music.write("copies/one.wav", &[1, 2, 3, 4], "Bea");
+        music.write("solo.wav", &[5, 6, 7, 8], "");
+        let mut library = Library::memory().unwrap();
+        let root = library.add_root(&music.dir).unwrap();
+        let first = library.scan(root).unwrap();
+        assert_eq!(first.added, 3);
+        assert_eq!(first.removed, 0);
+
+        let shared = library.track_at(root, "ada/one.wav").unwrap().unwrap();
+        assert_eq!(
+            library.track_at(root, "copies/one.wav").unwrap(),
+            Some(shared)
+        );
+        let solo = library.track_at(root, "solo.wav").unwrap().unwrap();
+        assert_ne!(solo, shared);
+        library.set_cue(shared, CueKind::Main, 12.25).unwrap();
+        library.set_cue(solo, CueKind::Hot(3), 40.0).unwrap();
+        library.save_loop(shared, 10.0, 20.0).unwrap();
+        library.save_loop(solo, 1.0, 2.0).unwrap();
+        library
+            .set_grid(
+                shared,
+                &Grid::Fixed {
+                    bpm: 128.0,
+                    origin_frame: 4.0,
+                },
+            )
+            .unwrap();
+        library
+            .set_grid(
+                solo,
+                &Grid::Fixed {
+                    bpm: 140.0,
+                    origin_frame: 8.0,
+                },
+            )
+            .unwrap();
+
+        std::fs::remove_file(music.dir.join("ada").join("one.wav")).unwrap();
+        std::fs::remove_file(music.dir.join("solo.wav")).unwrap();
+        let report = library.scan(root).unwrap();
+        assert_eq!(report.removed, 2);
+        assert_eq!(report.unchanged, 1);
+        assert_eq!(report.added, 0);
+        assert_eq!(report.updated, 0);
+
+        assert!(library.track_at(root, "ada/one.wav").unwrap().is_none());
+        let kept = library.placements(shared).unwrap();
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].relative_path, "copies/one.wav");
+        assert_eq!(library.cues(shared).unwrap()[0].position_frame, 12.25);
+        assert_eq!(library.loops(shared).unwrap()[0].start_frame, 10.0);
+        assert_eq!(
+            library.grid(shared).unwrap(),
+            Some(Grid::Fixed {
+                bpm: 128.0,
+                origin_frame: 4.0,
+            })
+        );
+
+        assert!(library.track(solo).unwrap().is_some());
+        assert!(library.placements(solo).unwrap().is_empty());
+        assert_eq!(library.cues(solo).unwrap()[0].position_frame, 40.0);
+        assert_eq!(library.cues(solo).unwrap()[0].kind, CueKind::Hot(3));
+        assert_eq!(library.loops(solo).unwrap()[0].end_frame, 2.0);
+        assert_eq!(
+            library.grid(solo).unwrap(),
+            Some(Grid::Fixed {
+                bpm: 140.0,
+                origin_frame: 8.0,
+            })
+        );
+
+        music.write("renamed.wav", &[5, 6, 7, 8], "later");
+        let again = library.scan(root).unwrap();
+        assert_eq!(again.added, 1);
+        assert_eq!(again.removed, 0);
+        assert_eq!(library.track_at(root, "renamed.wav").unwrap(), Some(solo));
+        assert_eq!(library.cues(solo).unwrap()[0].position_frame, 40.0);
+        assert_eq!(library.placements(solo).unwrap().len(), 1);
+        assert_eq!(library.placements(shared).unwrap().len(), 1);
     }
 
     fn info_wav(samples: &[i16], title: &str, artist: &str, album: &str) -> Vec<u8> {
