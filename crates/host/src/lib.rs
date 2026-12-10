@@ -25,7 +25,7 @@ use rtrb::RingBuffer;
 pub use library::{analyse as library_analyse, list as library_list, scan as library_scan};
 pub use midi::{listen, print_midi_inputs};
 pub use mix::mix;
-pub use output::render_callback;
+pub use output::{render_callback, render_engine, Directed};
 pub use screen::{serve as serve_screen, ScreenOptions};
 
 pub const USAGE: &str = "\

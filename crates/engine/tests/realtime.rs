@@ -96,6 +96,10 @@ fn commands_and_rendering_do_not_allocate() {
         engine.apply(1, Command::JumpCue(CueSlot::Hot(0)));
         engine.apply(1, Command::BeatJump(4.0));
         engine.apply(0, Command::SetCrossfader(0.3));
+        engine.apply(9, Command::SetMasterCue(true));
+        engine.apply(9, Command::SetCueMix(0.5));
+        engine.apply(9, Command::SetCueMix(f32::NAN));
+        engine.apply(9, Command::SetMasterCue(false));
         for _ in 0..20 {
             engine.process(&mut buffer);
         }

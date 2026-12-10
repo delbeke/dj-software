@@ -25,6 +25,10 @@ pub struct Engine {
     gains: Vec<f32>,
     /// 0 is all deck 0, 1 is all deck 1. Ignored when there is only one deck.
     crossfader: f32,
+    /// Headphone cue mix. 0 is channel cues, 1 is the gated master.
+    cue_mix: f32,
+    /// Headphone master-cue button. Gates the master sum into the cue mix.
+    master_cue: bool,
     output_rate: u32,
     quantize: Quantize,
     master: Option<usize>,
@@ -58,6 +62,8 @@ impl Engine {
             gains: vec![1.0; count],
             decks,
             crossfader: 0.5,
+            cue_mix: 0.0,
+            master_cue: false,
             output_rate,
             quantize: Quantize::default(),
             master: None,
@@ -101,6 +107,32 @@ impl Engine {
 
     pub fn crossfader(&self) -> f32 {
         self.crossfader
+    }
+
+    /// Headphone cue mix. `0` is channel cues only and `1` is the gated master.
+    /// Channel cues are silence until a per-deck cue exists. The master-cue
+    /// button gates the master sum, so this fraction reaches the headphones
+    /// only while that button is on. A value that is not a number is ignored.
+    pub fn set_cue_mix(&mut self, position: f32) {
+        if position.is_finite() {
+            self.cue_mix = position.clamp(0.0, 1.0);
+        }
+    }
+
+    /// Headphone cue mix. `0` is channel cues, `1` is the gated master.
+    pub fn cue_mix(&self) -> f32 {
+        self.cue_mix
+    }
+
+    /// Headphone master-cue button. On gates the master sum into the cue mix.
+    /// Off leaves the headphones silent at every cue-mix position.
+    pub fn set_master_cue(&mut self, enabled: bool) {
+        self.master_cue = enabled;
+    }
+
+    /// Whether the master-cue button is gating the master sum into the headphones.
+    pub fn master_cue(&self) -> bool {
+        self.master_cue
     }
 
     /// Choose the sync leader. An index past the last deck clears it.
@@ -148,6 +180,14 @@ impl Engine {
     pub fn apply(&mut self, deck: usize, command: Command) {
         if let Command::SetCrossfader(position) = command {
             self.set_crossfader(position);
+            return;
+        }
+        if let Command::SetMasterCue(enabled) = command {
+            self.set_master_cue(enabled);
+            return;
+        }
+        if let Command::SetCueMix(position) = command {
+            self.set_cue_mix(position);
             return;
         }
         if let Command::SetGain(gain) = command {
