@@ -441,6 +441,7 @@ fn attach_midi(
             |deck| stage.playing(deck),
             |deck| stage.tempo(deck),
             |deck| stage.gain(deck),
+            |deck| stage.headphone_cue(deck),
             stage.crossfader(),
         );
         for output in outputs {

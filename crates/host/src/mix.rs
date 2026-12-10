@@ -26,6 +26,7 @@ struct Live {
     position: [AtomicU64; 2],
     crossfader: AtomicU64,
     playing: AtomicU8,
+    headphone_cue: AtomicU8,
 }
 
 impl Live {
@@ -42,11 +43,13 @@ impl Live {
             position: [AtomicU64::new(0), AtomicU64::new(0)],
             crossfader: AtomicU64::new(0.5f64.to_bits()),
             playing: AtomicU8::new(0),
+            headphone_cue: AtomicU8::new(0),
         }
     }
 
     fn publish(&self, engine: &Engine) {
         let mut playing = 0u8;
+        let mut cued = 0u8;
         for index in 0..2 {
             let Some(deck) = engine.deck(index) else {
                 continue;
@@ -57,10 +60,14 @@ impl Live {
             if deck.is_playing() {
                 playing |= 1u8 << index;
             }
+            if engine.headphone_cue(index) {
+                cued |= 1u8 << index;
+            }
         }
         self.crossfader
             .store(f64::from(engine.crossfader()).to_bits(), Ordering::Relaxed);
         self.playing.store(playing, Ordering::Relaxed);
+        self.headphone_cue.store(cued, Ordering::Relaxed);
     }
 
     fn tempo(&self, deck: u8) -> f64 {
@@ -93,6 +100,13 @@ impl Live {
             return false;
         };
         (self.playing.load(Ordering::Relaxed) & bit) != 0
+    }
+
+    fn headphone_cue(&self, deck: u8) -> bool {
+        let Some(bit) = 1u8.checked_shl(u32::from(deck)) else {
+            return false;
+        };
+        (self.headphone_cue.load(Ordering::Relaxed) & bit) != 0
     }
 }
 
@@ -148,6 +162,7 @@ pub fn mix(options: &MixOptions) -> Result<(), HostError> {
                 |deck| published.playing(deck),
                 |deck| published.tempo(deck),
                 |deck| published.gain(deck),
+                |deck| published.headphone_cue(deck),
                 published.crossfader(),
             );
             for output in outputs {
@@ -258,4 +273,22 @@ fn load_file(path: &Path) -> Result<Loaded, HostError> {
     let audio = decode(&bytes).map_err(HostError::Decode)?;
     let sample_rate = audio.sample_rate;
     Ok(Loaded { audio, sample_rate })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_headphone_cue_is_published_for_the_mapping() {
+        let live = Live::new();
+        let mut engine = Engine::new(48_000);
+        engine.apply(1, Command::SetHeadphoneCue(true));
+        live.publish(&engine);
+        assert!(live.headphone_cue(1));
+        assert!(!live.headphone_cue(0));
+        engine.apply(1, Command::SetHeadphoneCue(false));
+        live.publish(&engine);
+        assert!(!live.headphone_cue(1));
+    }
 }
