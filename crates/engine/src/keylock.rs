@@ -22,6 +22,9 @@ pub struct KeyLock {
     hop_at: usize,
     hop_ready: bool,
     primed: bool,
+    /// Source frame where the current grain started. The reads for that grain
+    /// run ahead of this by the window and the phase search.
+    grain_at: Option<f64>,
 }
 
 impl KeyLock {
@@ -39,6 +42,7 @@ impl KeyLock {
             hop_at: 0,
             hop_ready: false,
             primed: false,
+            grain_at: None,
         }
     }
 
@@ -49,6 +53,15 @@ impl KeyLock {
         self.hop_at = 0;
         self.hop_ready = false;
         self.primed = false;
+        self.grain_at = None;
+    }
+
+    /// Furthest source frame the current grain may have read, including the
+    /// phase-search window. Empty before the first grain and after a reset.
+    /// A loop edit still past this point has not entered the grain.
+    pub fn fed_through(&self) -> Option<f64> {
+        self.grain_at
+            .map(|at| at + (SEARCH as f64) + (WIN as f64) - 1.0)
     }
 
     /// Write `output` at the original pitch. `start` is the source frame of
@@ -78,6 +91,7 @@ impl KeyLock {
     }
 
     fn build_hop(&mut self, at: f64, read_at: &mut impl FnMut(f64) -> [f32; 2]) {
+        self.grain_at = Some(at);
         let offset = if self.primed {
             self.search(at, read_at)
         } else {

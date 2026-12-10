@@ -55,6 +55,14 @@ pub enum Command {
     /// [`Command::LoopRoll`], and that one still ends on
     /// [`Command::LoopRollRelease`].
     BeatLoop(f64),
+    /// Halve the active loop. The in point stays and the out point moves to
+    /// the midpoint. Nothing happens when no loop is on. A change still ahead
+    /// of the playhead does not seek and does not reset the stretcher.
+    LoopHalve,
+    /// Double the active loop. The in point stays and the out point moves out
+    /// by the current length. A result past the end of the file is refused.
+    /// A change still ahead of the playhead does not reset the stretcher.
+    LoopDouble,
     /// Move by this many beats on the grid. Positive is later in the track.
     BeatJump(f64),
     /// Follow the master: one phase seek, then a small bend. The engine

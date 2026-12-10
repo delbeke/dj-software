@@ -310,6 +310,130 @@ fn a_beat_loop_keeps_its_length_and_a_roll_cannot_undo_it() {
 }
 
 #[test]
+fn halve_and_double_move_only_the_out_point() {
+    let rate = 48_000u32;
+    let beat = rate as f64 * 60.0 / 120.0;
+    let mut deck = Deck::new();
+    deck.load(tone(440.0, rate, rate * 8));
+    deck.set_grid(Some(grid(120.0)));
+    deck.play();
+    deck.apply(Command::BeatLoop(4.0));
+    let (start, end) = deck.loop_region().expect("four beats latch");
+    assert!((end - start - beat * 4.0).abs() < 1e-6);
+
+    // Second half of a beat, still in the first half of the loop. Double is a
+    // change the playhead has not reached, so it must not wait for the beat.
+    deck.seek_frames(start + beat * 1.7);
+    let position = deck.position_frames();
+    deck.apply(Command::LoopDouble);
+    let (doubled_start, doubled_end) = deck.loop_region().expect("double keeps the loop");
+    assert!(
+        (doubled_start - start).abs() < 1e-6,
+        "start {doubled_start}"
+    );
+    assert!(
+        (doubled_end - start - beat * 8.0).abs() < 1e-6,
+        "end {doubled_end}"
+    );
+    assert!((deck.position_frames() - position).abs() < 1e-6);
+    assert!(!deck.is_rolling());
+
+    deck.apply(Command::LoopHalve);
+    let (halved_start, halved_end) = deck.loop_region().expect("halve keeps the loop");
+    assert!((halved_start - start).abs() < 1e-6);
+    assert!(
+        (halved_end - end).abs() < 1e-6,
+        "halve should undo the double, end {halved_end}"
+    );
+    assert!((deck.position_frames() - position).abs() < 1e-6);
+
+    // Already past the new out point: wrap in now, not on the next beat.
+    deck.seek_frames(start + beat * 3.2);
+    let landed = deck.position_frames();
+    deck.apply(Command::LoopHalve);
+    let (wrapped_start, wrapped_end) = deck.loop_region().expect("the halved loop stays on");
+    assert!((wrapped_end - start - beat * 2.0).abs() < 1e-6);
+    let wrapped = deck.position_frames();
+    assert!(
+        wrapped >= wrapped_start && wrapped < wrapped_end,
+        "playhead {wrapped} stayed outside {wrapped_start}..{wrapped_end}"
+    );
+    let overshoot = landed - wrapped_end;
+    assert!(
+        (wrapped - (wrapped_start + overshoot)).abs() < 1e-6,
+        "wrapped to {wrapped}, expected {}",
+        wrapped_start + overshoot
+    );
+
+    // A double that would run off the file is refused.
+    let mut short = Deck::new();
+    short.load(tone(440.0, rate, (beat * 4.0) as u32));
+    short.set_grid(Some(grid(120.0)));
+    short.apply(Command::BeatLoop(4.0));
+    let full = short.loop_region();
+    short.apply(Command::LoopDouble);
+    assert_eq!(short.loop_region(), full);
+
+    // No active loop: nothing starts, and a pending in point stays put.
+    let mut idle = Deck::new();
+    idle.load(tone(440.0, rate, rate));
+    idle.seek_frames(1_000.0);
+    idle.apply(Command::LoopIn);
+    idle.apply(Command::LoopHalve);
+    idle.apply(Command::LoopDouble);
+    assert!(idle.loop_region().is_none());
+    idle.seek_frames(5_000.0);
+    idle.apply(Command::LoopOut);
+    assert_eq!(idle.loop_region(), Some((1_000.0, 5_000.0)));
+
+    // A roll stays a hold. Halving it does not latch, and release still returns.
+    let mut rolling = Deck::new();
+    rolling.load(tone(440.0, rate, rate * 8));
+    rolling.set_grid(Some(grid(120.0)));
+    rolling.play();
+    rolling.apply(Command::LoopRoll(4.0));
+    let slip = rolling
+        .slip_position()
+        .expect("a roll keeps a slip playhead");
+    rolling.apply(Command::LoopHalve);
+    assert!(
+        rolling.is_rolling(),
+        "halve must not turn a roll into a latch"
+    );
+    assert_eq!(rolling.slip_position(), Some(slip));
+    let (roll_start, roll_end) = rolling.loop_region().expect("the roll is still on");
+    assert!((roll_end - roll_start - beat * 2.0).abs() < 1e-6);
+    rolling.apply(Command::LoopRollRelease);
+    assert!(!rolling.is_rolling());
+    assert!(
+        rolling.loop_region().is_none(),
+        "releasing the roll left the halved loop on"
+    );
+    assert!(
+        (rolling.position_frames() - slip).abs() < 1e-6,
+        "position {}",
+        rolling.position_frames()
+    );
+
+    // The same commands through the engine, which is what the callback drains.
+    let mut engine = Engine::new(rate);
+    engine.deck_mut(0).unwrap().load(tone(440.0, rate, rate));
+    assert!(engine.deck_mut(0).unwrap().set_loop(1_000.0, 9_000.0));
+    engine.apply(0, Command::LoopHalve);
+    assert_eq!(
+        engine.deck(0).unwrap().loop_region(),
+        Some((1_000.0, 5_000.0))
+    );
+    engine.apply(0, Command::LoopDouble);
+    assert_eq!(
+        engine.deck(0).unwrap().loop_region(),
+        Some((1_000.0, 9_000.0))
+    );
+    engine.apply(1, Command::LoopHalve);
+    assert!(engine.deck(1).unwrap().loop_region().is_none());
+}
+
+#[test]
 fn clearing_the_loop_during_a_roll_drops_the_slip_playhead() {
     let rate = 48_000u32;
     let mut deck = Deck::new();
