@@ -431,6 +431,26 @@ fn a_resize_inside_the_loop_join_does_not_click() {
     }
 }
 
+/// One lap has already wrapped under key lock. The grain still draining
+/// started before the out point, so its read is past that point while the
+/// playhead is only a few frames into the fade. Resetting the stretcher
+/// there drops the overlap. Keeping the grain, the resized deck matches one
+/// that was never resized.
+#[test]
+fn a_resize_after_one_wrap_keeps_the_stretcher_grain() {
+    let rate = 48_000u32;
+    let played = frames_until_the_playhead_is_inside_the_join_after_one_wrap(rate);
+    for command in [Command::LoopHalve, Command::LoopDouble] {
+        let plain = render_after_one_wrap(rate, played, None);
+        let resized = render_after_one_wrap(rate, played, Some(command));
+        assert_audio_matches(
+            &resized,
+            &plain,
+            &format!("a {command:?} inside the join reset the stretcher grain"),
+        );
+    }
+}
+
 /// The lap after the resize blends from the out point the loop has now, not
 /// the one the previous join was already using.
 #[test]
@@ -469,6 +489,65 @@ fn the_next_lap_after_a_resize_uses_the_new_out_point() {
         (next - from_old).abs() > 1.0,
         "sample {next} still matches the out point from before the double"
     );
+}
+
+/// How many output frames, in 256-frame buffers, land the playhead inside the
+/// fade after exactly one wrap. A seek to frame 12 never reaches this: the
+/// grain has not read past the out point, so the resize does not reset it.
+fn frames_until_the_playhead_is_inside_the_join_after_one_wrap(rate: u32) -> u32 {
+    let mut deck = deck_looped_at_tempo(rate);
+    let mut played = 0u32;
+    let mut previous = deck.position_frames();
+    for _ in 0..400 {
+        render(&mut deck, 256, rate);
+        played += 256;
+        let position = deck.position_frames();
+        if position + 1.0 < previous {
+            assert!(
+                position < 288.0,
+                "the wrap landed past the fade, position {position}"
+            );
+            assert!(position > 0.0, "the wrap landed on the loop head");
+            // One lap is 24_000 source frames. Two laps would have played
+            // more than that twice over at this tempo.
+            assert!(
+                played < 40_000,
+                "playback wrapped more than once, {played} frames"
+            );
+            return played;
+        }
+        previous = position;
+    }
+    panic!("the loop never wrapped");
+}
+
+fn deck_looped_at_tempo(rate: u32) -> Deck {
+    let mut deck = Deck::new();
+    deck.load(ramp(0.002, rate, rate * 2));
+    deck.set_key_lock(true);
+    deck.set_tempo(1.1);
+    assert!(deck.set_loop(0.0, 24_000.0));
+    deck.play();
+    deck
+}
+
+/// Play through one wrap, then optionally resize, then the next 800 frames.
+fn render_after_one_wrap(rate: u32, played: u32, command: Option<Command>) -> Vec<[f32; 2]> {
+    let mut deck = deck_looped_at_tempo(rate);
+    render_buffers(&mut deck, played, rate);
+    let position = deck.position_frames();
+    assert!(
+        position > 0.0 && position < 288.0,
+        "playhead {position} is not inside the fade after one wrap"
+    );
+    if let Some(command) = command {
+        deck.apply(command);
+        assert!(
+            (deck.position_frames() - position).abs() < 1e-6,
+            "a resize inside the join seeked"
+        );
+    }
+    render(&mut deck, 800, rate)
 }
 
 /// Playhead inside the 6 ms join. `lead_in` is how many frames run before the resize.

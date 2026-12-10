@@ -786,6 +786,12 @@ impl Deck {
     /// same audio either way. Resetting the stretcher there would drop the
     /// grain and click. A playhead already past the new out point wraps in,
     /// as a lap does.
+    ///
+    /// A grain that started before the out point is still draining after the
+    /// wrap, so its read is already past that point while the playhead is
+    /// inside the fade. The overlap was built with the out point this join
+    /// keeps. Dropping it clicks. The grain stays until the playhead leaves
+    /// the join.
     fn resize_loop(&mut self, factor: f64) {
         let Some((start, end)) = self.loop_region else {
             return;
@@ -803,6 +809,7 @@ impl Deck {
                 self.join = Some(Join { end, fade });
             }
         }
+        let in_join = self.join.is_some();
         let nearer = new_end.min(end);
         let fed_past = self.stretching && self.key.fed_through().is_some_and(|fed| fed >= nearer);
         self.loop_region = Some((start, new_end));
@@ -811,7 +818,9 @@ impl Deck {
             self.join = None;
             self.wrap_or_stop();
         }
-        if self.stretching && (fed_past || !inside) {
+        // Inside the join the playhead has not reached the edit, even when
+        // the grain's lookahead has. A playhead past the new out point has.
+        if self.stretching && !(in_join && inside) && (fed_past || !inside) {
             self.key.reset();
         }
     }
