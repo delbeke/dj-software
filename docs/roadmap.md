@@ -60,7 +60,7 @@ One tempo and a first beat. Quantize, loop snap, and sync read this grid. A flex
 
 ## 4. Cues
 
-The main cue and eight hot cues, from the pad to the catalogue and back. The screen draws them. A memory cue can sit in the catalogue, and writeback leaves it there. The deck does not hold one yet (block 14).
+The main cue and eight hot cues, from the pad to the catalogue and back. The screen draws them. A memory cue sits in the catalogue, and the deck holds the list (block 14).
 
 - [x] Main cue and eight hot cues at the exact playhead
 - [x] The cue button: store the playhead while paused, jump to it while playing
