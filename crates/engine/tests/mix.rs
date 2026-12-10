@@ -433,6 +433,50 @@ fn a_pause_cancels_a_play_that_was_waiting_for_the_beat() {
 }
 
 #[test]
+fn a_headphone_cue_sums_that_deck_before_the_fader() {
+    let rate = 48_000;
+    let mut engine = Engine::new(rate);
+    let deck0 = [0.5f32, -0.25];
+    let deck1 = [0.25f32, 0.5];
+    engine.deck_mut(0).unwrap().load(Audio {
+        sample_rate: rate,
+        frames: vec![deck0; rate as usize],
+    });
+    engine.deck_mut(1).unwrap().load(Audio {
+        sample_rate: rate,
+        frames: vec![deck1; rate as usize],
+    });
+    engine.deck_mut(0).unwrap().play();
+    engine.deck_mut(1).unwrap().play();
+    // Hard left, and deck 0's fader closed, so the master is silence while
+    // deck 1 is off the crossfader entirely.
+    engine.set_crossfader(0.0);
+    engine.apply(0, Command::SetGain(0.0));
+    engine.apply(0, Command::SetHeadphoneCue(true));
+    engine.apply(9, Command::SetHeadphoneCue(true));
+
+    assert!(engine.headphone_cue(0));
+    assert!(!engine.headphone_cue(1));
+    assert!(!engine.headphone_cue(9));
+
+    let mut master = vec![[0.0; 2]; 64];
+    let mut cue = vec![[0.0; 2]; 64];
+    engine.process_buses(&mut master, &mut cue);
+    assert!(master.iter().all(|frame| *frame == [0.0, 0.0]));
+    assert!(cue.iter().all(|frame| *frame == deck0));
+
+    engine.apply(1, Command::SetHeadphoneCue(true));
+    engine.process_buses(&mut master, &mut cue);
+    let both = [deck0[0] + deck1[0], deck0[1] + deck1[1]];
+    assert!(cue.iter().all(|frame| *frame == both));
+    assert!(master.iter().all(|frame| *frame == [0.0, 0.0]));
+
+    engine.apply(0, Command::SetHeadphoneCue(false));
+    engine.process_buses(&mut master, &mut cue);
+    assert!(cue.iter().all(|frame| *frame == deck1));
+}
+
+#[test]
 fn values_that_are_not_numbers_do_not_reach_the_mix() {
     let rate = 48_000;
     let mut engine = Engine::new(rate);

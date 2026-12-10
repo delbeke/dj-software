@@ -72,8 +72,12 @@ pub enum Command {
     /// Mixer crossfader. `0` is deck 0, `1` is deck 1. The deck index is ignored.
     SetCrossfader(f32),
     /// Headphone master-cue button. On gates the master sum into the cue mix.
-    /// Off leaves the headphones silent. The deck index is ignored.
+    /// Off leaves that side silent. The deck index is ignored.
     SetMasterCue(bool),
+    /// Headphone cue for this deck. On adds the deck to the channel-cue sum,
+    /// after its EQ and filter and before the channel fader and the crossfader.
+    /// Off removes it. The same on/off idea as [`Command::SetMasterCue`].
+    SetHeadphoneCue(bool),
     /// Headphone cue mix. `0` is channel cues only, `1` is the gated master only.
     /// The deck index is ignored.
     SetCueMix(f32),
