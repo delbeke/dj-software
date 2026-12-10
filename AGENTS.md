@@ -4,11 +4,7 @@ Pieter is the only developer. Read [docs/direction.md](docs/direction.md), [docs
 
 ## Saving work
 
-Commit on `master`. Do not open a pull request, and do not create a branch just so the work can be reviewed. Push only when asked. Do not force-push or rewrite history that is already on GitHub.
-
-A finished block is committed on `master` before the next one starts. A branch that already holds its block stays there. `cursor/two-deck-mix` is the two-deck mix. The DDJ-FLX4 mapping is the commit after it on `master`.
-
-This is temporary. Pieter is the only developer. When someone else starts committing, switch back to pull requests: a branch per change, a review before it lands on `master`, and no direct commits to `master`.
+Each roadmap block is its own branch from current `origin/master`. Push the branch and open a pull request. A review happens before it merges. Pieter is the only person who merges. `master` stays fast-forward only. Do not force-push anything already on GitHub.
 
 A commit message is one or two sentences about why the change exists. `cargo test` and `cargo clippy --workspace --all-targets -- -D warnings` should be clean before an engine commit.
 
