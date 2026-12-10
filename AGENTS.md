@@ -6,6 +6,8 @@ Pieter is the only developer. Read [docs/direction.md](docs/direction.md), [docs
 
 Each roadmap block is its own branch from current `origin/master`. Push the branch and open a pull request. A review happens before it merges. Pieter is the only person who merges. `master` stays fast-forward only. Do not force-push anything already on GitHub.
 
+The branch that does a roadmap block ticks the lines that commit finishes, in the same pull request. A line that still needs the hardware stays open.
+
 A commit message is one or two sentences about why the change exists. `cargo test` and `cargo clippy --workspace --all-targets -- -D warnings` should be clean before an engine commit.
 
 ## Licence
