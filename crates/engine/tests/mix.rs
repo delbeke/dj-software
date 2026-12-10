@@ -441,6 +441,9 @@ fn values_that_are_not_numbers_do_not_reach_the_mix() {
     engine.set_crossfader(0.2);
     engine.apply(0, Command::SetCrossfader(f32::NAN));
     engine.apply(0, Command::Nudge(f64::NAN));
+    engine.apply(4, Command::SetCueMix(0.4));
+    engine.apply(4, Command::SetCueMix(f32::NAN));
+    engine.apply(4, Command::SetCueMix(f32::INFINITY));
     engine.deck_mut(0).unwrap().set_grid(Some(BeatGrid {
         bpm: 120.0,
         origin: f64::INFINITY,
@@ -449,6 +452,7 @@ fn values_that_are_not_numbers_do_not_reach_the_mix() {
     let mut output = vec![[0.0; 2]; 1_000];
     engine.process(&mut output);
     assert_eq!(engine.crossfader(), 0.2);
+    assert_eq!(engine.cue_mix(), 0.4);
     assert!(output.iter().all(|frame| frame[0].is_finite()));
     assert!(output.iter().any(|frame| frame[0].abs() > 0.5));
     let deck = engine.deck(0).unwrap();

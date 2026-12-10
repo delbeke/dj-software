@@ -62,6 +62,12 @@ pub enum Command {
     ScratchRelease,
     /// Mixer crossfader. `0` is deck 0, `1` is deck 1. The deck index is ignored.
     SetCrossfader(f32),
+    /// Headphone master-cue button. On gates the master sum into the cue mix.
+    /// Off leaves the headphones silent. The deck index is ignored.
+    SetMasterCue(bool),
+    /// Headphone cue mix. `0` is channel cues only, `1` is the gated master only.
+    /// The deck index is ignored.
+    SetCueMix(f32),
     /// Channel fader. `0` is silence, `1` is unity. Above 1 is still allowed.
     SetGain(f32),
     /// Snap settings. Through the engine this applies to every deck.

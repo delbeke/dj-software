@@ -162,7 +162,10 @@ impl Deck {
                 self.key.reset();
             }
             Command::ScratchRelease => self.scratch = None,
-            Command::SetCrossfader(_) | Command::SetGain(_) => {}
+            Command::SetCrossfader(_)
+            | Command::SetMasterCue(_)
+            | Command::SetCueMix(_)
+            | Command::SetGain(_) => {}
             Command::SetQuantize(quantize) => self.quantize = quantize,
         }
     }
