@@ -16,7 +16,9 @@ use std::time::Duration;
 
 use cpal::traits::{DeviceTrait, StreamTrait};
 use cpal::StreamConfig;
-use dj_engine::{Audio, BeatGrid, Command, CueSlot, Engine, LoadEpoch, LoadTicket, MEMORY_CUES};
+use dj_engine::{
+    Audio, BeatGrid, Command, CueSlot, Engine, LoadEpoch, LoadSlot, LoadTicket, MEMORY_CUES,
+};
 use dj_protocol::{DeckState, LiveState};
 use rtrb::Consumer;
 
@@ -43,7 +45,7 @@ pub struct Prepared {
 /// callback only swaps.
 pub struct Stage {
     output_rate: AtomicU32,
-    pending: [AtomicPtr<Prepared>; DECKS],
+    pending: [LoadSlot<Prepared>; DECKS],
     retired: [AtomicPtr<Audio>; RETIRED],
     retired_at: AtomicU64,
     track: [AtomicI64; DECKS],
@@ -71,7 +73,7 @@ impl Stage {
     pub fn new() -> Arc<Self> {
         Arc::new(Self {
             output_rate: AtomicU32::new(48_000),
-            pending: std::array::from_fn(|_| AtomicPtr::new(std::ptr::null_mut())),
+            pending: std::array::from_fn(|_| LoadSlot::new()),
             retired: std::array::from_fn(|_| AtomicPtr::new(std::ptr::null_mut())),
             retired_at: AtomicU64::new(0),
             track: std::array::from_fn(|_| AtomicI64::new(-1)),
@@ -105,29 +107,22 @@ impl Stage {
     pub fn accept(&self, deck: usize) -> Option<LoadTicket> {
         let epoch = self.epoch.get(deck)?;
         let ticket = epoch.accept();
-        let previous = self.pending[deck].swap(std::ptr::null_mut(), Ordering::AcqRel);
-        if !previous.is_null() {
-            // SAFETY: `offer` allocated this box. The swap means the callback
-            // has not taken it, so freeing it here is off the callback.
-            drop(unsafe { Box::from_raw(previous) });
-        }
+        // The bump already made a waiting file stale. Drop it here, off the
+        // callback, so the offer that follows cannot be freed by the one
+        // this accept replaced.
+        self.pending[deck].clear();
         Some(ticket)
     }
 
-    /// Hand a decoded file to the callback. A file still waiting on this deck
-    /// is dropped here, not on the callback.
+    /// Hand a decoded file to the callback. An older offer does not free a
+    /// newer file that is already waiting: the check runs after `drain`,
+    /// which is the gap a second load can offer into.
     pub fn offer(&self, deck: usize, load: Prepared) {
         if deck >= DECKS {
             return;
         }
         self.drain();
-        let ptr = Box::into_raw(Box::new(load));
-        let previous = self.pending[deck].swap(ptr, Ordering::AcqRel);
-        if !previous.is_null() {
-            // SAFETY: `offer` is the only place that stores this pointer, and
-            // the swap means the callback has not taken it.
-            drop(unsafe { Box::from_raw(previous) });
-        }
+        self.pending[deck].offer(load, |item| &item.ticket);
     }
 
     pub fn track(&self, deck: usize) -> i64 {
@@ -145,12 +140,9 @@ impl Stage {
     /// An older decode's install is retired and does not replace the deck.
     pub fn install(&self, engine: &mut Engine) {
         for index in 0..DECKS {
-            let ptr = self.pending[index].swap(std::ptr::null_mut(), Ordering::AcqRel);
-            if ptr.is_null() {
+            let Some(load) = self.pending[index].take() else {
                 continue;
-            }
-            // SAFETY: `offer` allocated this box, and the swap took the only copy.
-            let load = unsafe { Box::from_raw(ptr) };
+            };
             let Some(deck) = engine.deck_mut(index) else {
                 self.retire(Some(load.audio));
                 continue;
@@ -333,13 +325,6 @@ impl Stage {
 impl Drop for Stage {
     fn drop(&mut self) {
         self.drain();
-        for slot in &self.pending {
-            let ptr = slot.swap(std::ptr::null_mut(), Ordering::AcqRel);
-            if !ptr.is_null() {
-                // SAFETY: a box left by `offer` that the callback never took.
-                drop(unsafe { Box::from_raw(ptr) });
-            }
-        }
     }
 }
 
@@ -832,6 +817,17 @@ mod tests {
         stage.offer(0, silent(4, latest));
         service(&mut engine, &stage, &mut consumer, &mut data, 2);
         assert_eq!(stage.track(0), 4);
+
+        let older = stage.accept(0).expect("deck 0");
+        let newer_waiting = stage.accept(0).expect("deck 0");
+        stage.offer(0, silent(5, newer_waiting));
+        stage.offer(0, silent(6, older));
+        service(&mut engine, &stage, &mut consumer, &mut data, 2);
+        assert_eq!(
+            stage.track(0),
+            5,
+            "an older offer must not drop a newer file that is already waiting"
+        );
         stage.drain();
     }
 

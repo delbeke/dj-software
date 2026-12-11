@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use cpal::traits::{DeviceTrait, StreamTrait};
 use dj_controllers::{Output, Session};
-use dj_engine::{Command, Engine, LoadEpoch};
+use dj_engine::{Command, Engine};
 use rtrb::RingBuffer;
 
 use crate::midi::connect_first;
@@ -121,8 +121,12 @@ impl Live {
 }
 
 pub fn mix(options: &MixOptions) -> Result<(), HostError> {
-    let left = load_file(&options.paths[0], LoadEpoch::new().accept())?;
-    let right = load_file(&options.paths[1], LoadEpoch::new().accept())?;
+    // One epoch per deck, the same one the screen accepts, held for the mix.
+    // A second load on that deck accepts here, and the decode still running
+    // becomes stale.
+    let stage = crate::booth::Stage::new();
+    let left = load_file(&options.paths[0], stage.accept(0).expect("deck 0"))?;
+    let right = load_file(&options.paths[1], stage.accept(1).expect("deck 1"))?;
     let rates = [left.sample_rate, right.sample_rate];
 
     let host = cpal::default_host();

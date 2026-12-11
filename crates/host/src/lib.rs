@@ -21,7 +21,7 @@ use std::time::Duration;
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{SampleFormat, SampleRate, StreamConfig, SupportedStreamConfig};
-use dj_engine::{decode_streaming, Command, Deck, DecodeError, LoadEpoch, LoadTicket};
+use dj_engine::{decode_streaming, Command, Deck, DecodeError, LoadTicket};
 use rtrb::RingBuffer;
 
 pub use library::{analyse as library_analyse, list as library_list, scan as library_scan};
@@ -345,7 +345,10 @@ pub fn print_devices() -> Result<(), HostError> {
 /// Play `options.path`. The deck starts once the first chunk is published.
 /// Returns when the track ends or the user hits Ctrl+C.
 pub fn play(options: &PlayOptions) -> Result<(), HostError> {
-    let ticket = LoadEpoch::new().accept();
+    // The same epoch the screen accepts for this deck, held for the whole
+    // play. A second load accepts on it, and this decode becomes stale.
+    let stage = booth::Stage::new();
+    let ticket = stage.accept(0).expect("deck 0");
     let audio = open_streaming(&options.path, ticket.clone())?;
     let sample_rate = audio.sample_rate;
 

@@ -11,7 +11,7 @@ mod grid;
 mod keylock;
 
 pub use audio::{
-    decode, decode_streaming, Audio, DecodeError, LoadEpoch, LoadTicket, CHUNK_FRAMES,
+    decode, decode_streaming, Audio, DecodeError, LoadEpoch, LoadSlot, LoadTicket, CHUNK_FRAMES,
 };
 pub use command::{Command, CueSlot, EqBand, MEMORY_CUES};
 pub use deck::Deck;

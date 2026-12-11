@@ -127,6 +127,8 @@ impl Deck {
     /// Replace the file. The previous file is returned so the caller can free
     /// it off the audio thread. Cues and the grid stay until the caller sets them.
     pub fn load(&mut self, audio: Audio) -> Option<Audio> {
+        #[cfg(test)]
+        pause_install();
         let previous = self.audio.replace(audio);
         self.position = 0.0;
         self.playing = false;
@@ -146,8 +148,10 @@ impl Deck {
 
     /// Install `audio` when `ticket` is still the newest load on this deck.
     ///
-    /// An older ticket leaves the deck on the newer file. The audio comes
-    /// back so the caller can free it off the callback.
+    /// The check and the install are one step. `load` parks the playhead and
+    /// pauses, so an accept that lands during it rolls the deck back to the
+    /// file that was already playing. The rejected audio comes back so the
+    /// caller can free it off the callback.
     pub fn load_latest(
         &mut self,
         ticket: &LoadTicket,
@@ -156,7 +160,17 @@ impl Deck {
         if !ticket.current() {
             return Err(audio);
         }
-        Ok(self.load(audio))
+        let saved = DeckSnapshot::capture(self);
+        let previous = self.load(audio);
+        if ticket.current() {
+            return Ok(previous);
+        }
+        let rejected = match previous {
+            Some(previous) => self.audio.replace(previous),
+            None => self.audio.take(),
+        };
+        saved.restore(self);
+        Err(rejected.expect("the rejected file was just installed"))
     }
 
     /// Apply a command from the audio thread. Callers outside that thread
@@ -1042,6 +1056,75 @@ fn read(
     }
 }
 
+/// Transport `load` clears. Captured before the install so a stale ticket
+/// can put the playing file back. The copy stays on the stack: the callback
+/// does not allocate.
+struct DeckSnapshot {
+    position: f64,
+    playing: bool,
+    loop_region: Option<(f64, f64)>,
+    join: Option<Join>,
+    loop_in: Option<f64>,
+    rolling: bool,
+    roll_previous: Option<Option<(f64, f64)>>,
+    slip: Option<f64>,
+    scheduled: Option<Scheduled>,
+    following: bool,
+    rate_bend: f64,
+    key: KeyLock,
+    tone: Tone,
+}
+
+impl DeckSnapshot {
+    fn capture(deck: &Deck) -> Self {
+        Self {
+            position: deck.position,
+            playing: deck.playing,
+            loop_region: deck.loop_region,
+            join: deck.join,
+            loop_in: deck.loop_in,
+            rolling: deck.rolling,
+            roll_previous: deck.roll_previous,
+            slip: deck.slip,
+            scheduled: deck.scheduled,
+            following: deck.following,
+            rate_bend: deck.rate_bend,
+            key: deck.key.clone(),
+            tone: deck.tone,
+        }
+    }
+
+    fn restore(self, deck: &mut Deck) {
+        deck.position = self.position;
+        deck.playing = self.playing;
+        deck.loop_region = self.loop_region;
+        deck.join = self.join;
+        deck.loop_in = self.loop_in;
+        deck.rolling = self.rolling;
+        deck.roll_previous = self.roll_previous;
+        deck.slip = self.slip;
+        deck.scheduled = self.scheduled;
+        deck.following = self.following;
+        deck.rate_bend = self.rate_bend;
+        deck.key = self.key;
+        deck.tone = self.tone;
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    static INSTALL_GATE: std::cell::RefCell<Option<std::sync::Arc<crate::audio::StorePause>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+fn pause_install() {
+    let gate = INSTALL_GATE.with(|slot| slot.borrow().clone());
+    if let Some(gate) = gate {
+        gate.pause();
+    }
+}
+
 fn read_linear(audio: &Audio, position: f64) -> [f32; 2] {
     audio.sample_at(position)
 }
@@ -1071,5 +1154,55 @@ mod tests {
         assert_eq!(deck.cue(CueSlot::Memory(1)), Some(7.5));
         assert_eq!(deck.cue(CueSlot::Memory(0)), None);
         assert_eq!(deck.position_frames(), 0.0);
+    }
+
+    #[test]
+    fn an_accept_during_install_leaves_the_deck_on_the_current_file() {
+        use std::sync::Arc;
+
+        use crate::audio::{LoadEpoch, StorePause};
+        use crate::command::Command;
+
+        let epoch = LoadEpoch::new();
+        let ticket = epoch.accept();
+        let mut deck = Deck::new();
+        deck.load(Audio::from_frames(48_000, vec![[0.2, 0.2]; 4_000]));
+        deck.play();
+        deck.apply(Command::SeekFrames(1_000.0));
+        assert!((deck.position_frames() - 1_000.0).abs() < 1e-9);
+        assert!(deck.is_playing());
+
+        let gate = Arc::new(StorePause::new());
+        gate.arm(1);
+        INSTALL_GATE.with(|slot| *slot.borrow_mut() = Some(Arc::clone(&gate)));
+        struct Clear;
+        impl Drop for Clear {
+            fn drop(&mut self) {
+                INSTALL_GATE.with(|slot| *slot.borrow_mut() = None);
+            }
+        }
+        let _clear = Clear;
+
+        let epoch_for_accept = Arc::clone(&epoch);
+        let gate_for_accept = Arc::clone(&gate);
+        let accepter = std::thread::spawn(move || {
+            gate_for_accept.wait_arrived(1);
+            epoch_for_accept.accept();
+            gate_for_accept.release_one();
+        });
+
+        let rejected =
+            deck.load_latest(&ticket, Audio::from_frames(48_000, vec![[0.9, -0.9]; 100]));
+        assert!(rejected.is_err(), "the older file must not become the deck");
+        accepter.join().unwrap();
+        assert!(deck.is_playing());
+        assert!(
+            (deck.position_frames() - 1_000.0).abs() < 1e-6,
+            "position {}",
+            deck.position_frames()
+        );
+        let mut heard = vec![[0.0; 2]; 1];
+        deck.process(&mut heard, 48_000);
+        assert_eq!(heard[0], [0.2, 0.2]);
     }
 }
