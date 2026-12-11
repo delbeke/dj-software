@@ -1,5 +1,6 @@
-//! The host process. It decodes a file on this thread, then hands the deck to
-//! the sound card. Playback commands cross over a wait-free queue.
+//! The host process. A worker publishes decoded chunks, and the deck starts
+//! from the first one. Playback commands cross over a wait-free queue. The
+//! callback reads chunks that are already published.
 
 mod booth;
 mod library;
@@ -9,17 +10,18 @@ mod output;
 mod screen;
 mod ws;
 
-use std::fs;
+use std::fs::File;
 use std::io::{self, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc;
 use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{SampleFormat, SampleRate, StreamConfig, SupportedStreamConfig};
-use dj_engine::{decode, Command, Deck};
+use dj_engine::{decode_streaming, Command, Deck, DecodeError};
 use rtrb::RingBuffer;
 
 pub use library::{analyse as library_analyse, list as library_list, scan as library_scan};
@@ -340,13 +342,11 @@ pub fn print_devices() -> Result<(), HostError> {
     Ok(())
 }
 
-/// Decode `options.path` and play it. Returns when the track ends or the user
-/// hits Ctrl+C.
+/// Play `options.path`. The deck starts once the first chunk is published.
+/// Returns when the track ends or the user hits Ctrl+C.
 pub fn play(options: &PlayOptions) -> Result<(), HostError> {
-    let bytes = fs::read(&options.path).map_err(|err| HostError::Io(options.path.clone(), err))?;
-    let audio = decode(&bytes).map_err(HostError::Decode)?;
+    let audio = open_streaming(&options.path)?;
     let sample_rate = audio.sample_rate;
-    let duration_frames = audio.duration_frames();
 
     let mut deck = Deck::new();
     deck.load(audio);
@@ -370,9 +370,11 @@ pub fn play(options: &PlayOptions) -> Result<(), HostError> {
     let cues = Arc::new(library::CueMirror::new());
     let finished = Arc::new(AtomicBool::new(false));
     let position = Arc::new(AtomicU64::new(0));
+    let duration = Arc::new(AtomicU64::new(deck.duration_frames().to_bits()));
     let errors = Arc::new(AtomicU64::new(0));
     let finished_cb = Arc::clone(&finished);
     let position_cb = Arc::clone(&position);
+    let duration_cb = Arc::clone(&duration);
     let errors_cb = Arc::clone(&errors);
     let cues_cb = Arc::clone(&cues);
 
@@ -383,6 +385,7 @@ pub fn play(options: &PlayOptions) -> Result<(), HostError> {
                 render_callback(&mut deck, &mut consumer, data, channels, output_rate);
                 cues_cb.publish(&deck);
                 position_cb.store(deck.position_frames().to_bits(), Ordering::Relaxed);
+                duration_cb.store(deck.duration_frames().to_bits(), Ordering::Relaxed);
                 let at_end = deck.duration_frames() > 0.0
                     && deck.position_frames() >= deck.duration_frames()
                     && !deck.is_playing();
@@ -415,8 +418,11 @@ pub fn play(options: &PlayOptions) -> Result<(), HostError> {
         thread::sleep(Duration::from_millis(200));
         let frames = f64::from_bits(position.load(Ordering::Relaxed));
         let now = frames / sample_rate as f64;
-        let total = duration_frames / sample_rate as f64;
-        print!("\r  {} / {}   ", clock(now), clock(total));
+        let total = clock_total(
+            f64::from_bits(duration.load(Ordering::Relaxed)),
+            sample_rate,
+        );
+        print!("\r  {} / {}   ", clock(now), total);
         let _ = io::stdout().flush();
     }
     println!();
@@ -504,6 +510,50 @@ pub(crate) fn f32_config(device: &cpal::Device) -> Result<SupportedStreamConfig,
 pub(crate) fn clock(seconds: f64) -> String {
     let whole = seconds.max(0.0).floor() as u32;
     format!("{}:{:02}", whole / 60, whole % 60)
+}
+
+/// `frames / sample_rate`, or `--:--` while the length is still open.
+pub(crate) fn clock_total(frames: f64, sample_rate: u32) -> String {
+    if sample_rate == 0 || frames <= 0.0 {
+        "--:--".into()
+    } else {
+        clock(frames / sample_rate as f64)
+    }
+}
+
+/// Open `path` on a worker. The handle comes back once the first chunk is
+/// published. The worker keeps reading the rest of the file after that.
+pub(crate) fn open_streaming(path: &Path) -> Result<dj_engine::Audio, HostError> {
+    let file = File::open(path).map_err(|err| HostError::Io(path.to_path_buf(), err))?;
+    let (tx, rx) = mpsc::channel();
+    let worker = thread::Builder::new()
+        .name("decode".into())
+        .spawn(move || {
+            let mut tx = Some(tx);
+            let result = decode_streaming(file, |audio| {
+                if let Some(tx) = tx.take() {
+                    let _ = tx.send(Ok(audio));
+                }
+            });
+            if let Err(err) = result {
+                if let Some(tx) = tx.take() {
+                    let _ = tx.send(Err(err));
+                }
+            }
+        })
+        .map_err(|err| HostError::Io(path.to_path_buf(), err))?;
+    let audio = match rx.recv() {
+        Ok(Ok(audio)) => audio,
+        Ok(Err(err)) => return Err(HostError::Decode(err)),
+        Err(_) => {
+            return Err(HostError::Decode(DecodeError::Failed(
+                "the decoder stopped".into(),
+            )));
+        }
+    };
+    // Detach. The worker publishes later chunks into the handle just returned.
+    drop(worker);
+    Ok(audio)
 }
 
 #[cfg(test)]

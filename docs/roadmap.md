@@ -29,7 +29,7 @@ Tick an item when its commit is on `master`. A line that names the controller or
 21. [ ] Key-lock stretcher
 22. [ ] Lighting OSC feed
 
-Blocks 1–11 are on `master`. Block 12 is next. The master cue puts the master sum on the headphones, so the mix can be heard while the later blocks are tried. A deck still reads the whole file before it plays. The silence fade, the partial waveform, and sample-level zoom wait on block 16. The coloured waveform uses the crossover from block 12 and is drawn in block 20. The lighting feed is last. It only listens.
+Blocks 1–11 are on `master`. Block 12 is next. The master cue puts the master sum on the headphones, so the mix can be heard while the later blocks are tried. A deck starts once the first chunk is published. The silence fade, the partial waveform, and sample-level zoom wait on block 16. The coloured waveform uses the crossover from block 12 and is drawn in block 20. The lighting feed is last. It only listens.
 
 ## 1. Playback and the two-deck mix
 
@@ -185,7 +185,7 @@ The catalogue and the waveform already know a memory cue and a saved loop. The d
 
 Decode on a worker. The callback reads published chunks. Analysis stays off that thread.
 
-- [ ] Decode on a worker and publish chunks, so a deck starts before the whole file is read
+- [x] Decode on a worker and publish chunks, so a deck starts before the whole file is read
 - [ ] A newer load on the same deck wins over a load still decoding
 - [ ] A decoded chunk that is not ready yet plays as silence with a fade
 - [ ] Speed up the beat-grid estimate enough for a full library

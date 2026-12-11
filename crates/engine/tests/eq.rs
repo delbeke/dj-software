@@ -20,10 +20,7 @@ fn stereo(left_hz: f64, right_hz: f64) -> Audio {
             (2.0 * PI * right_hz * t).sin() as f32,
         ]);
     }
-    Audio {
-        sample_rate: RATE,
-        frames,
-    }
+    Audio::from_frames(RATE, frames)
 }
 
 fn engine_with(left_hz: f64, right_hz: f64) -> Engine {

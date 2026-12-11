@@ -699,10 +699,7 @@ mod tests {
             library.save_loop(id, 100.0, 200.0).unwrap();
         }
         let mut deck = Deck::new();
-        deck.load(Audio {
-            sample_rate: 48_000,
-            frames: vec![[0.0, 0.0]; 200],
-        });
+        deck.load(Audio::from_frames(48_000, vec![[0.0, 0.0]; 200]));
         assert!(recall(&mut deck, &db, &file));
         let grid = deck.grid().unwrap();
         assert!((grid.bpm - 140.0).abs() < 1e-9);
@@ -753,10 +750,7 @@ mod tests {
             (id, memory)
         };
         let mut deck = Deck::new();
-        deck.load(Audio {
-            sample_rate: 48_000,
-            frames: vec![[0.0, 0.0]; 200],
-        });
+        deck.load(Audio::from_frames(48_000, vec![[0.0, 0.0]; 200]));
         assert!(recall(&mut deck, &db, &file));
         deck.restore_cue(CueSlot::Main, 50.0);
         deck.apply(Command::ClearCue(CueSlot::Hot(1)));
@@ -836,10 +830,7 @@ mod tests {
             id
         };
         let mut deck = Deck::new();
-        deck.load(Audio {
-            sample_rate: 48_000,
-            frames: vec![[0.0, 0.0]; 200],
-        });
+        deck.load(Audio::from_frames(48_000, vec![[0.0, 0.0]; 200]));
         assert!(recall(&mut deck, &db, &file));
         assert_eq!(deck.cue(CueSlot::Memory(0)), Some(30.0));
         assert_eq!(deck.cue(CueSlot::Memory(1)), Some(90.0));
@@ -907,10 +898,7 @@ mod tests {
         drop(library);
 
         let mut loaded = Deck::new();
-        loaded.load(Audio {
-            sample_rate: 48_000,
-            frames: vec![[0.0, 0.0]; 200],
-        });
+        loaded.load(Audio::from_frames(48_000, vec![[0.0, 0.0]; 200]));
         assert!(recall(&mut loaded, &db, &file));
         assert!(loaded.loop_region().is_none());
         let library = Library::open(&db).unwrap();
@@ -1125,10 +1113,7 @@ mod tests {
 
     fn deck_for(file: &Path, db: &Path) -> Deck {
         let mut deck = Deck::new();
-        deck.load(Audio {
-            sample_rate: 48_000,
-            frames: vec![[0.0, 0.0]; 48_000 * 8],
-        });
+        deck.load(Audio::from_frames(48_000, vec![[0.0, 0.0]; 48_000 * 8]));
         assert!(recall(&mut deck, db, file));
         deck.set_grid(Some(BeatGrid {
             bpm: 120.0,
@@ -1139,10 +1124,7 @@ mod tests {
 
     fn looping_deck(region: Option<(f64, f64)>, roll: bool) -> Deck {
         let mut deck = Deck::new();
-        deck.load(Audio {
-            sample_rate: 48_000,
-            frames: vec![[0.0, 0.0]; 48_000 * 8],
-        });
+        deck.load(Audio::from_frames(48_000, vec![[0.0, 0.0]; 48_000 * 8]));
         deck.set_grid(Some(BeatGrid {
             bpm: 120.0,
             origin: 0.0,

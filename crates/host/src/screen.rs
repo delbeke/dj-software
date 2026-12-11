@@ -5,16 +5,18 @@
 //! read the library. Creating a playlist, and adding or removing a track,
 //! are writes on this same port.
 
+use std::fs::File;
 use std::io::{Read, Write};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use dj_controllers::{Output, Session};
-use dj_engine::{decode, Command};
+use dj_engine::{decode_streaming, Command};
 use dj_library::{CueKind, Error as LibraryError, Grid, Library, Query};
 use rtrb::RingBuffer;
 use serde::{Deserialize, Serialize};
@@ -427,9 +429,7 @@ fn prepare(library: &Mutex<Library>, track_id: i64) -> Result<(Prepared, PathBuf
         let memory = memory_frames(&cues);
         (path, grid.as_ref().and_then(engine_grid), main, hot, memory)
     };
-    let bytes =
-        std::fs::read(&path).map_err(|_| Reply::text(404, "Not Found", "the file is missing"))?;
-    let audio = decode(&bytes).map_err(|err| Reply::text(400, "Bad Request", &err.to_string()))?;
+    let audio = stream_file(&path)?;
     Ok((
         Prepared {
             track_id,
@@ -441,6 +441,43 @@ fn prepare(library: &Mutex<Library>, track_id: i64) -> Result<(Prepared, PathBuf
         },
         path,
     ))
+}
+
+/// Open `path` on a worker. The handle comes back once the first chunk is
+/// published. The worker keeps reading the rest of the file after that.
+fn stream_file(path: &Path) -> Result<dj_engine::Audio, Reply> {
+    let file =
+        File::open(path).map_err(|_| Reply::text(404, "Not Found", "the file is missing"))?;
+    let (tx, rx) = mpsc::channel();
+    let spawned = thread::Builder::new().name("decode".into()).spawn(move || {
+        let mut tx = Some(tx);
+        let result = decode_streaming(file, |audio| {
+            if let Some(tx) = tx.take() {
+                let _ = tx.send(Ok(audio));
+            }
+        });
+        if let Err(err) = result {
+            if let Some(tx) = tx.take() {
+                let _ = tx.send(Err(err));
+            }
+        }
+    });
+    if spawned.is_err() {
+        return Err(Reply::text(
+            500,
+            "Internal Server Error",
+            "the decoder did not start",
+        ));
+    }
+    match rx.recv() {
+        Ok(Ok(audio)) => Ok(audio),
+        Ok(Err(err)) => Err(Reply::text(400, "Bad Request", &err.to_string())),
+        Err(_) => Err(Reply::text(
+            500,
+            "Internal Server Error",
+            "the decoder stopped",
+        )),
+    }
 }
 
 fn attach_midi(

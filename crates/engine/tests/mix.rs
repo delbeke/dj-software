@@ -10,17 +10,11 @@ fn tone(frequency: f64, sample_rate: u32, frames: u32) -> Audio {
         let value = (2.0 * PI * frequency * i as f64 / sample_rate as f64).sin() as f32;
         samples.push([value, value]);
     }
-    Audio {
-        sample_rate,
-        frames: samples,
-    }
+    Audio::from_frames(sample_rate, samples)
 }
 
 fn silence(sample_rate: u32, frames: u32) -> Audio {
-    Audio {
-        sample_rate,
-        frames: vec![[0.0, 0.0]; frames as usize],
-    }
+    Audio::from_frames(sample_rate, vec![[0.0, 0.0]; frames as usize])
 }
 
 fn grid(bpm: f64) -> BeatGrid {
@@ -129,7 +123,9 @@ fn a_memory_cue_sets_clears_and_jumps() {
     deck.seek_frames(4_000.0);
     deck.apply(Command::SetCue(CueSlot::Memory(1)));
     assert_eq!(deck.cue(CueSlot::Memory(1)), Some(4_000.0));
-    deck.apply(Command::SetCue(CueSlot::Memory(dj_engine::MEMORY_CUES as u8)));
+    deck.apply(Command::SetCue(CueSlot::Memory(
+        dj_engine::MEMORY_CUES as u8,
+    )));
     assert_eq!(deck.cue(CueSlot::Memory(0)), Some(1_234.0));
     assert_eq!(deck.cue(CueSlot::Memory(1)), Some(4_000.0));
 
@@ -683,14 +679,14 @@ fn a_headphone_cue_sums_that_deck_before_the_fader() {
     let mut engine = Engine::new(rate);
     let deck0 = [0.5f32, -0.25];
     let deck1 = [0.25f32, 0.5];
-    engine.deck_mut(0).unwrap().load(Audio {
-        sample_rate: rate,
-        frames: vec![deck0; rate as usize],
-    });
-    engine.deck_mut(1).unwrap().load(Audio {
-        sample_rate: rate,
-        frames: vec![deck1; rate as usize],
-    });
+    engine
+        .deck_mut(0)
+        .unwrap()
+        .load(Audio::from_frames(rate, vec![deck0; rate as usize]));
+    engine
+        .deck_mut(1)
+        .unwrap()
+        .load(Audio::from_frames(rate, vec![deck1; rate as usize]));
     engine.deck_mut(0).unwrap().play();
     engine.deck_mut(1).unwrap().play();
     // Hard left, and deck 0's fader closed, so the master is silence while

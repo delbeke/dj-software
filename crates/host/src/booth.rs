@@ -1,9 +1,12 @@
 //! The decks the screen can load, and the position it draws.
 //!
-//! The audio callback is the only owner of the engine. A load is decoded on
-//! another thread and published as a pointer. The callback swaps it in at the
-//! start of a buffer and does not free the previous file. Position and speed
-//! leave the callback as atomics. A later thread sends them to the window.
+//! The audio callback is the only owner of the engine. A worker decodes the
+//! file and publishes chunks into one [`Audio`]. The first chunk is what
+//! [`Stage::offer`] hands over. The callback swaps that in at the start of a
+//! buffer and reads the chunks already published. A later chunk shows up in
+//! the same audio. The callback does not free the previous file. Position
+//! and speed leave the callback as atomics. A later thread sends them to the
+//! window.
 
 use std::sync::atomic::{AtomicI64, AtomicPtr, AtomicU32, AtomicU64, AtomicU8, Ordering};
 use std::sync::Arc;
@@ -514,10 +517,7 @@ mod tests {
             0,
             Prepared {
                 track_id: 7,
-                audio: Audio {
-                    sample_rate: 48_000,
-                    frames: vec![[0.0, 0.0]; 48_000],
-                },
+                audio: Audio::from_frames(48_000, vec![[0.0, 0.0]; 48_000]),
                 grid: Some(BeatGrid {
                     bpm: 120.0,
                     origin: 10.0,
@@ -542,10 +542,7 @@ mod tests {
             0,
             Prepared {
                 track_id: 8,
-                audio: Audio {
-                    sample_rate: 48_000,
-                    frames: vec![[0.0, 0.0]; 48_000],
-                },
+                audio: Audio::from_frames(48_000, vec![[0.0, 0.0]; 48_000]),
                 grid: None,
                 main: None,
                 hot: [None; 8],
@@ -600,10 +597,7 @@ mod tests {
             0,
             Prepared {
                 track_id: 3,
-                audio: Audio {
-                    sample_rate: 48_000,
-                    frames: vec![[0.0, 0.0]; 48_000 * 8],
-                },
+                audio: Audio::from_frames(48_000, vec![[0.0, 0.0]; 48_000 * 8]),
                 grid: Some(BeatGrid {
                     bpm: 120.0,
                     origin: 0.0,
@@ -657,10 +651,7 @@ mod tests {
         let cue = 20_000.0;
         let mut hot = [None; 8];
         hot[2] = Some(cue);
-        let audio = Audio {
-            sample_rate: 48_000,
-            frames: vec![[0.0, 0.0]; 48_000 * 4],
-        };
+        let audio = Audio::from_frames(48_000, vec![[0.0, 0.0]; 48_000 * 4]);
         stage.offer(
             0,
             Prepared {

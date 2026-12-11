@@ -351,12 +351,18 @@ impl Deck {
 
     /// A seek that lands outside the active loop clears it. The loop should
     /// not drag the playhead back after the user jumped past it.
+    ///
+    /// While the file length is still open, a seek past the published audio
+    /// is allowed. Those frames are silence until the worker publishes them.
     pub fn seek_frames(&mut self, frames: f64) {
-        let end = self.duration_frames();
-        self.position = if frames.is_finite() {
-            frames.clamp(0.0, end)
+        let frame = if frames.is_finite() {
+            frames.max(0.0)
         } else {
             0.0
+        };
+        self.position = match self.track_end() {
+            Some(end) => frame.min(end.max(0.0)),
+            None => frame,
         };
         if let Some((start, loop_end)) = self.loop_region {
             if self.position < start || self.position >= loop_end {
@@ -372,8 +378,10 @@ impl Deck {
     /// Returns false and changes nothing when the range is empty or outside
     /// the track.
     pub fn set_loop(&mut self, start: f64, end: f64) -> bool {
-        let duration = self.duration_frames();
-        if !start.is_finite() || !end.is_finite() || end <= start || start < 0.0 || end > duration {
+        if !start.is_finite() || !end.is_finite() || end <= start || start < 0.0 {
+            return false;
+        }
+        if self.track_end().is_some_and(|duration| end > duration) {
             return false;
         }
         self.loop_region = Some((start, end));
@@ -457,7 +465,10 @@ impl Deck {
         best
     }
 
-    /// Length of the loaded file in source frames, 0 before a load.
+    /// Length of the loaded file in source frames.
+    ///
+    /// 0 before a load, and while a worker is still decoding a file whose
+    /// container did not state a length. That 0 is not the end of the track.
     pub fn duration_frames(&self) -> f64 {
         self.audio
             .as_ref()
@@ -465,13 +476,15 @@ impl Deck {
             .unwrap_or(0.0)
     }
 
+    /// Frame where playback stops, when the length is known.
+    fn track_end(&self) -> Option<f64> {
+        self.audio.as_ref().and_then(Audio::track_end)
+    }
+
     /// Fill `output` with the next chunk of stereo audio at `output_rate`.
     /// One frame is one `[left, right]` pair.
     pub fn process(&mut self, output: &mut [[f32; 2]], output_rate: u32) {
-        let playable = self
-            .audio
-            .as_ref()
-            .is_some_and(|audio| !audio.frames.is_empty() && audio.sample_rate != 0);
+        let playable = self.audio.as_ref().is_some_and(Audio::is_playable);
         if !playable {
             self.playing = false;
         }
@@ -533,7 +546,8 @@ impl Deck {
             return false;
         }
         let need = frames as f64 * self.playback_step(output_rate);
-        self.position + need >= self.duration_frames()
+        self.track_end()
+            .is_some_and(|end| self.position + need >= end)
     }
 
     fn audible(&self) -> bool {
@@ -686,8 +700,11 @@ impl Deck {
         if self.position < 0.0 {
             self.position = 0.0;
         }
-        if self.position >= self.duration_frames() {
-            self.position = self.duration_frames();
+        let Some(end) = self.track_end() else {
+            return;
+        };
+        if self.position >= end {
+            self.position = end;
             self.playing = false;
         }
     }
@@ -835,7 +852,7 @@ impl Deck {
             return;
         }
         let new_end = start + new_len;
-        if !new_end.is_finite() || new_end > self.duration_frames() {
+        if !new_end.is_finite() || self.track_end().is_some_and(|duration| new_end > duration) {
             return;
         }
         if self.join.is_none() {
@@ -1011,17 +1028,7 @@ fn read(
 }
 
 fn read_linear(audio: &Audio, position: f64) -> [f32; 2] {
-    let frames = &audio.frames;
-    let last = frames.len() - 1;
-    if position <= 0.0 {
-        return frames[0];
-    }
-    if position >= last as f64 {
-        return frames[last];
-    }
-    let index = position.floor() as usize;
-    let fraction = (position - index as f64) as f32;
-    lerp(frames[index], frames[index + 1], fraction)
+    audio.sample_at(position)
 }
 
 fn lerp(a: [f32; 2], b: [f32; 2], t: f32) -> [f32; 2] {
@@ -1037,10 +1044,7 @@ mod tests {
     #[test]
     fn a_restored_cue_keeps_the_exact_frame() {
         let mut deck = Deck::new();
-        deck.load(Audio {
-            sample_rate: 48_000,
-            frames: vec![[0.0, 0.0]; 100],
-        });
+        deck.load(Audio::from_frames(48_000, vec![[0.0, 0.0]; 100]));
         deck.restore_cue(CueSlot::Main, 12.25);
         deck.restore_cue(CueSlot::Hot(3), 40.0);
         deck.restore_cue(CueSlot::Hot(3), f64::NAN);
