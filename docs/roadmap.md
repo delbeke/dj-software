@@ -189,7 +189,7 @@ Decode on a worker. The callback reads published chunks. Analysis stays off that
 - [x] A newer load on the same deck wins over a load still decoding
 - [x] A decoded chunk that is not ready yet plays as silence with a fade
 - [x] Speed up the beat-grid estimate enough for a full library
-- [ ] The loaded track is analysed before the batch queue
+- [x] The loaded track is analysed before the batch queue
 - [ ] Batch analysis yields to a playing deck
 - [ ] Musical key
 - [ ] Loudness (EBU R128) and peak, stored for replay gain

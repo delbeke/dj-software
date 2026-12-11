@@ -21,6 +21,7 @@ use dj_library::{CueKind, Error as LibraryError, Grid, Library, Query};
 use rtrb::RingBuffer;
 use serde::{Deserialize, Serialize};
 
+use crate::analysis::Batch;
 use crate::booth::{Output as DeckOutput, Prepared, Stage};
 use crate::library::{database_path, engine_grid, memory_frames};
 use crate::midi::connect_first;
@@ -43,6 +44,7 @@ struct Gate {
     stage: Arc<Stage>,
     clients: Arc<Mutex<Vec<Client>>>,
     paths: Arc<Mutex<[Option<PathBuf>; 2]>>,
+    batch: Batch,
 }
 
 pub fn serve(options: &ScreenOptions) -> Result<(), HostError> {
@@ -67,6 +69,7 @@ pub fn serve(options: &ScreenOptions) -> Result<(), HostError> {
     };
     let clients = Arc::new(Mutex::new(Vec::new()));
     let paths = Arc::new(Mutex::new([None, None]));
+    let batch = Batch::start(Arc::clone(&library));
     let publishing = {
         let stage = Arc::clone(&stage);
         let clients = Arc::clone(&clients);
@@ -91,6 +94,7 @@ pub fn serve(options: &ScreenOptions) -> Result<(), HostError> {
                     stage: Arc::clone(&stage),
                     clients: Arc::clone(&clients),
                     paths: Arc::clone(&paths),
+                    batch: batch.clone(),
                 };
                 thread::spawn(move || session(stream, library, Some(gate)));
             }
@@ -109,6 +113,7 @@ pub fn serve(options: &ScreenOptions) -> Result<(), HostError> {
     let xruns = decks.errors();
     drop(decks);
     let _ = publishing.join();
+    batch.shutdown();
     remember(&mirrors, &paths, &options.db);
     if xruns > 0 {
         eprintln!("{xruns} audio callback error(s)");
@@ -343,6 +348,11 @@ fn load_deck(library: &Mutex<Library>, gate: &Gate, request: &str, body: &[u8]) 
             return cors(Reply::text(404, "Not Found", "the file is missing"), origin);
         }
     };
+    // Queue the load before the decoder publishes the first chunk. Analysis
+    // runs on its own worker. This request does not wait for it.
+    if looked.needs_analysis {
+        gate.batch.prioritize(asked.track_id);
+    }
     let Some(ticket) = gate.stage.accept(deck) else {
         return cors(Reply::text(404, "Not Found", "unknown deck"), origin);
     };
@@ -425,6 +435,7 @@ struct LookedUp {
     main: Option<f64>,
     hot: [Option<f64>; 8],
     memory: [Option<f64>; dj_engine::MEMORY_CUES],
+    needs_analysis: bool,
 }
 
 fn lookup(library: &Mutex<Library>, track_id: i64) -> Result<LookedUp, Reply> {
@@ -466,12 +477,15 @@ fn lookup(library: &Mutex<Library>, track_id: i64) -> Result<LookedUp, Reply> {
         }
     }
     let memory = memory_frames(&cues);
+    let needs_analysis = crate::analysis::needs_work(&library, track_id)
+        .map_err(|err| Reply::text(500, "Internal Server Error", &err.to_string()))?;
     Ok(LookedUp {
         path,
         grid: grid.as_ref().and_then(engine_grid),
         main,
         hot,
         memory,
+        needs_analysis,
     })
 }
 
@@ -1826,6 +1840,7 @@ mod tests {
                 stage: Arc::clone(&stage),
                 clients: Arc::clone(&clients),
                 paths,
+                batch: Batch::idle(),
             };
             let stop = Arc::clone(&stop);
             thread::spawn(move || {
