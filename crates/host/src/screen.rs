@@ -2,7 +2,8 @@
 //!
 //! The screen does not open the database. It asks this process. The bind
 //! address has to be a loopback address, so a page on another machine cannot
-//! read the library.
+//! read the library. Creating a playlist, and adding or removing a track,
+//! are writes on this same port.
 
 use std::io::{Read, Write};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream};
@@ -167,16 +168,12 @@ fn session(mut stream: TcpStream, library: Arc<Mutex<Library>>, gate: Option<Gat
         }
         return;
     }
-    let reply = if request_method(&request) == Some("POST") {
-        match &gate {
-            Some(gate) => load_deck(&library, gate, &request, &body),
-            None => Reply::text(503, "Service Unavailable", "the decks are not running"),
-        }
-    } else {
-        match library.lock() {
+    let reply = match request_method(&request) {
+        Some("POST") | Some("DELETE") => write_catalogue(&library, gate.as_ref(), &request, &body),
+        _ => match library.lock() {
             Ok(library) => respond(&library, &request),
             Err(_) => Reply::text(500, "Internal Server Error", "catalogue lock"),
-        }
+        },
     };
     let _ = write_reply(&mut stream, &reply);
 }
@@ -275,6 +272,41 @@ fn publish_loop(stage: Arc<Stage>, clients: Arc<Mutex<Vec<Client>>>, stop: Arc<A
 #[serde(rename_all = "camelCase")]
 struct LoadRequest {
     track_id: i64,
+}
+
+/// A playlist edit does not need the decks. Loading a track still does.
+fn write_catalogue(
+    library: &Mutex<Library>,
+    gate: Option<&Gate>,
+    request: &str,
+    body: &[u8],
+) -> Reply {
+    let origin = header(request, "origin");
+    if let Some(origin) = origin.as_deref() {
+        if !local_page(origin) {
+            return Reply::text(403, "Forbidden", "that page cannot read the catalogue");
+        }
+    }
+    let Some(target) = request_target(request) else {
+        return cors(Reply::text(400, "Bad Request", "no path"), origin);
+    };
+    let path = target.split('?').next().unwrap_or(target);
+    if request_method(request) == Some("POST") && deck_index(path).is_some() {
+        return match gate {
+            Some(gate) => load_deck(library, gate, request, body),
+            None => cors(
+                Reply::text(503, "Service Unavailable", "the decks are not running"),
+                origin,
+            ),
+        };
+    }
+    let Ok(mut library) = library.lock() else {
+        return cors(
+            Reply::text(500, "Internal Server Error", "catalogue lock"),
+            origin,
+        );
+    };
+    cors(edit_playlist(&mut library, request, body), origin)
 }
 
 fn load_deck(library: &Mutex<Library>, gate: &Gate, request: &str, body: &[u8]) -> Reply {
@@ -549,7 +581,11 @@ fn respond(library: &Library, request: &str) -> Reply {
         };
     }
     if method != "GET" {
-        return Reply::text(405, "Method Not Allowed", "the screen only reads");
+        return Reply::text(
+            405,
+            "Method Not Allowed",
+            "that call does not read the catalogue",
+        );
     }
     let (path, query) = target.split_once('?').unwrap_or((target, ""));
     match route(library, path, query) {
@@ -571,6 +607,12 @@ fn route(library: &Library, path: &str, query: &str) -> Result<Reply, Reply> {
         let body = serde_json::to_vec(&rows)
             .map_err(|err| Reply::text(500, "Internal Server Error", &err.to_string()))?;
         return Ok(Reply::json(200, "OK", body, None));
+    }
+    if path == "/api/playlists" {
+        return playlist_names(library);
+    }
+    if let Some(id) = playlist_tracks_id(path) {
+        return playlist_track_rows(library, id);
     }
     let Some(rest) = path.strip_prefix("/api/tracks/") else {
         return Err(Reply::text(404, "Not Found", "unknown path"));
@@ -594,6 +636,163 @@ fn route(library: &Library, path: &str, query: &str) -> Result<Reply, Reply> {
     let body = serde_json::to_vec(&view)
         .map_err(|err| Reply::text(500, "Internal Server Error", &err.to_string()))?;
     Ok(Reply::json(200, "OK", body, None))
+}
+
+#[derive(Deserialize)]
+struct NameRequest {
+    name: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct MembershipRequest {
+    track_id: i64,
+}
+
+#[derive(Serialize)]
+struct PlaylistName {
+    id: i64,
+    name: String,
+}
+
+enum PlaylistPath {
+    Collection,
+    One(i64),
+    Tracks(i64),
+    Member(i64, i64),
+}
+
+fn playlist_names(library: &Library) -> Result<Reply, Reply> {
+    let rows = library
+        .playlists()
+        .map_err(|err| Reply::text(500, "Internal Server Error", &err.to_string()))?;
+    let body = serde_json::to_vec(
+        &rows
+            .into_iter()
+            .map(|playlist| PlaylistName {
+                id: playlist.id,
+                name: playlist.name,
+            })
+            .collect::<Vec<_>>(),
+    )
+    .map_err(|err| Reply::text(500, "Internal Server Error", &err.to_string()))?;
+    Ok(Reply::json(200, "OK", body, None))
+}
+
+fn playlist_track_rows(library: &Library, id: i64) -> Result<Reply, Reply> {
+    let hits = library.browse_playlist(id).map_err(playlist_failure)?;
+    let rows: Vec<TrackRow> = hits.into_iter().map(TrackRow::from).collect();
+    let body = serde_json::to_vec(&rows)
+        .map_err(|err| Reply::text(500, "Internal Server Error", &err.to_string()))?;
+    Ok(Reply::json(200, "OK", body, None))
+}
+
+/// `/api/playlists/{id}` is the track list. Nested paths are edits, not reads.
+fn playlist_tracks_id(path: &str) -> Option<i64> {
+    let rest = path.strip_prefix("/api/playlists/")?;
+    if rest.is_empty() || rest.contains('/') {
+        return None;
+    }
+    rest.parse().ok()
+}
+
+fn playlist_path(path: &str) -> Option<PlaylistPath> {
+    let rest = path.strip_prefix("/api/playlists")?;
+    if rest.is_empty() {
+        return Some(PlaylistPath::Collection);
+    }
+    let rest = rest.strip_prefix('/')?;
+    let (id, tail) = match rest.split_once('/') {
+        Some((id, tail)) => (id, Some(tail)),
+        None => (rest, None),
+    };
+    let id: i64 = id.parse().ok()?;
+    let Some(tail) = tail else {
+        return Some(PlaylistPath::One(id));
+    };
+    if tail == "tracks" {
+        return Some(PlaylistPath::Tracks(id));
+    }
+    let track = tail.strip_prefix("tracks/")?;
+    if track.is_empty() || track.contains('/') {
+        return None;
+    }
+    Some(PlaylistPath::Member(id, track.parse().ok()?))
+}
+
+fn edit_playlist(library: &mut Library, request: &str, body: &[u8]) -> Reply {
+    let Some(target) = request_target(request) else {
+        return Reply::text(400, "Bad Request", "no path");
+    };
+    let path = target.split('?').next().unwrap_or(target);
+    let Some(route) = playlist_path(path) else {
+        return Reply::text(404, "Not Found", "unknown path");
+    };
+    match (request_method(request), route) {
+        (Some("POST"), PlaylistPath::Collection) => create_named(library, body),
+        (Some("POST"), PlaylistPath::Tracks(id)) => add_member(library, id, body),
+        (Some("DELETE"), PlaylistPath::One(id)) => match library.delete_playlist(id) {
+            Ok(()) => json_body(200, "OK", &serde_json::json!({ "id": id })),
+            Err(err) => playlist_failure(err),
+        },
+        (Some("DELETE"), PlaylistPath::Member(playlist, track)) => {
+            match library.remove_from_playlist(playlist, track) {
+                Ok(()) => json_body(
+                    200,
+                    "OK",
+                    &serde_json::json!({ "playlistId": playlist, "trackId": track }),
+                ),
+                Err(err) => playlist_failure(err),
+            }
+        }
+        _ => Reply::text(404, "Not Found", "unknown path"),
+    }
+}
+
+fn create_named(library: &mut Library, body: &[u8]) -> Reply {
+    let Ok(asked) = serde_json::from_slice::<NameRequest>(body) else {
+        return Reply::text(400, "Bad Request", "a playlist needs a name");
+    };
+    match library.create_playlist(&asked.name) {
+        Ok(id) => json_body(
+            201,
+            "Created",
+            &serde_json::json!({ "id": id, "name": asked.name.trim() }),
+        ),
+        Err(err) => playlist_failure(err),
+    }
+}
+
+fn add_member(library: &mut Library, playlist_id: i64, body: &[u8]) -> Reply {
+    let Ok(asked) = serde_json::from_slice::<MembershipRequest>(body) else {
+        return Reply::text(400, "Bad Request", "trackId is missing");
+    };
+    match library.add_to_playlist(playlist_id, asked.track_id) {
+        Ok(()) => json_body(
+            200,
+            "OK",
+            &serde_json::json!({ "playlistId": playlist_id, "trackId": asked.track_id }),
+        ),
+        Err(err) => playlist_failure(err),
+    }
+}
+
+fn json_body(status: u16, reason: &'static str, value: &serde_json::Value) -> Reply {
+    match serde_json::to_vec(value) {
+        Ok(body) => Reply::json(status, reason, body, None),
+        Err(err) => Reply::text(500, "Internal Server Error", &err.to_string()),
+    }
+}
+
+fn playlist_failure(err: dj_library::Error) -> Reply {
+    match err {
+        dj_library::Error::UnknownPlaylist(_) | dj_library::Error::UnknownTrack(_) => {
+            Reply::text(404, "Not Found", &err.to_string())
+        }
+        dj_library::Error::EmptyPlaylist => Reply::text(400, "Bad Request", &err.to_string()),
+        dj_library::Error::DuplicatePlaylist => Reply::text(409, "Conflict", &err.to_string()),
+        other => Reply::text(500, "Internal Server Error", &other.to_string()),
+    }
 }
 
 fn track_view(library: &Library, id: i64) -> Result<TrackView, Reply> {
@@ -765,7 +964,7 @@ fn write_reply(stream: &mut TcpStream, reply: &Reply) -> std::io::Result<()> {
         head.push_str("Access-Control-Allow-Origin: ");
         head.push_str(origin);
         head.push_str(
-            "\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nVary: Origin\r\n",
+            "\r\nAccess-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nVary: Origin\r\n",
         );
     }
     head.push_str("\r\n");
@@ -997,6 +1196,300 @@ mod tests {
         assert!(received.starts_with("HTTP/1.1 200 OK"), "{received}");
         assert!(received.contains("Warm"), "{received}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_screen_creates_lists_and_removes_a_playlist_without_the_track() {
+        let dir = std::env::temp_dir().join(format!("dj-playlists-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        std::fs::write(dir.join("one.wav"), wav(&[1, 2, 3, 4])).unwrap();
+        std::fs::write(dir.join("two.wav"), wav(&[4, 3, 2, 1])).unwrap();
+        let db = dir.join("library.sqlite");
+        let (first, second) = {
+            let mut library = Library::open(&db).unwrap();
+            let root = library.add_root(&dir).unwrap();
+            let first = library
+                .import(
+                    root,
+                    "one.wav",
+                    TrackDraft {
+                        title: "One",
+                        artist: "Ada",
+                        album: "Night",
+                        duration_frames: Some(96_000),
+                        sample_rate: Some(48_000),
+                    },
+                )
+                .unwrap();
+            let second = library
+                .import(
+                    root,
+                    "two.wav",
+                    TrackDraft {
+                        title: "Two",
+                        artist: "Bea",
+                        album: "",
+                        duration_frames: Some(48_000),
+                        sample_rate: Some(48_000),
+                    },
+                )
+                .unwrap();
+            library.set_cue(first, CueKind::Main, 12.25).unwrap();
+            library.set_cue(first, CueKind::Memory, 40.0).unwrap();
+            library.set_cue(second, CueKind::Hot(0), 8.0).unwrap();
+            library
+                .set_grid(
+                    first,
+                    &Grid::Fixed {
+                        bpm: 128.0,
+                        origin_frame: 0.0,
+                    },
+                )
+                .unwrap();
+            library.set_waveform(first, &[7, 8, 9]).unwrap();
+            (first, second)
+        };
+        let library = Arc::new(Mutex::new(Library::open(&db).unwrap()));
+
+        let created = {
+            let mut library = library.lock().unwrap();
+            edit_playlist(
+                &mut library,
+                "POST /api/playlists HTTP/1.1\r\n\r\n",
+                br#"{"name":"  Friday night  "}"#,
+            )
+        };
+        assert_eq!(
+            created.status,
+            201,
+            "{}",
+            String::from_utf8_lossy(&created.body)
+        );
+        let created_body: serde_json::Value = serde_json::from_slice(&created.body).unwrap();
+        let friday = created_body["id"].as_i64().unwrap();
+        assert_eq!(created_body["name"], "Friday night");
+
+        let empty = {
+            let mut library = library.lock().unwrap();
+            edit_playlist(
+                &mut library,
+                "POST /api/playlists HTTP/1.1\r\n\r\n",
+                br#"{"name":"   "}"#,
+            )
+        };
+        assert_eq!(empty.status, 400);
+        let duplicate = {
+            let mut library = library.lock().unwrap();
+            edit_playlist(
+                &mut library,
+                "POST /api/playlists HTTP/1.1\r\n\r\n",
+                br#"{"name":"Friday night"}"#,
+            )
+        };
+        assert_eq!(duplicate.status, 409);
+
+        let names = respond(
+            &library.lock().unwrap(),
+            "GET /api/playlists HTTP/1.1\r\n\r\n",
+        );
+        assert_eq!(names.status, 200);
+        let names: serde_json::Value = serde_json::from_slice(&names.body).unwrap();
+        assert_eq!(names[0]["id"], friday);
+        assert_eq!(names[0]["name"], "Friday night");
+
+        for track in [second, first, second] {
+            let added = {
+                let mut library = library.lock().unwrap();
+                edit_playlist(
+                    &mut library,
+                    &format!("POST /api/playlists/{friday}/tracks HTTP/1.1\r\n\r\n"),
+                    format!(r#"{{"trackId":{track}}}"#).as_bytes(),
+                )
+            };
+            assert_eq!(
+                added.status,
+                200,
+                "{}",
+                String::from_utf8_lossy(&added.body)
+            );
+        }
+        let missing_track = {
+            let mut library = library.lock().unwrap();
+            edit_playlist(
+                &mut library,
+                &format!("POST /api/playlists/{friday}/tracks HTTP/1.1\r\n\r\n"),
+                br#"{"trackId":999999}"#,
+            )
+        };
+        assert_eq!(missing_track.status, 404);
+
+        let listed = respond(
+            &library.lock().unwrap(),
+            &format!("GET /api/playlists/{friday} HTTP/1.1\r\n\r\n"),
+        );
+        assert_eq!(listed.status, 200);
+        let listed: Vec<serde_json::Value> = serde_json::from_slice(&listed.body).unwrap();
+        assert_eq!(
+            listed.len(),
+            2,
+            "adding a track twice does not duplicate it"
+        );
+        assert_eq!(listed[0]["id"], second);
+        assert_eq!(listed[0]["title"], "Two");
+        assert_eq!(listed[1]["id"], first);
+        assert_eq!(listed[1]["bpm"], 128.0);
+        let mut keys: Vec<_> = listed[1].as_object().unwrap().keys().cloned().collect();
+        keys.sort();
+        assert_eq!(
+            keys,
+            [
+                "album",
+                "artist",
+                "bpm",
+                "durationSeconds",
+                "id",
+                "musicalKey",
+                "title"
+            ]
+        );
+
+        let removed = {
+            let mut library = library.lock().unwrap();
+            edit_playlist(
+                &mut library,
+                &format!("DELETE /api/playlists/{friday}/tracks/{second} HTTP/1.1\r\n\r\n"),
+                b"",
+            )
+        };
+        assert_eq!(removed.status, 200);
+        let listed = respond(
+            &library.lock().unwrap(),
+            &format!("GET /api/playlists/{friday} HTTP/1.1\r\n\r\n"),
+        );
+        let listed: Vec<serde_json::Value> = serde_json::from_slice(&listed.body).unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0]["id"], first);
+
+        let catalogue = respond(&library.lock().unwrap(), "GET /api/tracks HTTP/1.1\r\n\r\n");
+        let catalogue_text = String::from_utf8(catalogue.body).unwrap();
+        assert!(catalogue_text.contains("One"), "{catalogue_text}");
+        assert!(catalogue_text.contains("Two"), "{catalogue_text}");
+        let second_view = respond(
+            &library.lock().unwrap(),
+            &format!("GET /api/tracks/{second} HTTP/1.1\r\n\r\n"),
+        );
+        let second_view = String::from_utf8(second_view.body).unwrap();
+        assert!(second_view.contains("\"kind\":\"hot\""), "{second_view}");
+        assert!(second_view.contains("\"frame\":8.0"), "{second_view}");
+
+        let deleted = {
+            let mut library = library.lock().unwrap();
+            edit_playlist(
+                &mut library,
+                &format!("DELETE /api/playlists/{friday} HTTP/1.1\r\n\r\n"),
+                b"",
+            )
+        };
+        assert_eq!(deleted.status, 200);
+        let names = respond(
+            &library.lock().unwrap(),
+            "GET /api/playlists HTTP/1.1\r\n\r\n",
+        );
+        let names = String::from_utf8(names.body).unwrap();
+        assert_eq!(names, "[]");
+        let gone = respond(
+            &library.lock().unwrap(),
+            &format!("GET /api/playlists/{friday} HTTP/1.1\r\n\r\n"),
+        );
+        assert_eq!(gone.status, 404);
+
+        let kept = respond(
+            &library.lock().unwrap(),
+            &format!("GET /api/tracks/{first} HTTP/1.1\r\n\r\n"),
+        );
+        assert_eq!(kept.status, 200);
+        let kept = String::from_utf8(kept.body).unwrap();
+        assert!(kept.contains("\"frame\":12.25"), "{kept}");
+        assert!(kept.contains("\"kind\":\"memory\""), "{kept}");
+        assert!(kept.contains("\"frame\":40.0"), "{kept}");
+        let catalogue = respond(&library.lock().unwrap(), "GET /api/tracks HTTP/1.1\r\n\r\n");
+        assert_eq!(catalogue.status, 200);
+        let catalogue = String::from_utf8(catalogue.body).unwrap();
+        assert!(
+            catalogue.contains("One") && catalogue.contains("Two"),
+            "{catalogue}"
+        );
+
+        let foreign = write_catalogue(
+            &library,
+            None,
+            "POST /api/playlists HTTP/1.1\r\nOrigin: https://evil.example\r\n\r\n",
+            br#"{"name":"Nope"}"#,
+        );
+        assert_eq!(foreign.status, 403);
+        assert!(foreign.cors.is_none());
+
+        let listener = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0))).unwrap();
+        let address = listener.local_addr().unwrap();
+        let held = Arc::clone(&library);
+        thread::spawn(move || {
+            for _ in 0..3 {
+                let (stream, _) = listener.accept().unwrap();
+                session(stream, Arc::clone(&held), None);
+            }
+        });
+        let options = exchange(
+            address,
+            b"OPTIONS /api/playlists HTTP/1.1\r\nOrigin: http://127.0.0.1:5173\r\n\r\n",
+        );
+        assert!(options.starts_with("HTTP/1.1 204"), "{options}");
+        assert!(
+            options.contains("Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS"),
+            "{options}"
+        );
+        let live = br#"{"name":"Live"}"#;
+        let request = format!(
+            "POST /api/playlists HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+            live.len(),
+            std::str::from_utf8(live).unwrap()
+        );
+        let created = exchange(address, request.as_bytes());
+        assert!(created.starts_with("HTTP/1.1 201 Created"), "{created}");
+        assert!(created.contains("Live"), "{created}");
+        let live_id =
+            serde_json::from_str::<serde_json::Value>(created.split("\r\n\r\n").nth(1).unwrap())
+                .unwrap()["id"]
+                .as_i64()
+                .unwrap();
+        let removed = exchange(
+            address,
+            format!("DELETE /api/playlists/{live_id} HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+                .as_bytes(),
+        );
+        assert!(removed.starts_with("HTTP/1.1 200 OK"), "{removed}");
+        let names = respond(
+            &library.lock().unwrap(),
+            "GET /api/playlists HTTP/1.1\r\n\r\n",
+        );
+        assert_eq!(String::from_utf8(names.body).unwrap(), "[]");
+        let kept = respond(
+            &library.lock().unwrap(),
+            &format!("GET /api/tracks/{first} HTTP/1.1\r\n\r\n"),
+        );
+        let kept = String::from_utf8(kept.body).unwrap();
+        assert!(kept.contains("\"frame\":12.25"), "{kept}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn exchange(address: SocketAddr, request: &[u8]) -> String {
+        let mut client = TcpStream::connect(address).unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        client.write_all(request).unwrap();
+        let mut received = Vec::new();
+        client.read_to_end(&mut received).unwrap();
+        String::from_utf8(received).unwrap()
     }
 
     #[test]

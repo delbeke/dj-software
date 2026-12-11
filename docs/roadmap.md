@@ -178,7 +178,7 @@ The catalogue and the waveform already know a memory cue and a saved loop. The d
 ## 15. Catalogue follow-ups
 
 - [x] Remove locations whose file is gone, without losing the track's cues
-- [ ] Playlists in the library pane
+- [x] Playlists in the library pane
 - [ ] The library pane can filter by key and tempo
 
 ## 16. Loading and analysis that keep up with a real library

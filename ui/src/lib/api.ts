@@ -8,6 +8,21 @@ export type TrackRow = {
   durationSeconds: number | null;
 };
 
+export type PlaylistSummary = {
+  id: number;
+  name: string;
+};
+
+export class CatalogueError extends Error {
+  readonly status: number;
+
+  constructor(status: number, label: string) {
+    super(`${label} ${status}`);
+    this.name = "CatalogueError";
+    this.status = status;
+  }
+}
+
 export type CueMark = {
   kind: "main" | "hot" | "memory";
   slot: number | null;
@@ -50,9 +65,64 @@ export async function searchTracks(text: string): Promise<TrackRow[]> {
   }
   const response = await fetch(`${host}/api/tracks?${params}`);
   if (!response.ok) {
-    throw new Error(`catalogue ${response.status}`);
+    throw new CatalogueError(response.status, "catalogue");
   }
   return (await response.json()) as TrackRow[];
+}
+
+export async function listPlaylists(): Promise<PlaylistSummary[]> {
+  const response = await fetch(`${host}/api/playlists`);
+  if (!response.ok) {
+    throw new CatalogueError(response.status, "playlists");
+  }
+  return (await response.json()) as PlaylistSummary[];
+}
+
+export async function playlistTracks(id: number): Promise<TrackRow[]> {
+  const response = await fetch(`${host}/api/playlists/${id}`);
+  if (!response.ok) {
+    throw new CatalogueError(response.status, "playlist");
+  }
+  return (await response.json()) as TrackRow[];
+}
+
+export async function createPlaylist(name: string): Promise<PlaylistSummary> {
+  const response = await fetch(`${host}/api/playlists`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ name }),
+  });
+  if (!response.ok) {
+    throw new CatalogueError(response.status, "playlist");
+  }
+  return (await response.json()) as PlaylistSummary;
+}
+
+export async function addToPlaylist(playlistId: number, trackId: number): Promise<void> {
+  const response = await fetch(`${host}/api/playlists/${playlistId}/tracks`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ trackId }),
+  });
+  if (!response.ok) {
+    throw new CatalogueError(response.status, "playlist");
+  }
+}
+
+export async function removeFromPlaylist(playlistId: number, trackId: number): Promise<void> {
+  const response = await fetch(`${host}/api/playlists/${playlistId}/tracks/${trackId}`, {
+    method: "DELETE",
+  });
+  if (!response.ok) {
+    throw new CatalogueError(response.status, "playlist");
+  }
+}
+
+export async function deletePlaylist(id: number): Promise<void> {
+  const response = await fetch(`${host}/api/playlists/${id}`, { method: "DELETE" });
+  if (!response.ok) {
+    throw new CatalogueError(response.status, "playlist");
+  }
 }
 
 export type DeckLive = {
