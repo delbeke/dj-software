@@ -2,9 +2,10 @@
 //!
 //! The audio callback is the only owner of the engine. A worker decodes the
 //! file and publishes chunks into one [`Audio`]. The first chunk is what
-//! [`Stage::offer`] hands over. The callback swaps that in at the start of a
-//! buffer and reads the chunks already published. A later chunk shows up in
-//! the same audio. The callback does not free the previous file. Position
+//! [`Stage::offer`] hands over. A newer load accepts a new ticket first, so
+//! a chunk, a finish, or an install from the older decode does not land.
+//! The callback swaps a current ticket in at the start of a buffer and reads
+//! the chunks already published. It does not free the previous file. Position
 //! and speed leave the callback as atomics. A later thread sends them to the
 //! window.
 
@@ -15,7 +16,7 @@ use std::time::Duration;
 
 use cpal::traits::{DeviceTrait, StreamTrait};
 use cpal::StreamConfig;
-use dj_engine::{Audio, BeatGrid, Command, CueSlot, Engine, MEMORY_CUES};
+use dj_engine::{Audio, BeatGrid, Command, CueSlot, Engine, LoadEpoch, LoadTicket, MEMORY_CUES};
 use dj_protocol::{DeckState, LiveState};
 use rtrb::Consumer;
 
@@ -34,6 +35,8 @@ pub struct Prepared {
     pub main: Option<f64>,
     pub hot: [Option<f64>; 8],
     pub memory: [Option<f64>; MEMORY_CUES],
+    /// The load this file belongs to. A newer accept makes it stale.
+    pub ticket: LoadTicket,
 }
 
 /// Shared with the callback. Every field is an atomic or a pointer the
@@ -44,7 +47,7 @@ pub struct Stage {
     retired: [AtomicPtr<Audio>; RETIRED],
     retired_at: AtomicU64,
     track: [AtomicI64; DECKS],
-    generation: [AtomicU64; DECKS],
+    epoch: [Arc<LoadEpoch>; DECKS],
     revision: AtomicU64,
     position: [AtomicU64; DECKS],
     speed: [AtomicU64; DECKS],
@@ -72,7 +75,7 @@ impl Stage {
             retired: std::array::from_fn(|_| AtomicPtr::new(std::ptr::null_mut())),
             retired_at: AtomicU64::new(0),
             track: std::array::from_fn(|_| AtomicI64::new(-1)),
-            generation: std::array::from_fn(|_| AtomicU64::new(0)),
+            epoch: std::array::from_fn(|_| LoadEpoch::new()),
             revision: AtomicU64::new(0),
             position: std::array::from_fn(|_| AtomicU64::new(0)),
             speed: std::array::from_fn(|_| AtomicU64::new(0)),
@@ -95,6 +98,20 @@ impl Stage {
 
     pub fn set_output_rate(&self, rate: u32) {
         self.output_rate.store(rate.max(1), Ordering::Relaxed);
+    }
+
+    /// The next load on `deck`. An older decode's ticket is no longer current,
+    /// and a file still waiting here is dropped on this thread.
+    pub fn accept(&self, deck: usize) -> Option<LoadTicket> {
+        let epoch = self.epoch.get(deck)?;
+        let ticket = epoch.accept();
+        let previous = self.pending[deck].swap(std::ptr::null_mut(), Ordering::AcqRel);
+        if !previous.is_null() {
+            // SAFETY: `offer` allocated this box. The swap means the callback
+            // has not taken it, so freeing it here is off the callback.
+            drop(unsafe { Box::from_raw(previous) });
+        }
+        Some(ticket)
     }
 
     /// Hand a decoded file to the callback. A file still waiting on this deck
@@ -124,7 +141,8 @@ impl Stage {
         self.revision.load(Ordering::Acquire)
     }
 
-    /// Take any published file. Called at the start of the buffer.
+    /// Take a file whose load is still the newest. Called at the start of the buffer.
+    /// An older decode's install is retired and does not replace the deck.
     pub fn install(&self, engine: &mut Engine) {
         for index in 0..DECKS {
             let ptr = self.pending[index].swap(std::ptr::null_mut(), Ordering::AcqRel);
@@ -135,10 +153,15 @@ impl Stage {
             let load = unsafe { Box::from_raw(ptr) };
             let Some(deck) = engine.deck_mut(index) else {
                 self.retire(Some(load.audio));
-                self.generation[index].fetch_add(1, Ordering::Release);
                 continue;
             };
-            let previous = deck.load(load.audio);
+            let previous = match deck.load_latest(&load.ticket, load.audio) {
+                Ok(previous) => previous,
+                Err(audio) => {
+                    self.retire(Some(audio));
+                    continue;
+                }
+            };
             deck.set_grid(load.grid);
             deck.apply(Command::ClearCue(CueSlot::Main));
             for slot in 0..8u8 {
@@ -162,7 +185,6 @@ impl Stage {
             }
             self.track[index].store(load.track_id, Ordering::Release);
             self.revision.fetch_add(1, Ordering::Release);
-            self.generation[index].fetch_add(1, Ordering::Release);
             self.retire(previous);
         }
     }
@@ -500,8 +522,12 @@ fn clocked(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dj_engine::Audio;
+    use dj_engine::{Audio, LoadEpoch};
     use rtrb::RingBuffer;
+
+    fn current_ticket() -> dj_engine::LoadTicket {
+        LoadEpoch::new().accept()
+    }
 
     #[test]
     fn a_load_reaches_the_deck_and_the_playhead_moves() {
@@ -525,6 +551,7 @@ mod tests {
                 main: Some(50.0),
                 hot,
                 memory,
+                ticket: current_ticket(),
             },
         );
         let mut data = vec![0.0f32; 64];
@@ -547,6 +574,7 @@ mod tests {
                 main: None,
                 hot: [None; 8],
                 memory: [None; MEMORY_CUES],
+                ticket: current_ticket(),
             },
         );
         service(&mut engine, &stage, &mut consumer, &mut data, 2);
@@ -605,6 +633,7 @@ mod tests {
                 main: None,
                 hot: [None; 8],
                 memory: [None; MEMORY_CUES],
+                ticket: current_ticket(),
             },
         );
         let mut install = vec![0.0f32; 64];
@@ -664,6 +693,7 @@ mod tests {
                 main: Some(40_000.0),
                 hot,
                 memory: [None; MEMORY_CUES],
+                ticket: current_ticket(),
             },
         );
         stage.offer(
@@ -678,6 +708,7 @@ mod tests {
                 main: Some(100.0),
                 hot: [None; 8],
                 memory: [None; MEMORY_CUES],
+                ticket: current_ticket(),
             },
         );
         let mut data = vec![0.0f32; 64];
@@ -769,5 +800,50 @@ mod tests {
             .unwrap();
         service(&mut engine, &stage, &mut consumer, &mut data, 2);
         assert!(!stage.headphone_cue(1));
+    }
+
+    #[test]
+    fn an_older_install_does_not_replace_a_newer_load() {
+        let stage = Stage::new();
+        stage.set_output_rate(48_000);
+        let mut engine = Engine::new(48_000);
+        let (_producer, mut consumer) = RingBuffer::<Directed>::new(8);
+        let mut data = vec![0.0f32; 64];
+
+        let first = stage.accept(0).expect("deck 0");
+        let newer = stage.accept(0).expect("deck 0");
+        stage.offer(0, silent(1, first));
+        service(&mut engine, &stage, &mut consumer, &mut data, 2);
+        assert_eq!(stage.track(0), -1, "the older install must not land");
+
+        stage.offer(0, silent(2, newer));
+        service(&mut engine, &stage, &mut consumer, &mut data, 2);
+        assert_eq!(stage.track(0), 2);
+
+        let queued = stage.accept(0).expect("deck 0");
+        stage.offer(0, silent(3, queued));
+        let latest = stage.accept(0).expect("deck 0");
+        service(&mut engine, &stage, &mut consumer, &mut data, 2);
+        assert_eq!(
+            stage.track(0),
+            2,
+            "a file still waiting is dropped when a newer load is accepted"
+        );
+        stage.offer(0, silent(4, latest));
+        service(&mut engine, &stage, &mut consumer, &mut data, 2);
+        assert_eq!(stage.track(0), 4);
+        stage.drain();
+    }
+
+    fn silent(track_id: i64, ticket: dj_engine::LoadTicket) -> Prepared {
+        Prepared {
+            track_id,
+            audio: Audio::from_frames(48_000, vec![[0.0, 0.0]; 64]),
+            grid: None,
+            main: None,
+            hot: [None; 8],
+            memory: [None; MEMORY_CUES],
+            ticket,
+        }
     }
 }

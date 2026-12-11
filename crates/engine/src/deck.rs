@@ -2,7 +2,7 @@
 //! The mixer and the sync leader live on [`crate::Engine`], because they need
 //! every deck at once.
 
-use crate::audio::Audio;
+use crate::audio::{Audio, LoadTicket};
 use crate::command::{Command, CueSlot, EqBand, MEMORY_CUES};
 use crate::eq::Tone;
 use crate::grid::{BeatGrid, Quantize};
@@ -142,6 +142,21 @@ impl Deck {
         self.key.reset();
         self.tone.reset_state();
         previous
+    }
+
+    /// Install `audio` when `ticket` is still the newest load on this deck.
+    ///
+    /// An older ticket leaves the deck on the newer file. The audio comes
+    /// back so the caller can free it off the callback.
+    pub fn load_latest(
+        &mut self,
+        ticket: &LoadTicket,
+        audio: Audio,
+    ) -> Result<Option<Audio>, Audio> {
+        if !ticket.current() {
+            return Err(audio);
+        }
+        Ok(self.load(audio))
     }
 
     /// Apply a command from the audio thread. Callers outside that thread

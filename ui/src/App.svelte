@@ -202,8 +202,9 @@
       if (shown[deck] !== row.id) return;
       decks = decks.map((current, index) => (index === deck ? loaded : current));
     } catch {
+      if (shown[deck] !== row.id) return;
       status = "That track could not be loaded.";
-      if (shown[deck] === row.id) shown[deck] = decks[deck]?.view.id ?? null;
+      shown[deck] = decks[deck]?.view.id ?? null;
     }
   }
 
