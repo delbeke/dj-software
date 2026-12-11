@@ -11,7 +11,9 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use symphonia::core::audio::SampleBuffer;
-use symphonia::core::codecs::{Decoder, DecoderOptions};
+use symphonia::core::codecs::{
+    CodecType, Decoder, DecoderOptions, CODEC_TYPE_MP1, CODEC_TYPE_MP2, CODEC_TYPE_MP3,
+};
 use symphonia::core::errors::Error as SymphoniaError;
 use symphonia::core::formats::{FormatOptions, FormatReader};
 use symphonia::core::io::{MediaSource, MediaSourceStream};
@@ -55,16 +57,34 @@ impl Audio {
 
     /// Number of frames, as the `f64` a playhead is measured in.
     ///
-    /// A file still being read reports the length from its header when that
-    /// length is known, so the deck does not stop at the first chunk.
+    /// A header that states a length, and the count stored when the worker
+    /// finishes, are that number. While the worker is still going and the
+    /// container did not state a length, this is 0. The published count is
+    /// not a length: a frame past it is silence, and the deck keeps playing.
     pub fn duration_frames(&self) -> f64 {
-        if let Some(live) = &self.live {
-            if live.done.load(Ordering::Acquire) || live.known.load(Ordering::Acquire) {
-                return live.total.load(Ordering::Acquire) as f64;
-            }
-            return live.published.load(Ordering::Acquire) as f64;
+        if self.live.is_some() {
+            return self.resolved_length().unwrap_or(0.0);
         }
         self.frames.len() as f64
+    }
+
+    /// Where playback stops, when that frame is known.
+    ///
+    /// `None` while a worker has not finished and the container did not state
+    /// a length. Callers that stop, seek, or loop use this. [`Self::duration_frames`]
+    /// is 0 in that same window, which is not the end of the track.
+    pub(crate) fn track_end(&self) -> Option<f64> {
+        if self.live.is_some() {
+            self.resolved_length()
+        } else {
+            Some(self.frames.len() as f64)
+        }
+    }
+
+    fn resolved_length(&self) -> Option<f64> {
+        self.live
+            .as_ref()
+            .and_then(|live| live.resolved().map(|frames| frames as f64))
     }
 
     /// Frames from the start that a reader can already hear.
@@ -240,7 +260,7 @@ impl Session {
             .codec_params
             .sample_rate
             .ok_or_else(|| DecodeError::Failed("no sample rate".into()))?;
-        let n_frames = track.codec_params.n_frames;
+        let n_frames = header_length(track.codec_params.codec, track.codec_params.n_frames);
         let params = track.codec_params.clone();
         let decoder = symphonia::default::get_codecs()
             .make(&params, &DecoderOptions::default())
@@ -303,6 +323,22 @@ fn append_stereo(decoded: symphonia::core::audio::AudioBufferRef<'_>, into: &mut
 
 fn lerp(a: [f32; 2], b: [f32; 2], t: f32) -> [f32; 2] {
     [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]
+}
+
+/// Length stated by the container, when that number will not grow at finish.
+///
+/// Symphonia 0.5.5 leaves `n_frames` empty for a FLAC stream whose total-sample
+/// field is 0, and for an MP3 whose Xing or Info tag has no frame count. It
+/// also writes a bitrate estimate into the same field when an MPEG file has
+/// neither that count nor a VBRI tag. The estimate can be short of the samples
+/// the worker decodes. Stopping on it leaves the deck paused after finish
+/// stores the real length, so an MPEG `n_frames` waits for the worker.
+fn header_length(codec: CodecType, n_frames: Option<u64>) -> Option<u64> {
+    let frames = n_frames.filter(|frames| *frames > 0)?;
+    if matches!(codec, CODEC_TYPE_MP1 | CODEC_TYPE_MP2 | CODEC_TYPE_MP3) {
+        return None;
+    }
+    Some(frames)
 }
 
 /// Chunks a worker fills and the callback reads.
@@ -405,7 +441,7 @@ impl LiveAudio {
             return [0.0, 0.0];
         }
         let index = index_f as u64;
-        if let Some(total) = self.end() {
+        if let Some(total) = self.resolved() {
             if total == 0 {
                 return [0.0, 0.0];
             }
@@ -427,7 +463,7 @@ impl LiveAudio {
             return here;
         }
         let next = index + 1;
-        if self.end().is_some_and(|total| next >= total) {
+        if self.resolved().is_some_and(|total| next >= total) {
             return here;
         }
         if next >= published {
@@ -436,7 +472,8 @@ impl LiveAudio {
         lerp(here, self.frame(next, published), fraction)
     }
 
-    fn end(&self) -> Option<u64> {
+    /// Header length, or the count finish stored. Absent while both are still open.
+    fn resolved(&self) -> Option<u64> {
         if self.done.load(Ordering::Acquire) || self.known.load(Ordering::Acquire) {
             Some(self.total.load(Ordering::Acquire))
         } else {
@@ -600,9 +637,9 @@ mod tests {
             deck.apply(Command::SeekFrames(published as f64 + 32.0));
             let mut missed = vec![[0.0; 2]; 32];
             deck.process(&mut missed, rate);
-            let _ = rendered_tx.send((start, missed));
+            let _ = rendered_tx.send((start, missed, deck.is_playing()));
         });
-        let (start, missed) = rendered_rx
+        let (start, missed, playing) = rendered_rx
             .recv_timeout(Duration::from_secs(2))
             .expect("the callback waited for a chunk that was not published");
 
@@ -610,6 +647,10 @@ mod tests {
         assert!(
             missed.iter().all(|frame| *frame == [0.0, 0.0]),
             "a missing chunk should be silence"
+        );
+        assert!(
+            playing,
+            "the header length is the whole file, so the first chunk is not the end"
         );
         assert!(gate.blocked.load(Ordering::Acquire));
         assert_eq!(view.published_frames(), published);
@@ -620,6 +661,147 @@ mod tests {
             gate.wake.notify_all();
         }
         worker.join().unwrap().expect("decode");
+    }
+
+    /// A WAV header states the length, so the other test never reaches the
+    /// window where finish is what makes the file finite. Here the length
+    /// stays open until finish. Silence past the published audio is not the
+    /// end: the deck is still playing, and a later chunk is heard.
+    #[test]
+    fn an_unknown_length_keeps_playing_until_finish() {
+        use std::time::Duration;
+
+        use crate::deck::Deck;
+
+        let rate = 48_000;
+        let total = CHUNK_FRAMES * 2 + 64;
+        let mut samples = Vec::with_capacity(total);
+        for i in 0..total {
+            let value =
+                (2.0 * std::f64::consts::PI * 440.0 * i as f64 / f64::from(rate)).sin() as f32;
+            samples.push([value, value]);
+        }
+        let live = LiveAudio::new(rate, None);
+        live.publish(0, samples[..CHUNK_FRAMES].to_vec());
+        let audio = live.handle(rate);
+        assert_eq!(audio.published_frames(), CHUNK_FRAMES as u64);
+        assert_eq!(
+            audio.duration_frames(),
+            0.0,
+            "an open length is not the published count"
+        );
+
+        let (go_tx, go_rx) = std::sync::mpsc::channel::<()>();
+        let (gap_tx, gap_rx) = std::sync::mpsc::channel();
+        let (later_tx, later_rx) = std::sync::mpsc::channel();
+        let (end_tx, end_rx) = std::sync::mpsc::channel();
+        let played = audio.clone();
+        std::thread::spawn(move || {
+            let mut deck = Deck::new();
+            deck.load(played);
+            deck.play();
+            let mut start = vec![[0.0; 2]; 256];
+            deck.process(&mut start, rate);
+            let mut through = vec![[0.0; 2]; CHUNK_FRAMES - 256];
+            deck.process(&mut through, rate);
+            let mut gap = vec![[0.0; 2]; 32];
+            deck.process(&mut gap, rate);
+            let _ = gap_tx.send((start, gap, deck.is_playing(), deck.position_frames()));
+            if go_rx.recv().is_err() {
+                return;
+            }
+            let mut later = vec![[0.0; 2]; 64];
+            deck.process(&mut later, rate);
+            let _ = later_tx.send((later, deck.is_playing(), deck.position_frames()));
+            if go_rx.recv().is_err() {
+                return;
+            }
+            let mut rest = vec![[0.0; 2]; CHUNK_FRAMES];
+            deck.process(&mut rest, rate);
+            let _ = end_tx.send((deck.is_playing(), deck.position_frames()));
+        });
+
+        let (start, gap, playing, position) = gap_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("the callback waited for audio that was not published");
+        assert_eq!(&start[..], &samples[..256]);
+        assert!(
+            gap.iter().all(|frame| *frame == [0.0, 0.0]),
+            "a frame past the published count is silence"
+        );
+        assert!(playing, "silence past the published audio is not the end");
+        assert!(
+            (position - (CHUNK_FRAMES as f64 + 32.0)).abs() < 1e-6,
+            "position {position}"
+        );
+
+        live.publish(
+            CHUNK_FRAMES as u64,
+            samples[CHUNK_FRAMES..CHUNK_FRAMES * 2].to_vec(),
+        );
+        go_tx.send(()).expect("render thread ended early");
+        let (later, playing_later, position_later) = later_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("the later chunk was not rendered");
+        let from = CHUNK_FRAMES + 32;
+        assert_eq!(&later[..], &samples[from..from + 64]);
+        assert!(
+            later.iter().any(|frame| frame[0].abs() > 0.1),
+            "the later chunk should be audible"
+        );
+        assert!(playing_later);
+        assert!((position_later - (from + 64) as f64).abs() < 1e-6);
+        assert_eq!(
+            audio.duration_frames(),
+            0.0,
+            "another published chunk is still not the length"
+        );
+
+        live.finish(total as u64);
+        assert_eq!(audio.duration_frames(), total as f64);
+        go_tx.send(()).expect("render thread ended early");
+        let (playing_at_end, position_at_end) = end_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("the deck did not reach the finished length");
+        assert!(!playing_at_end);
+        assert!((position_at_end - total as f64).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_seek_past_published_audio_does_not_end_an_open_file() {
+        use crate::command::Command;
+        use crate::deck::Deck;
+
+        let live = LiveAudio::new(48_000, None);
+        live.publish(0, vec![[0.25, -0.5]; CHUNK_FRAMES]);
+        let mut deck = Deck::new();
+        deck.load(live.handle(48_000));
+        deck.play();
+        deck.apply(Command::SeekFrames(CHUNK_FRAMES as f64 + 32.0));
+        assert!(
+            (deck.position_frames() - (CHUNK_FRAMES as f64 + 32.0)).abs() < 1e-9,
+            "seek clamped to {}",
+            deck.position_frames()
+        );
+        let mut missed = vec![[0.0; 2]; 16];
+        deck.process(&mut missed, 48_000);
+        assert!(missed.iter().all(|frame| *frame == [0.0, 0.0]));
+        assert!(deck.is_playing());
+    }
+
+    #[test]
+    fn an_mpeg_frame_count_is_not_a_header_length() {
+        use symphonia::core::codecs::{CODEC_TYPE_FLAC, CODEC_TYPE_MP3, CODEC_TYPE_PCM_S16LE};
+
+        assert_eq!(header_length(CODEC_TYPE_MP3, Some(12_000)), None);
+        assert_eq!(header_length(CODEC_TYPE_MP3, None), None);
+        assert_eq!(header_length(CODEC_TYPE_FLAC, Some(12_000)), Some(12_000));
+        assert_eq!(header_length(CODEC_TYPE_FLAC, Some(0)), None);
+        assert_eq!(header_length(CODEC_TYPE_FLAC, None), None);
+        assert_eq!(
+            header_length(CODEC_TYPE_PCM_S16LE, Some(12_000)),
+            Some(12_000)
+        );
     }
 
     struct Hold {

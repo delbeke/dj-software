@@ -11,12 +11,12 @@ use std::time::Duration;
 
 use cpal::traits::{DeviceTrait, StreamTrait};
 use dj_controllers::{Output, Session};
-use dj_engine::{decode, Command, Engine};
+use dj_engine::{Command, Engine};
 use rtrb::RingBuffer;
 
 use crate::midi::connect_first;
 use crate::output::{render_engine, Directed};
-use crate::{clock, f32_config, find_device, HostError, MixOptions};
+use crate::{clock, clock_total, f32_config, find_device, HostError, MixOptions};
 
 const DEFAULT_MAP: &str = "mappings/ddj-flx4.toml";
 
@@ -24,6 +24,7 @@ struct Live {
     tempo: [AtomicU64; 2],
     gain: [AtomicU64; 2],
     position: [AtomicU64; 2],
+    duration: [AtomicU64; 2],
     crossfader: AtomicU64,
     playing: AtomicU8,
     headphone_cue: AtomicU8,
@@ -41,6 +42,7 @@ impl Live {
                 AtomicU64::new(1.0f64.to_bits()),
             ],
             position: [AtomicU64::new(0), AtomicU64::new(0)],
+            duration: [AtomicU64::new(0), AtomicU64::new(0)],
             crossfader: AtomicU64::new(0.5f64.to_bits()),
             playing: AtomicU8::new(0),
             headphone_cue: AtomicU8::new(0),
@@ -57,6 +59,7 @@ impl Live {
             self.tempo[index].store(deck.tempo().to_bits(), Ordering::Relaxed);
             self.gain[index].store(f64::from(engine.gain(index)).to_bits(), Ordering::Relaxed);
             self.position[index].store(deck.position_frames().to_bits(), Ordering::Relaxed);
+            self.duration[index].store(deck.duration_frames().to_bits(), Ordering::Relaxed);
             if deck.is_playing() {
                 playing |= 1u8 << index;
             }
@@ -91,6 +94,13 @@ impl Live {
             .unwrap_or(0.0)
     }
 
+    fn duration(&self, deck: usize) -> f64 {
+        self.duration
+            .get(deck)
+            .map(|duration| f64::from_bits(duration.load(Ordering::Relaxed)))
+            .unwrap_or(0.0)
+    }
+
     fn crossfader(&self) -> f64 {
         f64::from_bits(self.crossfader.load(Ordering::Relaxed))
     }
@@ -114,7 +124,6 @@ pub fn mix(options: &MixOptions) -> Result<(), HostError> {
     let left = load_file(&options.paths[0])?;
     let right = load_file(&options.paths[1])?;
     let rates = [left.sample_rate, right.sample_rate];
-    let durations = [left.audio.duration_frames(), right.audio.duration_frames()];
 
     let host = cpal::default_host();
     let device = find_device(&host, options.device.as_deref())?;
@@ -236,14 +245,12 @@ pub fn mix(options: &MixOptions) -> Result<(), HostError> {
         thread::sleep(Duration::from_millis(200));
         let left = live.position(0) / rates[0] as f64;
         let right = live.position(1) / rates[1] as f64;
-        let total_left = durations[0] / rates[0] as f64;
-        let total_right = durations[1] / rates[1] as f64;
         print!(
             "\r  {} / {}    {} / {}   ",
             clock(left),
-            clock(total_left),
+            clock_total(live.duration(0), rates[0]),
             clock(right),
-            clock(total_right)
+            clock_total(live.duration(1), rates[1])
         );
         let _ = io::stdout().flush();
     }
@@ -269,8 +276,7 @@ struct Loaded {
 }
 
 fn load_file(path: &Path) -> Result<Loaded, HostError> {
-    let bytes = fs::read(path).map_err(|err| HostError::Io(path.to_path_buf(), err))?;
-    let audio = decode(&bytes).map_err(HostError::Decode)?;
+    let audio = crate::open_streaming(path)?;
     let sample_rate = audio.sample_rate;
     Ok(Loaded { audio, sample_rate })
 }
