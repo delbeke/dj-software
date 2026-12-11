@@ -716,6 +716,7 @@ impl Library {
     /// ordered by artist and title.
     pub fn search(&self, query: &Query) -> Result<Vec<Track>> {
         let pattern = query_pattern(query);
+        let key = query_key(query);
         let sql = format!(
             "SELECT tracks.* FROM tracks
              LEFT JOIN grids ON grids.track_id = tracks.id
@@ -725,7 +726,7 @@ impl Library {
         let mut statement = self.conn.prepare(&sql)?;
         let tracks = statement
             .query_map(
-                params![pattern, query.musical_key, query.min_bpm, query.max_bpm,],
+                params![pattern, key, query.min_bpm, query.max_bpm,],
                 read_track,
             )?
             .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -735,6 +736,7 @@ impl Library {
     /// The same filter as [`Library::search`], without the waveform blob.
     pub fn browse(&self, query: &Query) -> Result<Vec<BrowseHit>> {
         let pattern = query_pattern(query);
+        let key = query_key(query);
         let sql = format!(
             "SELECT tracks.id, tracks.title, tracks.artist, tracks.album,
                     tracks.musical_key, tracks.duration_frames, tracks.sample_rate,
@@ -747,7 +749,7 @@ impl Library {
         let mut statement = self.conn.prepare(&sql)?;
         let rows = statement
             .query_map(
-                params![pattern, query.musical_key, query.min_bpm, query.max_bpm,],
+                params![pattern, key, query.min_bpm, query.max_bpm,],
                 read_hit,
             )?
             .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -851,21 +853,29 @@ impl Library {
     }
 
     /// The same rows as [`Library::playlist`], without the waveform blob, in
-    /// the order tracks were added.
-    pub fn browse_playlist(&self, playlist_id: i64) -> Result<Vec<BrowseHit>> {
+    /// the order tracks were added. `query` is the catalogue filter, so an
+    /// empty query is the whole playlist.
+    pub fn browse_playlist(&self, playlist_id: i64, query: &Query) -> Result<Vec<BrowseHit>> {
         self.require_playlist(playlist_id)?;
-        let mut statement = self.conn.prepare(
+        let pattern = query_pattern(query);
+        let key = query_key(query);
+        let sql = format!(
             "SELECT tracks.id, tracks.title, tracks.artist, tracks.album,
                     tracks.musical_key, tracks.duration_frames, tracks.sample_rate,
                     grids.bpm
              FROM playlist_tracks
              JOIN tracks ON tracks.id = playlist_tracks.track_id
              LEFT JOIN grids ON grids.track_id = tracks.id
-             WHERE playlist_tracks.playlist_id = ?1
-             ORDER BY playlist_tracks.position, tracks.id",
-        )?;
+             WHERE playlist_tracks.playlist_id = ?5
+               AND {MATCH}
+             ORDER BY playlist_tracks.position, tracks.id"
+        );
+        let mut statement = self.conn.prepare(&sql)?;
         let rows = statement
-            .query_map([playlist_id], read_hit)?
+            .query_map(
+                params![pattern, key, query.min_bpm, query.max_bpm, playlist_id],
+                read_hit,
+            )?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(rows)
     }
@@ -925,6 +935,15 @@ fn query_pattern(query: &Query) -> Option<String> {
         .as_deref()
         .filter(|text| !text.is_empty())
         .map(like_pattern)
+}
+
+/// A blank key is no constraint. Anything else is the stored key, exactly.
+fn query_key(query: &Query) -> Option<&str> {
+    query
+        .musical_key
+        .as_deref()
+        .map(str::trim)
+        .filter(|key| !key.is_empty())
 }
 
 fn like_pattern(text: &str) -> String {
@@ -1497,7 +1516,7 @@ mod tests {
         library.add_to_playlist(friday, second).unwrap();
         library.add_to_playlist(friday, first).unwrap();
         library.add_to_playlist(friday, second).unwrap();
-        let listed = library.browse_playlist(friday).unwrap();
+        let listed = library.browse_playlist(friday, &Query::default()).unwrap();
         assert_eq!(
             listed.iter().map(|hit| hit.id).collect::<Vec<_>>(),
             vec![second, first]
@@ -1517,7 +1536,7 @@ mod tests {
         library.remove_from_playlist(friday, second).unwrap();
         assert_eq!(
             library
-                .browse_playlist(friday)
+                .browse_playlist(friday, &Query::default())
                 .unwrap()
                 .iter()
                 .map(|hit| hit.id)
@@ -1547,7 +1566,7 @@ mod tests {
             Err(Error::UnknownPlaylist(_))
         ));
         assert!(matches!(
-            library.browse_playlist(friday),
+            library.browse_playlist(friday, &Query::default()),
             Err(Error::UnknownPlaylist(_))
         ));
         assert!(matches!(
@@ -1573,6 +1592,127 @@ mod tests {
             panic!("the grid stays with the track");
         };
         assert!((bpm - 128.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_key_and_tempo_range_filters_the_list_and_a_playlist() {
+        let music = Music::new();
+        music.write("warm.wav", &[1, 0, 0, 0], "");
+        music.write("edge.wav", &[0, 1, 0, 0], "");
+        music.write("low.wav", &[0, 0, 1, 0], "");
+        music.write("high.wav", &[0, 0, 0, 1], "");
+        music.write("other.wav", &[1, 1, 0, 0], "");
+        music.write("bare.wav", &[0, 1, 1, 0], "");
+        let mut library = Library::memory().unwrap();
+        let warm = imported(&mut library, &music, "warm.wav", "Warm night", "Ada");
+        let edge = imported(&mut library, &music, "edge.wav", "Cold night", "Bea");
+        let low = imported(&mut library, &music, "low.wav", "Low", "Cy");
+        let high = imported(&mut library, &music, "high.wav", "High", "Dee");
+        let other = imported(&mut library, &music, "other.wav", "Other", "Eve");
+        let bare = imported(&mut library, &music, "bare.wav", "Bare", "Fay");
+        library.set_key(warm, Some("Am")).unwrap();
+        library.set_key(edge, Some("Am")).unwrap();
+        library.set_key(low, Some("Am")).unwrap();
+        library.set_key(high, Some("Am")).unwrap();
+        library.set_key(other, Some("F#m")).unwrap();
+        for (id, bpm) in [
+            (warm, 96.0),
+            (edge, 120.0),
+            (low, 95.0),
+            (high, 121.0),
+            (other, 100.0),
+        ] {
+            library
+                .set_grid(
+                    id,
+                    &Grid::Fixed {
+                        bpm,
+                        origin_frame: 0.0,
+                    },
+                )
+                .unwrap();
+        }
+
+        let range = Query {
+            musical_key: Some("Am".into()),
+            min_bpm: Some(96.0),
+            max_bpm: Some(120.0),
+            ..Query::default()
+        };
+        let ids = |hits: &[BrowseHit]| hits.iter().map(|hit| hit.id).collect::<Vec<_>>();
+        let matched = library.browse(&range).unwrap();
+        assert_eq!(ids(&matched), vec![warm, edge]);
+        assert_eq!(matched[0].musical_key.as_deref(), Some("Am"));
+        assert_eq!(matched[0].bpm, Some(96.0));
+        assert_eq!(matched[1].bpm, Some(120.0));
+        assert_eq!(
+            library
+                .search(&range)
+                .unwrap()
+                .iter()
+                .map(|track| track.id)
+                .collect::<Vec<_>>(),
+            vec![warm, edge]
+        );
+        let narrowed = library
+            .browse(&Query {
+                text: Some("night".into()),
+                musical_key: Some("Am".into()),
+                min_bpm: Some(96.0),
+                max_bpm: Some(100.0),
+            })
+            .unwrap();
+        assert_eq!(ids(&narrowed), vec![warm]);
+
+        let playlist = library.create_playlist("Friday").unwrap();
+        for id in [other, bare, edge, warm, high, low] {
+            library.add_to_playlist(playlist, id).unwrap();
+        }
+        assert_eq!(
+            ids(&library.browse_playlist(playlist, &range).unwrap()),
+            vec![edge, warm]
+        );
+        assert_eq!(
+            ids(&library
+                .browse_playlist(
+                    playlist,
+                    &Query {
+                        text: Some("night".into()),
+                        musical_key: Some("Am".into()),
+                        min_bpm: Some(96.0),
+                        max_bpm: Some(100.0),
+                    },
+                )
+                .unwrap()),
+            vec![warm]
+        );
+
+        let open = Query {
+            musical_key: Some(String::new()),
+            ..Query::default()
+        };
+        assert_eq!(
+            ids(&library.browse(&open).unwrap()),
+            vec![warm, edge, low, high, other, bare]
+        );
+        assert_eq!(
+            ids(&library.browse_playlist(playlist, &open).unwrap()),
+            vec![other, bare, edge, warm, high, low]
+        );
+        let blank_key = Query {
+            musical_key: Some("  ".into()),
+            min_bpm: Some(96.0),
+            max_bpm: Some(120.0),
+            ..Query::default()
+        };
+        assert_eq!(
+            ids(&library.browse(&blank_key).unwrap()),
+            vec![warm, edge, other]
+        );
+        assert_eq!(
+            ids(&library.browse_playlist(playlist, &blank_key).unwrap()),
+            vec![other, edge, warm]
+        );
     }
 
     #[test]

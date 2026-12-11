@@ -12,6 +12,7 @@
     removeFromPlaylist,
     searchTracks,
     watchDecks,
+    type CatalogueQuery,
     type DeckLive,
     type LoadedTrack,
     type PlaylistSummary,
@@ -23,6 +24,9 @@
   const hostDownMessage = "The host is not running. Start it with dj-host screen.";
 
   let query = $state("");
+  let musicalKey = $state("");
+  let minTempo = $state("");
+  let maxTempo = $state("");
   let rows = $state<TrackRow[]>([]);
   let status = $state("Opening the catalogue…");
   let notice = $state("");
@@ -62,39 +66,42 @@
 
   let refreshToken = 0;
 
-  function narrow(found: TrackRow[], text: string, playlistId: number | null): TrackRow[] {
-    if (playlistId == null) return found;
-    const needle = text.trim().toLowerCase();
-    if (!needle) return found;
-    return found.filter((row) =>
-      [row.title, row.artist, row.album].some((part) => part.toLowerCase().includes(needle)),
+  function catalogueQuery(): CatalogueQuery {
+    return { text: query, key: musicalKey, minBpm: minTempo, maxBpm: maxTempo };
+  }
+
+  function asked(filter: CatalogueQuery): boolean {
+    return (
+      filter.text.trim() !== "" ||
+      filter.key.trim() !== "" ||
+      filter.minBpm.trim() !== "" ||
+      filter.maxBpm.trim() !== ""
     );
   }
 
-  async function refresh(text: string, playlistId: number | null) {
+  async function refresh(filter: CatalogueQuery, playlistId: number | null) {
     const token = ++refreshToken;
     try {
       const [found, lists] = await Promise.all([
-        playlistId == null ? searchTracks(text) : playlistTracks(playlistId),
+        playlistId == null ? searchTracks(filter) : playlistTracks(playlistId, filter),
         listPlaylists(),
       ]);
       if (token !== refreshToken) return;
       const returning = hostDown;
-      const shownRows = narrow(found, text, playlistId);
-      rows = shownRows;
+      rows = found;
       playlists = lists;
       if (addTo == null || !lists.some((playlist) => playlist.id === addTo)) {
         addTo = lists[0]?.id ?? null;
       }
-      if (!shownRows.some((row) => row.id === selectedId)) {
-        selectedId = shownRows[0]?.id ?? null;
+      if (!found.some((row) => row.id === selectedId)) {
+        selectedId = found[0]?.id ?? null;
       }
       hostDown = false;
       notice = "";
       if (returning) acceptEmpty = true;
-      if (shownRows.length === 0) {
+      if (found.length === 0) {
         status =
-          playlistId != null && text.trim() === "" ? "This playlist is empty." : "Nothing matches.";
+          playlistId != null && !asked(filter) ? "This playlist is empty." : "Nothing matches.";
       } else {
         status = "";
       }
@@ -129,7 +136,7 @@
       playlistName = "";
       openPlaylist = created.id;
       notice = "";
-      await refresh(query, created.id);
+      await refresh(catalogueQuery(), created.id);
     } catch (error) {
       notice =
         error instanceof CatalogueError && error.status === 409
@@ -156,7 +163,7 @@
     try {
       await removeFromPlaylist(playlistId, selectedId);
       notice = "";
-      await refresh(query, playlistId);
+      await refresh(catalogueQuery(), playlistId);
     } catch {
       notice = "That track could not be removed.";
     }
@@ -168,7 +175,7 @@
       await deletePlaylist(openPlaylist);
       openPlaylist = null;
       notice = "";
-      await refresh(query, null);
+      await refresh(catalogueQuery(), null);
     } catch {
       notice = "That playlist could not be deleted.";
     }
@@ -253,10 +260,10 @@
   });
 
   $effect(() => {
-    const text = query;
+    const filter = catalogueQuery();
     const playlistId = openPlaylist;
     const handle = setTimeout(() => {
-      void refresh(text, playlistId);
+      void refresh(filter, playlistId);
     }, 120);
     return () => clearTimeout(handle);
   });
@@ -264,7 +271,7 @@
   $effect(() => {
     if (!hostDown) return;
     const handle = setInterval(() => {
-      void refresh(query, openPlaylist);
+      void refresh(catalogueQuery(), openPlaylist);
     }, 1000);
     return () => clearInterval(handle);
   });
@@ -292,7 +299,7 @@
         }
         revision = 0;
         if (hostDown) acceptEmpty = true;
-        void refresh(query, openPlaylist);
+        void refresh(catalogueQuery(), openPlaylist);
       },
     );
     return () => {
@@ -313,6 +320,32 @@
         type="search"
         placeholder="Search"
         aria-label="Search"
+        spellcheck="false"
+      />
+      <input
+        class="key"
+        bind:value={musicalKey}
+        type="text"
+        placeholder="Key"
+        aria-label="Key"
+        spellcheck="false"
+      />
+      <input
+        class="tempo"
+        bind:value={minTempo}
+        type="text"
+        inputmode="decimal"
+        placeholder="Min BPM"
+        aria-label="Minimum tempo"
+        spellcheck="false"
+      />
+      <input
+        class="tempo"
+        bind:value={maxTempo}
+        type="text"
+        inputmode="decimal"
+        placeholder="Max BPM"
+        aria-label="Maximum tempo"
         spellcheck="false"
       />
       <span class="hint" class:down={(hostDown && rows.length > 0) || notice !== ""}>

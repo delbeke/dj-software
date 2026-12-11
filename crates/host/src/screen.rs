@@ -612,7 +612,8 @@ fn route(library: &Library, path: &str, query: &str) -> Result<Reply, Reply> {
         return playlist_names(library);
     }
     if let Some(id) = playlist_tracks_id(path) {
-        return playlist_track_rows(library, id);
+        let query = parse_query(query).map_err(|err| Reply::text(400, "Bad Request", err))?;
+        return playlist_track_rows(library, id, &query);
     }
     let Some(rest) = path.strip_prefix("/api/tracks/") else {
         return Err(Reply::text(404, "Not Found", "unknown path"));
@@ -679,8 +680,10 @@ fn playlist_names(library: &Library) -> Result<Reply, Reply> {
     Ok(Reply::json(200, "OK", body, None))
 }
 
-fn playlist_track_rows(library: &Library, id: i64) -> Result<Reply, Reply> {
-    let hits = library.browse_playlist(id).map_err(playlist_failure)?;
+fn playlist_track_rows(library: &Library, id: i64, query: &Query) -> Result<Reply, Reply> {
+    let hits = library
+        .browse_playlist(id, query)
+        .map_err(playlist_failure)?;
     let rows: Vec<TrackRow> = hits.into_iter().map(TrackRow::from).collect();
     let body = serde_json::to_vec(&rows)
         .map_err(|err| Reply::text(500, "Internal Server Error", &err.to_string()))?;
@@ -867,9 +870,9 @@ fn parse_query(query: &str) -> Result<Query, &'static str> {
         let value = percent_decode(value);
         match name {
             "text" => text = Some(value),
-            "key" => musical_key = Some(value),
-            "minBpm" | "min_bpm" => min_bpm = Some(parse_bpm(&value)?),
-            "maxBpm" | "max_bpm" => max_bpm = Some(parse_bpm(&value)?),
+            "key" => musical_key = blank_key(&value),
+            "minBpm" | "min_bpm" => min_bpm = optional_bpm(&value)?,
+            "maxBpm" | "max_bpm" => max_bpm = optional_bpm(&value)?,
             _ => {}
         }
     }
@@ -879,6 +882,24 @@ fn parse_query(query: &str) -> Result<Query, &'static str> {
         min_bpm,
         max_bpm,
     })
+}
+
+fn blank_key(value: &str) -> Option<String> {
+    let value = value.trim();
+    if value.is_empty() {
+        None
+    } else {
+        Some(value.to_string())
+    }
+}
+
+fn optional_bpm(value: &str) -> Result<Option<f64>, &'static str> {
+    let value = value.trim();
+    if value.is_empty() {
+        Ok(None)
+    } else {
+        parse_bpm(value).map(Some)
+    }
 }
 
 fn parse_bpm(value: &str) -> Result<f64, &'static str> {
@@ -1478,6 +1499,133 @@ mod tests {
         );
         let kept = String::from_utf8(kept.body).unwrap();
         assert!(kept.contains("\"frame\":12.25"), "{kept}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_screen_filters_by_key_and_tempo_on_the_list_and_a_playlist() {
+        let dir = std::env::temp_dir().join(format!("dj-filter-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        std::fs::write(dir.join("warm.wav"), wav(&[1, 2, 3, 4])).unwrap();
+        std::fs::write(dir.join("cold.wav"), wav(&[4, 3, 2, 1])).unwrap();
+        std::fs::write(dir.join("other.wav"), wav(&[1, 0, 1, 0])).unwrap();
+        let db = dir.join("library.sqlite");
+        let (warm, cold, other, friday) = {
+            let mut library = Library::open(&db).unwrap();
+            let root = library.add_root(&dir).unwrap();
+            let warm = library
+                .import(
+                    root,
+                    "warm.wav",
+                    TrackDraft {
+                        title: "Warm night",
+                        artist: "Ada",
+                        album: "",
+                        duration_frames: Some(96_000),
+                        sample_rate: Some(48_000),
+                    },
+                )
+                .unwrap();
+            let cold = library
+                .import(
+                    root,
+                    "cold.wav",
+                    TrackDraft {
+                        title: "Cold night",
+                        artist: "Bea",
+                        album: "",
+                        duration_frames: Some(48_000),
+                        sample_rate: Some(48_000),
+                    },
+                )
+                .unwrap();
+            let other = library
+                .import(
+                    root,
+                    "other.wav",
+                    TrackDraft {
+                        title: "Other",
+                        artist: "Cy",
+                        album: "",
+                        duration_frames: Some(48_000),
+                        sample_rate: Some(48_000),
+                    },
+                )
+                .unwrap();
+            library.set_key(warm, Some("Am")).unwrap();
+            library.set_key(cold, Some("Am")).unwrap();
+            library.set_key(other, Some("F#m")).unwrap();
+            library
+                .set_grid(
+                    warm,
+                    &Grid::Fixed {
+                        bpm: 96.0,
+                        origin_frame: 0.0,
+                    },
+                )
+                .unwrap();
+            library
+                .set_grid(
+                    cold,
+                    &Grid::Fixed {
+                        bpm: 140.0,
+                        origin_frame: 0.0,
+                    },
+                )
+                .unwrap();
+            library
+                .set_grid(
+                    other,
+                    &Grid::Fixed {
+                        bpm: 100.0,
+                        origin_frame: 0.0,
+                    },
+                )
+                .unwrap();
+            let friday = library.create_playlist("Friday").unwrap();
+            library.add_to_playlist(friday, cold).unwrap();
+            library.add_to_playlist(friday, warm).unwrap();
+            library.add_to_playlist(friday, other).unwrap();
+            (warm, cold, other, friday)
+        };
+        let library = Library::open(&db).unwrap();
+        let ids = |body: &[u8]| -> Vec<i64> {
+            let rows: Vec<serde_json::Value> = serde_json::from_slice(body).unwrap();
+            rows.iter().map(|row| row["id"].as_i64().unwrap()).collect()
+        };
+
+        let matched = respond(
+            &library,
+            "GET /api/tracks?text=night&key=Am&minBpm=96&maxBpm=120 HTTP/1.1\r\n\r\n",
+        );
+        assert_eq!(matched.status, 200);
+        assert_eq!(ids(&matched.body), vec![warm]);
+
+        let range = respond(
+            &library,
+            "GET /api/tracks?key=Am&min_bpm=96&max_bpm=120 HTTP/1.1\r\n\r\n",
+        );
+        assert_eq!(ids(&range.body), vec![warm]);
+
+        let listed = respond(
+            &library,
+            &format!("GET /api/playlists/{friday}?key=Am&minBpm=96&maxBpm=120 HTTP/1.1\r\n\r\n"),
+        );
+        assert_eq!(listed.status, 200);
+        assert_eq!(ids(&listed.body), vec![warm]);
+
+        let catalogue = respond(
+            &library,
+            "GET /api/tracks?key=&minBpm=&maxBpm= HTTP/1.1\r\n\r\n",
+        );
+        assert_eq!(catalogue.status, 200);
+        assert_eq!(ids(&catalogue.body), vec![warm, cold, other]);
+        let playlist = respond(
+            &library,
+            &format!("GET /api/playlists/{friday}?key=&minBpm=&maxBpm= HTTP/1.1\r\n\r\n"),
+        );
+        assert_eq!(playlist.status, 200);
+        assert_eq!(ids(&playlist.body), vec![cold, warm, other]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

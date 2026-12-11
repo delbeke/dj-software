@@ -113,7 +113,7 @@ The file is data. The buttons for play, cue, sync, loop, tempo, and the wheel ar
 
 ## 10. SQLite library
 
-The catalogue. The grid and the main and hot cues are copied in the blocks above. Removing a missing file, saving a loop, and showing playlists are blocks 14 and 15. Search by key and tempo is a query; the screen's box sends words only (block 15).
+The catalogue. The grid and the main and hot cues are copied in the blocks above. Removing a missing file, saving a loop, and showing playlists are blocks 14 and 15. Search by words, key, and tempo is one query, and the library pane sends all three.
 
 - [x] A track is the audio hash plus metadata. Retagging keeps it and a re-encode starts a new one
 - [x] A location is a library root plus a relative path. Moving the music folder changes the root
@@ -179,7 +179,7 @@ The catalogue and the waveform already know a memory cue and a saved loop. The d
 
 - [x] Remove locations whose file is gone, without losing the track's cues
 - [x] Playlists in the library pane
-- [ ] The library pane can filter by key and tempo
+- [x] The library pane can filter by key and tempo
 
 ## 16. Loading and analysis that keep up with a real library
 
