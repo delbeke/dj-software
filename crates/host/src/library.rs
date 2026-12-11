@@ -1,16 +1,16 @@
 //! Open the catalogue, scan a music folder, and print what is in it.
 //! The default database is `dj-library.sqlite` in the working directory.
 //!
-//! Analysis stays here. The library stores the grid, and the analyser only
-//! estimates it.
+//! The grid and the cues are copied here. Measuring a file is the analysis
+//! queue: this module does not decode.
 
-use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, AtomicU64, Ordering};
 
-use dj_analyser::{encode_waveform, estimate_grid, measure_waveform, WAVEFORM_MAGIC};
-use dj_engine::{decode, BeatGrid, Command, CueSlot, Deck, MEMORY_CUES};
+use dj_engine::{BeatGrid, Command, CueSlot, Deck, MEMORY_CUES};
 use dj_library::{Cue, CueKind, Grid, Library, Query};
+
+pub use crate::analysis::analyse;
 
 use crate::HostError;
 
@@ -55,127 +55,6 @@ pub fn list(db: &Path) -> Result<(), HostError> {
         }
     }
     Ok(())
-}
-
-/// Decode every track that has no grid yet and store the fixed tempo.
-/// A file that is too short or has no onsets is left without a grid.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct Analysis {
-    pub grids: u64,
-    pub waves: u64,
-    pub unchanged: u64,
-    pub unmeasured: u64,
-    pub missing: u64,
-}
-
-pub fn analyse(db: &Path) -> Result<Analysis, HostError> {
-    let mut library = Library::open(db).map_err(library_error)?;
-    let ids = library.track_ids().map_err(library_error)?;
-    let mut report = Analysis::default();
-    for id in ids {
-        let has_grid = library.grid(id).map_err(library_error)?.is_some();
-        let current_wave = library
-            .waveform_starts_with(id, WAVEFORM_MAGIC)
-            .map_err(library_error)?;
-        if has_grid && current_wave {
-            report.unchanged += 1;
-            continue;
-        }
-        if has_grid {
-            match refresh_waveform(&mut library, id)? {
-                Refresh::Stored => report.waves += 1,
-                Refresh::Missing => report.missing += 1,
-                Refresh::Unmeasured => report.unmeasured += 1,
-            }
-            continue;
-        }
-        let placements = library.placements(id).map_err(library_error)?;
-        let Some(place) = placements.into_iter().find(|place| place.path.is_file()) else {
-            report.missing += 1;
-            continue;
-        };
-        print!("{}  ", place.relative_path);
-        let _ = io::stdout().flush();
-        let bytes =
-            std::fs::read(&place.path).map_err(|err| HostError::Io(place.path.clone(), err))?;
-        let audio = match decode(&bytes) {
-            Ok(audio) => audio,
-            Err(err) => {
-                println!("{err}");
-                report.unmeasured += 1;
-                continue;
-            }
-        };
-        library
-            .set_waveform(
-                id,
-                &encode_waveform(&measure_waveform(&audio.frames, audio.sample_rate)),
-            )
-            .map_err(library_error)?;
-        let mono = downmix(&audio.frames);
-        match estimate_grid(&mono, audio.sample_rate) {
-            Some(grid) => {
-                library
-                    .set_grid(
-                        id,
-                        &Grid::Fixed {
-                            bpm: grid.bpm,
-                            origin_frame: grid.origin_frame,
-                        },
-                    )
-                    .map_err(library_error)?;
-                println!("{:.1}", grid.bpm);
-                report.grids += 1;
-            }
-            None => {
-                println!("no tempo");
-                report.unmeasured += 1;
-            }
-        }
-    }
-    println!(
-        "grids {}, waves {}, unchanged {}, unmeasured {}, missing {}",
-        report.grids, report.waves, report.unchanged, report.unmeasured, report.missing
-    );
-    Ok(report)
-}
-
-enum Refresh {
-    Stored,
-    Missing,
-    Unmeasured,
-}
-
-fn refresh_waveform(library: &mut dj_library::Library, id: i64) -> Result<Refresh, HostError> {
-    let placements = library.placements(id).map_err(library_error)?;
-    let Some(place) = placements.into_iter().find(|place| place.path.is_file()) else {
-        return Ok(Refresh::Missing);
-    };
-    print!("{}  ", place.relative_path);
-    let _ = io::stdout().flush();
-    let bytes = std::fs::read(&place.path).map_err(|err| HostError::Io(place.path.clone(), err))?;
-    let audio = match decode(&bytes) {
-        Ok(audio) => audio,
-        Err(err) => {
-            println!("{err}");
-            return Ok(Refresh::Unmeasured);
-        }
-    };
-    library
-        .set_waveform(
-            id,
-            &encode_waveform(&measure_waveform(&audio.frames, audio.sample_rate)),
-        )
-        .map_err(library_error)?;
-    println!("wave");
-    Ok(Refresh::Stored)
-}
-
-fn downmix(frames: &[[f32; 2]]) -> Vec<f32> {
-    frames
-        .iter()
-        .map(|frame| (frame[0] + frame[1]) * 0.5)
-        .collect()
 }
 
 /// Copy a catalogue grid and its cues onto a deck. A missing database, a

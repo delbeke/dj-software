@@ -2,6 +2,7 @@
 //! from the first one. Playback commands cross over a wait-free queue. The
 //! callback reads chunks that are already published.
 
+mod analysis;
 mod booth;
 mod library;
 mod midi;
@@ -49,11 +50,14 @@ in the catalogue starts with its grid and cues. Cue edits and a latched
 loop are written back when playback stops. Loading leaves a saved loop
 stored. library scan reads a music folder into the catalogue.
 library analyse stores a beat grid for tracks that do not have one yet, and
-rewrites an old waveform picture without measuring the tempo again. The
-database is dj-library.sqlite in the working directory when --db is left off.
+rewrites an old waveform picture without measuring the tempo again. A track
+loaded onto a deck is analysed before the rest of that queue. The database
+is dj-library.sqlite in the working directory when --db is left off.
 screen serves that catalogue at http://127.0.0.1:47321, opens the decks, and
-lets the window load a track onto one. The playhead follows the deck. MIDI
-uses mappings/ddj-flx4.toml when that controller is present.";
+lets the window load a track onto one. The same queue runs in the background,
+off the audio callback, and a deck still starts from the first decoded chunk.
+The playhead follows the deck. MIDI uses mappings/ddj-flx4.toml when that
+controller is present.";
 
 pub fn version_line() -> String {
     format!(
