@@ -12,10 +12,7 @@ fn sine(frequency: f64, sample_rate: u32, frames: u32) -> Audio {
         let value = (2.0 * PI * frequency * i as f64 / sample_rate as f64).sin() as f32;
         samples.push([value, value]);
     }
-    Audio {
-        sample_rate,
-        frames: samples,
-    }
+    Audio::from_frames(sample_rate, samples)
 }
 
 /// 440 Hz up to `switch_at`, 880 Hz after it, so the pitch says which part
@@ -28,10 +25,7 @@ fn two_tones(sample_rate: u32, switch_at: u32, frames: u32) -> Audio {
             [value, value]
         })
         .collect();
-    Audio {
-        sample_rate,
-        frames: samples,
-    }
+    Audio::from_frames(sample_rate, samples)
 }
 
 fn render(deck: &mut Deck, frames: u32, rate: u32) -> Vec<[f32; 2]> {
@@ -405,10 +399,7 @@ fn ramp(slope: f32, sample_rate: u32, frames: u32) -> Audio {
             [value, value]
         })
         .collect();
-    Audio {
-        sample_rate,
-        frames,
-    }
+    Audio::from_frames(sample_rate, frames)
 }
 
 #[test]

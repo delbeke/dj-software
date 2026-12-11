@@ -468,10 +468,7 @@ impl Deck {
     /// Fill `output` with the next chunk of stereo audio at `output_rate`.
     /// One frame is one `[left, right]` pair.
     pub fn process(&mut self, output: &mut [[f32; 2]], output_rate: u32) {
-        let playable = self
-            .audio
-            .as_ref()
-            .is_some_and(|audio| !audio.frames.is_empty() && audio.sample_rate != 0);
+        let playable = self.audio.as_ref().is_some_and(Audio::is_playable);
         if !playable {
             self.playing = false;
         }
@@ -1011,17 +1008,7 @@ fn read(
 }
 
 fn read_linear(audio: &Audio, position: f64) -> [f32; 2] {
-    let frames = &audio.frames;
-    let last = frames.len() - 1;
-    if position <= 0.0 {
-        return frames[0];
-    }
-    if position >= last as f64 {
-        return frames[last];
-    }
-    let index = position.floor() as usize;
-    let fraction = (position - index as f64) as f32;
-    lerp(frames[index], frames[index + 1], fraction)
+    audio.sample_at(position)
 }
 
 fn lerp(a: [f32; 2], b: [f32; 2], t: f32) -> [f32; 2] {
@@ -1037,10 +1024,7 @@ mod tests {
     #[test]
     fn a_restored_cue_keeps_the_exact_frame() {
         let mut deck = Deck::new();
-        deck.load(Audio {
-            sample_rate: 48_000,
-            frames: vec![[0.0, 0.0]; 100],
-        });
+        deck.load(Audio::from_frames(48_000, vec![[0.0, 0.0]; 100]));
         deck.restore_cue(CueSlot::Main, 12.25);
         deck.restore_cue(CueSlot::Hot(3), 40.0);
         deck.restore_cue(CueSlot::Hot(3), f64::NAN);

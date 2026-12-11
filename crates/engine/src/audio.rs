@@ -1,31 +1,112 @@
-//! Decoded audio owned by a deck. The whole track is in memory so a cue, a
-//! loop, or a scratch can read any frame without touching the disk. A worker
-//! will fill this later; the callback only reads it.
+//! Decoded audio a deck can read.
+//!
+//! A finished file is one buffer. A file still being decoded is a run of
+//! chunks a worker publishes. The callback reads a chunk that is already
+//! there. A frame that is not published yet is silence. The callback does
+//! not wait, allocate, or lock.
 
 use std::fmt;
-use std::io::{Cursor, Read, Seek, SeekFrom};
+use std::io::Cursor;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
 
 use symphonia::core::audio::SampleBuffer;
-use symphonia::core::codecs::DecoderOptions;
+use symphonia::core::codecs::{Decoder, DecoderOptions};
 use symphonia::core::errors::Error as SymphoniaError;
-use symphonia::core::formats::FormatOptions;
+use symphonia::core::formats::{FormatOptions, FormatReader};
 use symphonia::core::io::{MediaSource, MediaSourceStream};
 use symphonia::core::meta::MetadataOptions;
 use symphonia::core::probe::Hint;
+
+/// Frames in one published chunk.
+///
+/// A callback asks for a few milliseconds. A chunk of this length is about a
+/// third of a second at 48 kHz, so the playhead stays inside one chunk for
+/// many buffers, and the first chunk is ready while the rest of a track is
+/// still on disk.
+pub const CHUNK_FRAMES: usize = 16_384;
+
+/// Slots in a page chained on after the first table. A normal track fits in
+/// the first table. A longer file grows by pages the worker allocates.
+const PAGE_SLOTS: usize = 256;
+
+type Chunk = Box<[[f32; 2]]>;
 
 /// Interleaved stereo frames, native sample rate of the file.
 #[derive(Debug, Clone)]
 pub struct Audio {
     /// Frames per second of the file, not of the sound card.
     pub sample_rate: u32,
-    /// One `[left, right]` pair per frame.
+    /// One `[left, right]` pair per frame. Empty when [`Self::published_frames`]
+    /// is filled by a worker instead.
     pub frames: Vec<[f32; 2]>,
+    live: Option<Arc<LiveAudio>>,
 }
 
 impl Audio {
+    /// A file that is already fully decoded.
+    pub fn from_frames(sample_rate: u32, frames: Vec<[f32; 2]>) -> Self {
+        Self {
+            sample_rate,
+            frames,
+            live: None,
+        }
+    }
+
     /// Number of frames, as the `f64` a playhead is measured in.
+    ///
+    /// A file still being read reports the length from its header when that
+    /// length is known, so the deck does not stop at the first chunk.
     pub fn duration_frames(&self) -> f64 {
+        if let Some(live) = &self.live {
+            if live.done.load(Ordering::Acquire) || live.known.load(Ordering::Acquire) {
+                return live.total.load(Ordering::Acquire) as f64;
+            }
+            return live.published.load(Ordering::Acquire) as f64;
+        }
         self.frames.len() as f64
+    }
+
+    /// Frames from the start that a reader can already hear.
+    pub fn published_frames(&self) -> u64 {
+        if let Some(live) = &self.live {
+            live.published.load(Ordering::Acquire)
+        } else {
+            self.frames.len() as u64
+        }
+    }
+
+    pub(crate) fn is_playable(&self) -> bool {
+        if self.sample_rate == 0 {
+            return false;
+        }
+        if let Some(live) = &self.live {
+            return live.published.load(Ordering::Acquire) > 0;
+        }
+        !self.frames.is_empty()
+    }
+
+    /// One stereo frame at `position`. A live file plays silence where the
+    /// frame, or the next frame a fraction would need, is not published yet.
+    /// That is a miss, not a fade and not a wait.
+    pub(crate) fn sample_at(&self, position: f64) -> [f32; 2] {
+        if let Some(live) = &self.live {
+            return live.sample_at(position);
+        }
+        let frames = &self.frames;
+        if frames.is_empty() {
+            return [0.0, 0.0];
+        }
+        let last = frames.len() - 1;
+        if position <= 0.0 {
+            return frames[0];
+        }
+        if position >= last as f64 {
+            return frames[last];
+        }
+        let index = position.floor() as usize;
+        let fraction = (position - index as f64) as f32;
+        lerp(frames[index], frames[index + 1], fraction)
     }
 }
 
@@ -53,68 +134,159 @@ impl std::error::Error for DecodeError {}
 /// are dropped. The sample rate is the file's own rate; the deck resamples
 /// at playback time.
 pub fn decode(bytes: &[u8]) -> Result<Audio, DecodeError> {
-    let source = MediaSourceStream::new(
-        Box::new(Bytes {
-            cursor: Cursor::new(bytes.to_vec()),
-        }),
-        Default::default(),
-    );
-    let probed = symphonia::default::get_probe()
-        .format(
-            &Hint::new(),
-            source,
-            &FormatOptions::default(),
-            &MetadataOptions::default(),
-        )
-        .map_err(|_| DecodeError::Unrecognised)?;
-
-    let mut format = probed.format;
-    let track = format
-        .default_track()
-        .ok_or_else(|| DecodeError::Failed("no audio track".into()))?;
-    let track_id = track.id;
-    let sample_rate = track
-        .codec_params
-        .sample_rate
-        .ok_or_else(|| DecodeError::Failed("no sample rate".into()))?;
-    let params = track.codec_params.clone();
-
-    let mut decoder = symphonia::default::get_codecs()
-        .make(&params, &DecoderOptions::default())
-        .map_err(|err| DecodeError::Failed(err.to_string()))?;
-
+    let mut session = Session::open(Box::new(Cursor::new(bytes.to_vec())))?;
     let mut frames = Vec::new();
-    loop {
-        let packet = match format.next_packet() {
-            Ok(packet) => packet,
-            Err(SymphoniaError::IoError(err))
-                if err.kind() == std::io::ErrorKind::UnexpectedEof =>
-            {
-                break;
-            }
-            Err(SymphoniaError::ResetRequired) => {
-                decoder.reset();
-                continue;
-            }
-            Err(err) => return Err(DecodeError::Failed(err.to_string())),
-        };
-        if packet.track_id() != track_id {
-            continue;
-        }
-        match decoder.decode(&packet) {
-            Ok(decoded) => append_stereo(decoded, &mut frames),
-            Err(SymphoniaError::DecodeError(_)) => continue,
-            Err(err) => return Err(DecodeError::Failed(err.to_string())),
-        }
+    let mut packet = Vec::new();
+    while session.pull(&mut packet)? {
+        frames.append(&mut packet);
     }
-
     if frames.is_empty() {
         return Err(DecodeError::Failed("file contained no samples".into()));
     }
-    Ok(Audio {
-        sample_rate,
-        frames,
-    })
+    Ok(Audio::from_frames(session.sample_rate, frames))
+}
+
+/// Decode `source` on this thread and publish chunks as they are ready.
+///
+/// `on_first` runs once, after the first chunk is published, with a handle
+/// the callback can play. Later chunks appear in that same handle. This
+/// returns when the file ends, or when the decode fails before any chunk.
+/// A failure after the first chunk ends the file at the audio already
+/// published. Call this on a worker. The callback only reads the handle.
+pub fn decode_streaming<R, F>(source: R, on_first: F) -> Result<(), DecodeError>
+where
+    R: MediaSource + 'static,
+    F: FnOnce(Audio),
+{
+    let mut session = Session::open(Box::new(source))?;
+    let live = LiveAudio::new(session.sample_rate, session.n_frames);
+    let mut on_first = Some(on_first);
+    let mut pending = Vec::new();
+    let mut packet = Vec::new();
+    let mut written = 0u64;
+
+    loop {
+        let more = match session.pull(&mut packet) {
+            Ok(more) => more,
+            Err(err) => {
+                if on_first.is_some() {
+                    return Err(err);
+                }
+                // The deck already has the start. Keep the partial chunk and stop.
+                if !pending.is_empty() {
+                    let count = pending.len() as u64;
+                    live.publish(written, std::mem::take(&mut pending));
+                    written += count;
+                }
+                live.finish(written);
+                return Ok(());
+            }
+        };
+        if !more {
+            break;
+        }
+        pending.append(&mut packet);
+        while pending.len() >= CHUNK_FRAMES {
+            let chunk: Vec<[f32; 2]> = pending.drain(..CHUNK_FRAMES).collect();
+            let count = chunk.len() as u64;
+            live.publish(written, chunk);
+            written += count;
+            if let Some(notify) = on_first.take() {
+                notify(live.handle(session.sample_rate));
+            }
+        }
+    }
+
+    if !pending.is_empty() {
+        let count = pending.len() as u64;
+        live.publish(written, std::mem::take(&mut pending));
+        written += count;
+        if let Some(notify) = on_first.take() {
+            notify(live.handle(session.sample_rate));
+        }
+    }
+    live.finish(written);
+    if on_first.is_some() {
+        return Err(DecodeError::Failed("file contained no samples".into()));
+    }
+    Ok(())
+}
+
+struct Session {
+    format: Box<dyn FormatReader>,
+    decoder: Box<dyn Decoder>,
+    track_id: u32,
+    sample_rate: u32,
+    n_frames: Option<u64>,
+}
+
+impl Session {
+    fn open(source: Box<dyn MediaSource>) -> Result<Self, DecodeError> {
+        let stream = MediaSourceStream::new(source, Default::default());
+        let probed = symphonia::default::get_probe()
+            .format(
+                &Hint::new(),
+                stream,
+                &FormatOptions::default(),
+                &MetadataOptions::default(),
+            )
+            .map_err(|_| DecodeError::Unrecognised)?;
+        let format = probed.format;
+        let track = format
+            .default_track()
+            .ok_or_else(|| DecodeError::Failed("no audio track".into()))?;
+        let track_id = track.id;
+        let sample_rate = track
+            .codec_params
+            .sample_rate
+            .ok_or_else(|| DecodeError::Failed("no sample rate".into()))?;
+        let n_frames = track.codec_params.n_frames;
+        let params = track.codec_params.clone();
+        let decoder = symphonia::default::get_codecs()
+            .make(&params, &DecoderOptions::default())
+            .map_err(|err| DecodeError::Failed(err.to_string()))?;
+        Ok(Self {
+            format,
+            decoder,
+            track_id,
+            sample_rate,
+            n_frames,
+        })
+    }
+
+    /// Append the next packet's stereo frames. `false` means the file ended.
+    fn pull(&mut self, into: &mut Vec<[f32; 2]>) -> Result<bool, DecodeError> {
+        into.clear();
+        loop {
+            let packet = match self.format.next_packet() {
+                Ok(packet) => packet,
+                Err(SymphoniaError::IoError(err))
+                    if err.kind() == std::io::ErrorKind::UnexpectedEof =>
+                {
+                    return Ok(false);
+                }
+                Err(SymphoniaError::ResetRequired) => {
+                    self.decoder.reset();
+                    continue;
+                }
+                Err(err) => return Err(DecodeError::Failed(err.to_string())),
+            };
+            if packet.track_id() != self.track_id {
+                continue;
+            }
+            match self.decoder.decode(&packet) {
+                Ok(decoded) => {
+                    append_stereo(decoded, into);
+                    if into.is_empty() {
+                        continue;
+                    }
+                    return Ok(true);
+                }
+                Err(SymphoniaError::DecodeError(_)) => continue,
+                Err(err) => return Err(DecodeError::Failed(err.to_string())),
+            }
+        }
+    }
 }
 
 fn append_stereo(decoded: symphonia::core::audio::AudioBufferRef<'_>, into: &mut Vec<[f32; 2]>) {
@@ -129,29 +301,464 @@ fn append_stereo(decoded: symphonia::core::audio::AudioBufferRef<'_>, into: &mut
     }
 }
 
-/// `Cursor<Vec<u8>>` does not implement Symphonia's `MediaSource`.
-struct Bytes {
-    cursor: Cursor<Vec<u8>>,
+fn lerp(a: [f32; 2], b: [f32; 2], t: f32) -> [f32; 2] {
+    [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]
 }
 
-impl Read for Bytes {
-    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        self.cursor.read(buf)
+/// Chunks a worker fills and the callback reads.
+///
+/// A chunk is stored, then the published count is release-stored. The
+/// callback acquire-loads that count and reads the chunk. `OnceLock::get`
+/// does not wait: a slot that is still empty is a miss.
+#[derive(Debug)]
+struct LiveAudio {
+    total: AtomicU64,
+    known: AtomicBool,
+    done: AtomicBool,
+    published: AtomicU64,
+    slots: Box<[OnceLock<Chunk>]>,
+    extra: OnceLock<Box<Page>>,
+}
+
+#[derive(Debug)]
+struct Page {
+    slots: Box<[OnceLock<Chunk>]>,
+    next: OnceLock<Box<Page>>,
+}
+
+impl Page {
+    fn new() -> Self {
+        Self {
+            slots: std::iter::repeat_with(OnceLock::new)
+                .take(PAGE_SLOTS)
+                .collect::<Vec<_>>()
+                .into_boxed_slice(),
+            next: OnceLock::new(),
+        }
     }
 }
 
-impl Seek for Bytes {
-    fn seek(&mut self, pos: SeekFrom) -> std::io::Result<u64> {
-        self.cursor.seek(pos)
+impl LiveAudio {
+    fn new(sample_rate: u32, n_frames: Option<u64>) -> Arc<Self> {
+        Arc::new(Self {
+            total: AtomicU64::new(n_frames.unwrap_or(0)),
+            known: AtomicBool::new(n_frames.is_some()),
+            done: AtomicBool::new(false),
+            published: AtomicU64::new(0),
+            slots: first_table(sample_rate, n_frames),
+            extra: OnceLock::new(),
+        })
+    }
+
+    fn handle(self: &Arc<Self>, sample_rate: u32) -> Audio {
+        Audio {
+            sample_rate,
+            frames: Vec::new(),
+            live: Some(Arc::clone(self)),
+        }
+    }
+
+    fn publish(&self, start: u64, frames: Vec<[f32; 2]>) {
+        if frames.is_empty() {
+            return;
+        }
+        let count = frames.len() as u64;
+        let index = (start / CHUNK_FRAMES as u64) as usize;
+        if self.slot(index).set(frames.into_boxed_slice()).is_ok() {
+            self.published.store(start + count, Ordering::Release);
+        }
+    }
+
+    fn finish(&self, total: u64) {
+        self.total.store(total, Ordering::Release);
+        self.done.store(true, Ordering::Release);
+    }
+
+    fn slot(&self, index: usize) -> &OnceLock<Chunk> {
+        if let Some(slot) = self.slots.get(index) {
+            return slot;
+        }
+        extra_slot(
+            self.extra.get_or_init(|| Box::new(Page::new())),
+            index - self.slots.len(),
+        )
+    }
+
+    fn chunk(&self, index: usize) -> Option<&[[f32; 2]]> {
+        if let Some(slot) = self.slots.get(index) {
+            return slot.get().map(|chunk| chunk.as_ref());
+        }
+        let page = self.extra.get()?;
+        read_extra(page, index - self.slots.len())
+    }
+
+    fn sample_at(&self, position: f64) -> [f32; 2] {
+        let published = self.published.load(Ordering::Acquire);
+        if published == 0 || !position.is_finite() {
+            return [0.0, 0.0];
+        }
+        if position <= 0.0 {
+            return self.frame(0, published);
+        }
+        let index_f = position.floor();
+        if index_f < 0.0 || index_f > u64::MAX as f64 {
+            return [0.0, 0.0];
+        }
+        let index = index_f as u64;
+        if let Some(total) = self.end() {
+            if total == 0 {
+                return [0.0, 0.0];
+            }
+            let last = total - 1;
+            if index >= last {
+                return if last < published {
+                    self.frame(last, published)
+                } else {
+                    [0.0, 0.0]
+                };
+            }
+        }
+        if index >= published {
+            return [0.0, 0.0];
+        }
+        let here = self.frame(index, published);
+        let fraction = (position - index_f) as f32;
+        if fraction == 0.0 {
+            return here;
+        }
+        let next = index + 1;
+        if self.end().is_some_and(|total| next >= total) {
+            return here;
+        }
+        if next >= published {
+            return [0.0, 0.0];
+        }
+        lerp(here, self.frame(next, published), fraction)
+    }
+
+    fn end(&self) -> Option<u64> {
+        if self.done.load(Ordering::Acquire) || self.known.load(Ordering::Acquire) {
+            Some(self.total.load(Ordering::Acquire))
+        } else {
+            None
+        }
+    }
+
+    fn frame(&self, index: u64, published: u64) -> [f32; 2] {
+        if index >= published {
+            return [0.0, 0.0];
+        }
+        let chunk_index = (index / CHUNK_FRAMES as u64) as usize;
+        let offset = (index % CHUNK_FRAMES as u64) as usize;
+        self.chunk(chunk_index)
+            .and_then(|chunk| chunk.get(offset).copied())
+            .unwrap_or([0.0, 0.0])
     }
 }
 
-impl MediaSource for Bytes {
-    fn is_seekable(&self) -> bool {
-        true
+fn first_table(sample_rate: u32, n_frames: Option<u64>) -> Box<[OnceLock<Chunk>]> {
+    // Thirty minutes at the file's rate. Past that, pages chain on.
+    let cap = u64::from(sample_rate.max(1)).saturating_mul(30 * 60);
+    let frames = n_frames.unwrap_or(cap).min(cap).max(1);
+    let count = ((frames as usize).saturating_add(CHUNK_FRAMES - 1) / CHUNK_FRAMES).max(1);
+    std::iter::repeat_with(OnceLock::new)
+        .take(count)
+        .collect::<Vec<_>>()
+        .into_boxed_slice()
+}
+
+fn extra_slot(page: &Page, rest: usize) -> &OnceLock<Chunk> {
+    if rest < PAGE_SLOTS {
+        &page.slots[rest]
+    } else {
+        extra_slot(
+            page.next.get_or_init(|| Box::new(Page::new())),
+            rest - PAGE_SLOTS,
+        )
+    }
+}
+
+fn read_extra(page: &Page, rest: usize) -> Option<&[[f32; 2]]> {
+    if rest < PAGE_SLOTS {
+        page.slots.get(rest)?.get().map(|chunk| chunk.as_ref())
+    } else {
+        read_extra(page.next.get()?, rest - PAGE_SLOTS)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::{Read, Seek, SeekFrom};
+    use std::sync::atomic::AtomicUsize;
+    use std::sync::{Condvar, Mutex};
+
+    use super::*;
+
+    #[test]
+    fn a_frame_past_the_published_chunk_is_silence() {
+        let live = LiveAudio::new(48_000, Some(100));
+        live.publish(0, vec![[0.25, -0.5]; 8]);
+        let audio = live.handle(48_000);
+        assert_eq!(audio.sample_at(0.0), [0.25, -0.5]);
+        assert_eq!(audio.sample_at(7.0), [0.25, -0.5]);
+        // The next frame is not published. Silence, not a blend toward it.
+        assert_eq!(audio.sample_at(7.5), [0.0, 0.0]);
+        assert_eq!(audio.sample_at(8.0), [0.0, 0.0]);
+        assert_eq!(audio.duration_frames(), 100.0);
+        assert_eq!(audio.published_frames(), 8);
+        assert!(audio.is_playable());
     }
 
-    fn byte_len(&self) -> Option<u64> {
-        Some(self.cursor.get_ref().len() as u64)
+    #[test]
+    fn a_finished_buffer_still_interpolates() {
+        let audio = Audio::from_frames(48_000, vec![[0.0, 0.0], [1.0, -1.0]]);
+        assert_eq!(audio.sample_at(0.5), [0.5, -0.5]);
+        assert_eq!(audio.sample_at(4.0), [1.0, -1.0]);
+        assert_eq!(audio.published_frames(), 2);
+    }
+
+    /// The start of a file is rendered while the worker is blocked on the
+    /// rest. The early samples match the file. The callback does not wait.
+    #[test]
+    fn the_start_plays_while_later_audio_is_still_unpublished() {
+        use std::time::{Duration, Instant};
+
+        use crate::command::Command;
+        use crate::deck::Deck;
+
+        let rate = 48_000;
+        let total = (CHUNK_FRAMES * 4) as u32;
+        let mut samples = Vec::with_capacity(total as usize);
+        for i in 0..total {
+            let value =
+                (2.0 * std::f64::consts::PI * 440.0 * i as f64 / f64::from(rate)).sin() as f32;
+            samples.push([value, value]);
+        }
+        let bytes = pcm16(&Audio::from_frames(rate, samples));
+        let full = decode(&bytes).expect("wav should decode");
+        // One packet past the first chunk is enough to publish it, and not
+        // enough to publish the next. WAV packets are at most 1152 frames.
+        let allow = 44 + (CHUNK_FRAMES + 1152) * 4;
+        assert!(
+            allow < bytes.len(),
+            "the gate must stop before the file ends"
+        );
+
+        let gate = Arc::new(Hold {
+            data: bytes,
+            allow,
+            pos: AtomicUsize::new(0),
+            blocked: AtomicBool::new(false),
+            release: AtomicBool::new(false),
+            lock: Mutex::new(()),
+            wake: Condvar::new(),
+        });
+        let (tx, rx) = std::sync::mpsc::channel();
+        let worker_gate = Arc::clone(&gate);
+        let worker = std::thread::spawn(move || {
+            decode_streaming(Held { gate: worker_gate }, move |audio| {
+                let _ = tx.send(audio);
+            })
+        });
+
+        let audio = rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("the first chunk was not published");
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !gate.blocked.load(Ordering::Acquire) {
+            assert!(
+                Instant::now() < deadline,
+                "the worker never paused, so the rest of the file was already read"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+
+        let published = audio.published_frames();
+        assert!(published >= 256, "published {published}");
+        assert!(
+            (published as usize) < full.frames.len(),
+            "published {published}, file {}",
+            full.frames.len()
+        );
+        assert!(
+            gate.pos.load(Ordering::Acquire) < gate.data.len(),
+            "the worker read the whole file"
+        );
+        assert!(
+            (published as f64) < audio.duration_frames(),
+            "duration {}",
+            audio.duration_frames()
+        );
+        let view = audio.clone();
+        let (rendered_tx, rendered_rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut deck = Deck::new();
+            deck.load(audio);
+            deck.play();
+            let mut start = vec![[0.0; 2]; 256];
+            deck.process(&mut start, rate);
+            deck.apply(Command::SeekFrames(published as f64 + 32.0));
+            let mut missed = vec![[0.0; 2]; 32];
+            deck.process(&mut missed, rate);
+            let _ = rendered_tx.send((start, missed));
+        });
+        let (start, missed) = rendered_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("the callback waited for a chunk that was not published");
+
+        assert_eq!(&start[..], &full.frames[..256]);
+        assert!(
+            missed.iter().all(|frame| *frame == [0.0, 0.0]),
+            "a missing chunk should be silence"
+        );
+        assert!(gate.blocked.load(Ordering::Acquire));
+        assert_eq!(view.published_frames(), published);
+
+        {
+            let _guard = gate.lock.lock().unwrap();
+            gate.release.store(true, Ordering::Release);
+            gate.wake.notify_all();
+        }
+        worker.join().unwrap().expect("decode");
+    }
+
+    struct Hold {
+        data: Vec<u8>,
+        allow: usize,
+        pos: AtomicUsize,
+        blocked: AtomicBool,
+        release: AtomicBool,
+        lock: Mutex<()>,
+        wake: Condvar,
+    }
+
+    impl Hold {
+        fn pause(&self) {
+            let mut guard = self.lock.lock().unwrap();
+            self.blocked.store(true, Ordering::Release);
+            while self.pos.load(Ordering::Acquire) >= self.allow
+                && !self.release.load(Ordering::Acquire)
+                && self.pos.load(Ordering::Acquire) < self.data.len()
+            {
+                guard = self.wake.wait(guard).unwrap();
+            }
+            self.blocked.store(false, Ordering::Release);
+        }
+    }
+
+    struct Held {
+        gate: Arc<Hold>,
+    }
+
+    impl Read for Held {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            if buf.is_empty() {
+                return Ok(0);
+            }
+            self.take(buf)
+        }
+
+        fn read_vectored(
+            &mut self,
+            bufs: &mut [std::io::IoSliceMut<'_>],
+        ) -> std::io::Result<usize> {
+            let mut total = 0;
+            for buf in bufs {
+                if buf.is_empty() {
+                    continue;
+                }
+                let n = self.take(buf)?;
+                total += n;
+                if n < buf.len() {
+                    break;
+                }
+            }
+            Ok(total)
+        }
+    }
+
+    impl Held {
+        fn take(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            loop {
+                let pos = self.gate.pos.load(Ordering::Acquire);
+                let len = self.gate.data.len();
+                if pos >= len {
+                    return Ok(0);
+                }
+                if pos >= self.gate.allow && !self.gate.release.load(Ordering::Acquire) {
+                    self.gate.pause();
+                    continue;
+                }
+                let end = if self.gate.release.load(Ordering::Acquire) {
+                    len
+                } else {
+                    self.gate.allow.min(len)
+                };
+                let n = (end - pos).min(buf.len());
+                if n == 0 {
+                    return Err(std::io::Error::other("gated read made no progress"));
+                }
+                buf[..n].copy_from_slice(&self.gate.data[pos..pos + n]);
+                self.gate.pos.store(pos + n, Ordering::Release);
+                return Ok(n);
+            }
+        }
+    }
+
+    impl Seek for Held {
+        fn seek(&mut self, pos: SeekFrom) -> std::io::Result<u64> {
+            let len = self.gate.data.len() as i64;
+            let cur = self.gate.pos.load(Ordering::Acquire) as i64;
+            let next = match pos {
+                SeekFrom::Start(at) => at as i64,
+                SeekFrom::End(delta) => len + delta,
+                SeekFrom::Current(delta) => cur + delta,
+            };
+            if next < 0 || next > len {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "seek",
+                ));
+            }
+            self.gate.pos.store(next as usize, Ordering::Release);
+            Ok(next as u64)
+        }
+    }
+
+    impl MediaSource for Held {
+        fn is_seekable(&self) -> bool {
+            true
+        }
+
+        fn byte_len(&self) -> Option<u64> {
+            Some(self.gate.data.len() as u64)
+        }
+    }
+
+    fn pcm16(audio: &Audio) -> Vec<u8> {
+        let mut data = Vec::with_capacity(audio.frames.len() * 4);
+        for frame in &audio.frames {
+            for sample in frame {
+                let scaled = (sample.clamp(-1.0, 1.0) * i16::MAX as f32).round() as i16;
+                data.extend_from_slice(&scaled.to_le_bytes());
+            }
+        }
+        let data_len = data.len() as u32;
+        let mut out = Vec::with_capacity(44 + data.len());
+        out.extend_from_slice(b"RIFF");
+        out.extend_from_slice(&(36 + data_len).to_le_bytes());
+        out.extend_from_slice(b"WAVE");
+        out.extend_from_slice(b"fmt ");
+        out.extend_from_slice(&16u32.to_le_bytes());
+        out.extend_from_slice(&1u16.to_le_bytes());
+        out.extend_from_slice(&2u16.to_le_bytes());
+        out.extend_from_slice(&audio.sample_rate.to_le_bytes());
+        out.extend_from_slice(&(audio.sample_rate * 4).to_le_bytes());
+        out.extend_from_slice(&4u16.to_le_bytes());
+        out.extend_from_slice(&16u16.to_le_bytes());
+        out.extend_from_slice(b"data");
+        out.extend_from_slice(&data_len.to_le_bytes());
+        out.extend_from_slice(&data);
+        out
     }
 }

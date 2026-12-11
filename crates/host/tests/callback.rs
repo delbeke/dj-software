@@ -9,10 +9,7 @@ use rtrb::RingBuffer;
 fn queued_seek_and_play_happen_before_samples_are_written() {
     let (mut sender, mut receiver) = RingBuffer::new(8);
     let mut deck = Deck::new();
-    deck.load(Audio {
-        sample_rate: 48_000,
-        frames: vec![[0.25, -0.25]; 8_000],
-    });
+    deck.load(Audio::from_frames(48_000, vec![[0.25, -0.25]; 8_000]));
     sender.push(Command::SeekFrames(1_000.0)).unwrap();
     sender.push(Command::Play).unwrap();
 
@@ -27,10 +24,7 @@ fn queued_seek_and_play_happen_before_samples_are_written() {
 fn a_paused_deck_writes_silence_until_play_arrives() {
     let (_sender, mut receiver) = RingBuffer::<Command>::new(8);
     let mut deck = Deck::new();
-    deck.load(Audio {
-        sample_rate: 48_000,
-        frames: vec![[0.5, 0.5]; 1_000],
-    });
+    deck.load(Audio::from_frames(48_000, vec![[0.5, 0.5]; 1_000]));
 
     let mut data = vec![1.0f32; 8];
     render_callback(&mut deck, &mut receiver, &mut data, 2, 48_000);

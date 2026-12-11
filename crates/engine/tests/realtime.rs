@@ -58,10 +58,7 @@ fn tone(frequency: f64, sample_rate: u32, frames: u32) -> Audio {
             [value, value]
         })
         .collect();
-    Audio {
-        sample_rate,
-        frames,
-    }
+    Audio::from_frames(sample_rate, frames)
 }
 
 #[test]

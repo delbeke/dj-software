@@ -1003,10 +1003,7 @@ range = 0.08
 
     fn playhead(command: Option<Command>, playing: bool, frames: u32) -> f64 {
         let mut deck = Deck::new();
-        deck.load(Audio {
-            sample_rate: 48_000,
-            frames: vec![[0.0, 0.0]; 16_000],
-        });
+        deck.load(Audio::from_frames(48_000, vec![[0.0, 0.0]; 16_000]));
         if playing {
             deck.apply(Command::Play);
         }

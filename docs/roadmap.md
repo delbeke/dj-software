@@ -185,7 +185,7 @@ The catalogue and the waveform already know a memory cue and a saved loop. The d
 
 Decode on a worker. The callback reads published chunks. Analysis stays off that thread.
 
-- [ ] Decode on a worker and publish chunks, so a deck starts before the whole file is read
+- [x] Decode on a worker and publish chunks, so a deck starts before the whole file is read
 - [ ] A newer load on the same deck wins over a load still decoding
 - [ ] A decoded chunk that is not ready yet plays as silence with a fade
 - [ ] Speed up the beat-grid estimate enough for a full library

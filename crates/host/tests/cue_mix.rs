@@ -13,10 +13,10 @@ const CHANNELS: usize = 5;
 fn playing() -> Engine {
     let mut engine = Engine::new(RATE);
     engine.set_crossfader(0.0);
-    engine.deck_mut(0).unwrap().load(Audio {
-        sample_rate: RATE,
-        frames: vec![[0.5, -0.25]; RATE as usize],
-    });
+    engine
+        .deck_mut(0)
+        .unwrap()
+        .load(Audio::from_frames(RATE, vec![[0.5, -0.25]; RATE as usize]));
     engine.deck_mut(0).unwrap().play();
     engine
 }
@@ -109,14 +109,14 @@ fn two_decks() -> Engine {
     let mut engine = Engine::new(RATE);
     // Hard left, so main is deck 0 and deck 1 is only reachable through its cue.
     engine.set_crossfader(0.0);
-    engine.deck_mut(0).unwrap().load(Audio {
-        sample_rate: RATE,
-        frames: vec![DECK_0; RATE as usize],
-    });
-    engine.deck_mut(1).unwrap().load(Audio {
-        sample_rate: RATE,
-        frames: vec![DECK_1; RATE as usize],
-    });
+    engine
+        .deck_mut(0)
+        .unwrap()
+        .load(Audio::from_frames(RATE, vec![DECK_0; RATE as usize]));
+    engine
+        .deck_mut(1)
+        .unwrap()
+        .load(Audio::from_frames(RATE, vec![DECK_1; RATE as usize]));
     engine.deck_mut(0).unwrap().play();
     engine.deck_mut(1).unwrap().play();
     engine
