@@ -16,7 +16,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use dj_controllers::{Output, Session};
-use dj_engine::{decode_streaming, Command};
+use dj_engine::{decode_streaming, Command, LoadTicket};
 use dj_library::{CueKind, Error as LibraryError, Grid, Library, Query};
 use rtrb::RingBuffer;
 use serde::{Deserialize, Serialize};
@@ -331,14 +331,46 @@ fn load_deck(library: &Mutex<Library>, gate: &Gate, request: &str, body: &[u8]) 
             origin,
         );
     };
-    let prepared = match prepare(library, asked.track_id) {
-        Ok(prepared) => prepared,
+    let looked = match lookup(library, asked.track_id) {
+        Ok(looked) => looked,
         Err(reply) => return cors(reply, origin),
     };
-    let path = prepared.1.clone();
-    gate.stage.offer(deck, prepared.0);
+    // Open before accept, so a missing file does not cancel the decode that
+    // is already playing. Accept is what makes that older decode stale.
+    let file = match File::open(&looked.path) {
+        Ok(file) => file,
+        Err(_) => {
+            return cors(Reply::text(404, "Not Found", "the file is missing"), origin);
+        }
+    };
+    let Some(ticket) = gate.stage.accept(deck) else {
+        return cors(Reply::text(404, "Not Found", "unknown deck"), origin);
+    };
+    let audio = match stream_opened(file, ticket.clone()) {
+        Ok(audio) => audio,
+        Err(reply) => return cors(reply, origin),
+    };
+    if !ticket.current() {
+        return cors(replaced(), origin);
+    }
+    let path = looked.path.clone();
+    gate.stage.offer(
+        deck,
+        Prepared {
+            track_id: asked.track_id,
+            audio,
+            grid: looked.grid,
+            main: looked.main,
+            hot: looked.hot,
+            memory: looked.memory,
+            ticket: ticket.clone(),
+        },
+    );
     let started = Instant::now();
     loop {
+        if !ticket.current() {
+            return cors(replaced(), origin);
+        }
         if gate.stage.track(deck) == asked.track_id {
             let revision = gate.stage.revision();
             if gate.stage.track(deck) == asked.track_id {
@@ -387,71 +419,108 @@ fn deck_index(path: &str) -> Option<usize> {
     }
 }
 
-fn prepare(library: &Mutex<Library>, track_id: i64) -> Result<(Prepared, PathBuf), Reply> {
-    let (path, grid, main, hot, memory) = {
-        let library = library
-            .lock()
-            .map_err(|_| Reply::text(500, "Internal Server Error", "catalogue lock"))?;
-        let path = match library.existing_path(track_id) {
-            Ok(Some(path)) => path,
-            Ok(None) => {
-                return Err(Reply::text(
-                    404,
-                    "Not Found",
-                    "the file is not in the library",
-                ))
-            }
-            Err(LibraryError::UnknownTrack(_)) => {
-                return Err(Reply::text(404, "Not Found", "unknown track"))
-            }
-            Err(err) => return Err(Reply::text(500, "Internal Server Error", &err.to_string())),
-        };
-        let grid = library
-            .grid(track_id)
-            .map_err(|err| Reply::text(500, "Internal Server Error", &err.to_string()))?;
-        let cues = library
-            .cues(track_id)
-            .map_err(|err| Reply::text(500, "Internal Server Error", &err.to_string()))?;
-        let mut main = None;
-        let mut hot = [None; 8];
-        for cue in &cues {
-            match cue.kind {
-                CueKind::Main => main = Some(cue.position_frame),
-                CueKind::Hot(slot) => {
-                    if let Some(place) = hot.get_mut(slot as usize) {
-                        *place = Some(cue.position_frame);
-                    }
-                }
-                // Packed below. This arm keeps a new kind from disappearing here.
-                CueKind::Memory => {}
-            }
+struct LookedUp {
+    path: PathBuf,
+    grid: Option<dj_engine::BeatGrid>,
+    main: Option<f64>,
+    hot: [Option<f64>; 8],
+    memory: [Option<f64>; dj_engine::MEMORY_CUES],
+}
+
+fn lookup(library: &Mutex<Library>, track_id: i64) -> Result<LookedUp, Reply> {
+    let library = library
+        .lock()
+        .map_err(|_| Reply::text(500, "Internal Server Error", "catalogue lock"))?;
+    let path = match library.existing_path(track_id) {
+        Ok(Some(path)) => path,
+        Ok(None) => {
+            return Err(Reply::text(
+                404,
+                "Not Found",
+                "the file is not in the library",
+            ))
         }
-        let memory = memory_frames(&cues);
-        (path, grid.as_ref().and_then(engine_grid), main, hot, memory)
+        Err(LibraryError::UnknownTrack(_)) => {
+            return Err(Reply::text(404, "Not Found", "unknown track"))
+        }
+        Err(err) => return Err(Reply::text(500, "Internal Server Error", &err.to_string())),
     };
-    let audio = stream_file(&path)?;
+    let grid = library
+        .grid(track_id)
+        .map_err(|err| Reply::text(500, "Internal Server Error", &err.to_string()))?;
+    let cues = library
+        .cues(track_id)
+        .map_err(|err| Reply::text(500, "Internal Server Error", &err.to_string()))?;
+    let mut main = None;
+    let mut hot = [None; 8];
+    for cue in &cues {
+        match cue.kind {
+            CueKind::Main => main = Some(cue.position_frame),
+            CueKind::Hot(slot) => {
+                if let Some(place) = hot.get_mut(slot as usize) {
+                    *place = Some(cue.position_frame);
+                }
+            }
+            // Packed below. This arm keeps a new kind from disappearing here.
+            CueKind::Memory => {}
+        }
+    }
+    let memory = memory_frames(&cues);
+    Ok(LookedUp {
+        path,
+        grid: grid.as_ref().and_then(engine_grid),
+        main,
+        hot,
+        memory,
+    })
+}
+
+#[cfg(test)]
+fn prepare(
+    library: &Mutex<Library>,
+    track_id: i64,
+    ticket: LoadTicket,
+) -> Result<(Prepared, PathBuf), Reply> {
+    let looked = lookup(library, track_id)?;
+    let audio = stream_file(&looked.path, ticket.clone())?;
+    if !ticket.current() {
+        return Err(replaced());
+    }
+    let path = looked.path.clone();
     Ok((
         Prepared {
             track_id,
             audio,
-            grid,
-            main,
-            hot,
-            memory,
+            grid: looked.grid,
+            main: looked.main,
+            hot: looked.hot,
+            memory: looked.memory,
+            ticket,
         },
         path,
     ))
 }
 
+fn replaced() -> Reply {
+    Reply::text(409, "Conflict", "a newer load replaced this one")
+}
+
 /// Open `path` on a worker. The handle comes back once the first chunk is
 /// published. The worker keeps reading the rest of the file after that.
-fn stream_file(path: &Path) -> Result<dj_engine::Audio, Reply> {
+/// A newer ticket stops the chunks, the finish, and this handle.
+#[cfg(test)]
+fn stream_file(path: &Path, ticket: LoadTicket) -> Result<dj_engine::Audio, Reply> {
     let file =
         File::open(path).map_err(|_| Reply::text(404, "Not Found", "the file is missing"))?;
+    stream_opened(file, ticket)
+}
+
+fn stream_opened(file: File, ticket: LoadTicket) -> Result<dj_engine::Audio, Reply> {
     let (tx, rx) = mpsc::channel();
+    let worker_ticket = ticket.clone();
     let spawned = thread::Builder::new().name("decode".into()).spawn(move || {
         let mut tx = Some(tx);
-        let result = decode_streaming(file, |audio| {
+        let result = decode_streaming(file, worker_ticket, |audio| {
             if let Some(tx) = tx.take() {
                 let _ = tx.send(Ok(audio));
             }
@@ -470,8 +539,11 @@ fn stream_file(path: &Path) -> Result<dj_engine::Audio, Reply> {
         ));
     }
     match rx.recv() {
-        Ok(Ok(audio)) => Ok(audio),
+        Ok(Ok(audio)) if ticket.current() => Ok(audio),
+        Ok(Ok(_)) => Err(replaced()),
+        Ok(Err(_)) if !ticket.current() => Err(replaced()),
         Ok(Err(err)) => Err(Reply::text(400, "Bad Request", &err.to_string())),
+        Err(_) if !ticket.current() => Err(replaced()),
         Err(_) => Err(Reply::text(
             500,
             "Internal Server Error",
@@ -1137,7 +1209,8 @@ mod tests {
             id
         };
         let library = Mutex::new(Library::open(&db).unwrap());
-        let (prepared, _) = match prepare(&library, id) {
+        let ticket = dj_engine::LoadEpoch::new().accept();
+        let (prepared, _) = match prepare(&library, id, ticket) {
             Ok(loaded) => loaded,
             Err(reply) => panic!("load failed: {} {}", reply.status, reply.reason),
         };

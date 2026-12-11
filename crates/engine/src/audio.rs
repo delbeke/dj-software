@@ -3,12 +3,18 @@
 //! A finished file is one buffer. A file still being decoded is a run of
 //! chunks a worker publishes. The callback reads a chunk that is already
 //! there. A frame that is not published yet is silence. The callback does
-//! not wait, allocate, or lock.
+//! not wait, allocate, or lock. A newer load on the same deck wins: a chunk,
+//! a finish, or an install from the older decode does not land after it.
 
 use std::fmt;
 use std::io::Cursor;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicPtr, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
+
+#[cfg(test)]
+use std::sync::atomic::AtomicUsize;
+#[cfg(test)]
+use std::sync::{Condvar, Mutex};
 
 use symphonia::core::audio::SampleBuffer;
 use symphonia::core::codecs::{
@@ -90,7 +96,7 @@ impl Audio {
     /// Frames from the start that a reader can already hear.
     pub fn published_frames(&self) -> u64 {
         if let Some(live) = &self.live {
-            live.published.load(Ordering::Acquire)
+            live.observe_published()
         } else {
             self.frames.len() as u64
         }
@@ -101,7 +107,7 @@ impl Audio {
             return false;
         }
         if let Some(live) = &self.live {
-            return live.published.load(Ordering::Acquire) > 0;
+            return live.observe_published() > 0;
         }
         !self.frames.is_empty()
     }
@@ -166,40 +172,482 @@ pub fn decode(bytes: &[u8]) -> Result<Audio, DecodeError> {
     Ok(Audio::from_frames(session.sample_rate, frames))
 }
 
+/// One deck's loads. [`LoadEpoch::accept`] is the newer load.
+///
+/// The worker that still holds an older [`LoadTicket`] does not publish
+/// another chunk, does not finish the file, and does not hand audio over to
+/// be installed. The callback reads whatever is already on the deck and does
+/// not wait. This is the generation from the callback notes (openDJ
+/// `Shared::is_latest`), written for this engine.
+///
+/// Accept closes the previous load's [`PublishGate`] before the id moves.
+/// A chunk count or a finish length is committed with a compare-exchange on
+/// that same word, so the callback's load is a value stored before the close.
+#[derive(Debug)]
+pub struct LoadEpoch {
+    current: AtomicU64,
+    /// Newest ticket's gate, kept so the next accept can close it. Null
+    /// before the first accept.
+    open: AtomicPtr<PublishGate>,
+}
+
+impl LoadEpoch {
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self {
+            current: AtomicU64::new(0),
+            open: AtomicPtr::new(std::ptr::null_mut()),
+        })
+    }
+
+    /// The load that wins. The previous gate is closed first, then the id moves.
+    pub fn accept(self: &Arc<Self>) -> LoadTicket {
+        let gate = PublishGate::new();
+        let raw = Arc::into_raw(Arc::clone(&gate)) as *mut PublishGate;
+        let previous = self.open.swap(raw, Ordering::AcqRel);
+        if !previous.is_null() {
+            // SAFETY: `open` owned this `Arc`, and the swap removed that copy.
+            // Tickets and their audio still hold their own clones. Closing
+            // before the id moves makes a commit that loses the race fail
+            // instead of becoming the word the callback reads.
+            unsafe {
+                (*previous).close();
+                drop(Arc::from_raw(previous));
+            }
+        }
+        let id = self.current.fetch_add(1, Ordering::AcqRel) + 1;
+        LoadTicket {
+            epoch: Arc::clone(self),
+            id,
+            gate,
+        }
+    }
+}
+
+impl Drop for LoadEpoch {
+    fn drop(&mut self) {
+        let previous = self.open.swap(std::ptr::null_mut(), Ordering::AcqRel);
+        if !previous.is_null() {
+            // SAFETY: `open` owned this `Arc`. Other clones may still exist.
+            unsafe { drop(Arc::from_raw(previous)) };
+        }
+    }
+}
+
+/// A load accepted on one [`LoadEpoch`]. Clone it into the worker.
+#[derive(Debug, Clone)]
+pub struct LoadTicket {
+    epoch: Arc<LoadEpoch>,
+    id: u64,
+    gate: Arc<PublishGate>,
+}
+
+impl LoadTicket {
+    /// `false` once a newer load has been accepted on this epoch.
+    pub fn current(&self) -> bool {
+        self.epoch.current.load(Ordering::Acquire) == self.id
+    }
+}
+
+/// A file waiting for the callback. [`LoadSlot::offer`] runs off the callback.
+/// [`LoadSlot::take`] runs on it: one swap, no lock, no allocation.
+///
+/// The slot publishes a generation, not the box address. Putting a displaced
+/// file back compares that generation. A callback that has already taken the
+/// box, and a new file that reused the address, hold a different generation,
+/// so the compare fails and the new file stays.
+pub struct LoadSlot<T> {
+    /// `0` is empty. Any other value is the generation now waiting.
+    current: AtomicU64,
+    /// Next generation to hand out. Starts at 1 so 0 stays empty.
+    next_gen: AtomicU64,
+    /// Append-only pages of the box for each generation. A page is linked
+    /// before that generation is published, and pages are never moved.
+    spines: AtomicPtr<Spine<T>>,
+    /// Test-only. The offer waits after the ticket check and before the swap,
+    /// so a test can place a newer file in that gap.
+    #[cfg(test)]
+    pause_before_swap: StorePause,
+    /// Test-only. The offer waits after it has decided to put a displaced
+    /// file back and before the compare-exchange.
+    #[cfg(test)]
+    pause_before_put_back: StorePause,
+    /// Moves `T` between the offer thread and the callback. The slot is shared
+    /// only when `T` can be sent.
+    _transfer: Transfer<T>,
+}
+
+/// Boxes for 64 generations. The next page hangs off `next`.
+struct Spine<T> {
+    ptrs: [AtomicPtr<T>; SPINE_LEN],
+    next: AtomicPtr<Spine<T>>,
+}
+
+const SPINE_LEN: usize = 64;
+
+/// `*const T` is not `Send`, so this marker is not either until the impls below.
+struct Transfer<T>(std::marker::PhantomData<*const T>);
+
+// SAFETY: the slot moves `T` to another thread. It never shares `&T`.
+unsafe impl<T: Send> Send for Transfer<T> {}
+unsafe impl<T: Send> Sync for Transfer<T> {}
+
+impl<T> Default for LoadSlot<T> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<T> Spine<T> {
+    fn new() -> Self {
+        Self {
+            ptrs: std::array::from_fn(|_| AtomicPtr::new(std::ptr::null_mut())),
+            next: AtomicPtr::new(std::ptr::null_mut()),
+        }
+    }
+}
+
+impl<T> LoadSlot<T> {
+    pub fn new() -> Self {
+        Self {
+            current: AtomicU64::new(0),
+            next_gen: AtomicU64::new(1),
+            spines: AtomicPtr::new(std::ptr::null_mut()),
+            #[cfg(test)]
+            pause_before_swap: StorePause::new(),
+            #[cfg(test)]
+            pause_before_put_back: StorePause::new(),
+            _transfer: Transfer(std::marker::PhantomData),
+        }
+    }
+
+    /// Hand `value` to the callback. `ticket_of` reads the load the value
+    /// belongs to. A stale offer leaves a newer file where it is. A put-back
+    /// that loses the generation leaves the file now waiting where it is.
+    pub fn offer(&self, value: T, ticket_of: impl Fn(&T) -> &LoadTicket) {
+        let mut value = Some(value);
+        loop {
+            let held = value.as_ref().expect("offer retry");
+            let ticket = ticket_of(held).clone();
+            if !ticket.current() {
+                return;
+            }
+            #[cfg(test)]
+            self.pause_before_swap.pause();
+            let our_gen = self.store_new(value.take().expect("offer value"));
+            let previous = self.current.swap(our_gen, Ordering::AcqRel);
+            if previous == 0 {
+                return;
+            }
+            let displaced = self.take_gen(previous);
+            let keep_displaced = ticket_of(&displaced).current() && !ticket.current();
+            if !keep_displaced {
+                drop(displaced);
+                return;
+            }
+            let displaced_gen = self.store_new(displaced);
+            #[cfg(test)]
+            self.pause_before_put_back.pause();
+            match self.current.compare_exchange(
+                our_gen,
+                displaced_gen,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => {
+                    // The generation was still ours, so the callback did not
+                    // take that box. Free it. The displaced file is current.
+                    self.free_gen(our_gen);
+                    return;
+                }
+                Err(_) => {
+                    // `displaced_gen` was never published. The slot's generation
+                    // changed, which includes a file installed at a recycled
+                    // address. Leave that file alone.
+                    value = Some(self.take_gen(displaced_gen));
+                }
+            }
+        }
+    }
+
+    /// Take the waiting file. The caller installs it or frees it. An empty
+    /// slot is a miss, not a wait.
+    pub fn take(&self) -> Option<Box<T>> {
+        let generation = self.current.swap(0, Ordering::AcqRel);
+        if generation == 0 {
+            return None;
+        }
+        let ptr = self.exchange_ptr(generation, std::ptr::null_mut());
+        if ptr.is_null() {
+            None
+        } else {
+            // SAFETY: `store_new` allocated this box, and the swap of
+            // `current` plus this exchange took the only pointer still held.
+            Some(unsafe { Box::from_raw(ptr) })
+        }
+    }
+
+    /// Drop whatever is waiting. A new accept does this off the callback,
+    /// so the file it just replaced is not installed later.
+    pub fn clear(&self) {
+        if let Some(waiting) = self.take() {
+            drop(waiting);
+        }
+    }
+
+    fn store_new(&self, value: T) -> u64 {
+        let generation = self.next_gen.fetch_add(1, Ordering::Relaxed);
+        let ptr = Box::into_raw(Box::new(value));
+        self.store_ptr(generation, ptr);
+        generation
+    }
+
+    fn store_ptr(&self, generation: u64, ptr: *mut T) {
+        let (page, slot) = locate(generation);
+        self.spine_grow(page).ptrs[slot].store(ptr, Ordering::Release);
+    }
+
+    fn take_gen(&self, generation: u64) -> T {
+        *self.take_box(generation)
+    }
+
+    fn take_box(&self, generation: u64) -> Box<T> {
+        let ptr = self.exchange_ptr(generation, std::ptr::null_mut());
+        assert!(!ptr.is_null(), "generation {generation} has no box");
+        // SAFETY: `store_new` allocated this box, and the exchange took the
+        // only pointer the slot still held for this generation.
+        unsafe { Box::from_raw(ptr) }
+    }
+
+    fn free_gen(&self, generation: u64) {
+        let ptr = self.exchange_ptr(generation, std::ptr::null_mut());
+        if !ptr.is_null() {
+            // SAFETY: this generation still owned the box. A take would have
+            // exchanged it to null first.
+            drop(unsafe { Box::from_raw(ptr) });
+        }
+    }
+
+    fn exchange_ptr(&self, generation: u64, next: *mut T) -> *mut T {
+        let (page, slot) = locate(generation);
+        self.spine_existing(page).ptrs[slot].swap(next, Ordering::AcqRel)
+    }
+
+    /// Page `index`, allocating the chain if an offer has not reached it yet.
+    /// The callback uses [`Self::spine_existing`] and does not allocate.
+    fn spine_grow(&self, index: usize) -> &Spine<T> {
+        let mut spine = link(&self.spines);
+        for _ in 0..index {
+            spine = link(&spine.next);
+        }
+        spine
+    }
+
+    fn spine_existing(&self, index: usize) -> &Spine<T> {
+        let mut spine = self.spines.load(Ordering::Acquire);
+        for _ in 0..index {
+            // SAFETY: the offer linked this page before publishing a generation
+            // that indexes it. The caller's acquire load of that generation
+            // synchronizes with that publish.
+            spine = unsafe { (*spine).next.load(Ordering::Acquire) };
+        }
+        assert!(!spine.is_null(), "generation page {index} was not linked");
+        // SAFETY: the page stays allocated until this slot is dropped.
+        unsafe { &*spine }
+    }
+
+    /// Drop the occupant and write `value` into the same allocation, then
+    /// publish that allocation under a new generation. A put-back that still
+    /// names the old generation must not free this box.
+    #[cfg(test)]
+    fn reseat_current(&self, value: T) {
+        let generation = self.current.load(Ordering::Acquire);
+        assert_ne!(generation, 0, "reseat needs an occupant");
+        let ptr = self.exchange_ptr(generation, std::ptr::null_mut());
+        assert!(!ptr.is_null(), "reseat lost the occupant");
+        // SAFETY: `ptr` is the box `store_new` allocated for `generation`,
+        // and the exchange took it out of the page.
+        unsafe { ptr.write(value) };
+        let new_gen = self.next_gen.fetch_add(1, Ordering::Relaxed);
+        self.store_ptr(new_gen, ptr);
+        self.current.store(new_gen, Ordering::Release);
+    }
+
+    #[cfg(test)]
+    fn occupant_address(&self) -> usize {
+        let generation = self.current.load(Ordering::Acquire);
+        assert_ne!(generation, 0, "the slot is empty");
+        let (page, slot) = locate(generation);
+        self.spine_existing(page).ptrs[slot].load(Ordering::Acquire) as usize
+    }
+}
+
+fn locate(generation: u64) -> (usize, usize) {
+    let index = (generation - 1) as usize;
+    (index / SPINE_LEN, index % SPINE_LEN)
+}
+
+/// The page stored in `slot`, allocating one if it is empty.
+fn link<T>(slot: &AtomicPtr<Spine<T>>) -> &Spine<T> {
+    let mut ptr = slot.load(Ordering::Acquire);
+    if ptr.is_null() {
+        let created = Box::into_raw(Box::new(Spine::new()));
+        match slot.compare_exchange(
+            std::ptr::null_mut(),
+            created,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        ) {
+            Ok(_) => ptr = created,
+            Err(actual) => {
+                // SAFETY: this thread allocated `created` and lost the race
+                // to publish it, so nobody else can observe it.
+                unsafe { drop(Box::from_raw(created)) };
+                ptr = actual;
+            }
+        }
+    }
+    // SAFETY: `ptr` is a page owned by the slot. Pages are not freed until
+    // the slot is dropped, and they are not moved.
+    unsafe { &*ptr }
+}
+
+impl<T> Drop for LoadSlot<T> {
+    fn drop(&mut self) {
+        self.current.store(0, Ordering::Release);
+        let end = self.next_gen.load(Ordering::Acquire);
+        for generation in 1..end {
+            self.free_gen(generation);
+        }
+        let mut spine = self.spines.swap(std::ptr::null_mut(), Ordering::AcqRel);
+        while !spine.is_null() {
+            // SAFETY: this slot owns the page chain. Each page's boxes were
+            // freed above.
+            let next = unsafe { (*spine).next.load(Ordering::Acquire) };
+            unsafe { drop(Box::from_raw(spine)) };
+            spine = next;
+        }
+    }
+}
+
+/// The worker waits here, off the callback, so a test can accept a newer
+/// load in the gap between the ticket check and the store.
+#[cfg(test)]
+#[derive(Debug)]
+pub(crate) struct StorePause {
+    armed: AtomicUsize,
+    arrived: AtomicUsize,
+    release: AtomicUsize,
+    lock: Mutex<()>,
+    wake: Condvar,
+}
+
+#[cfg(test)]
+impl StorePause {
+    pub(crate) fn new() -> Self {
+        Self {
+            armed: AtomicUsize::new(0),
+            arrived: AtomicUsize::new(0),
+            release: AtomicUsize::new(0),
+            lock: Mutex::new(()),
+            wake: Condvar::new(),
+        }
+    }
+
+    pub(crate) fn arm(&self, n: usize) {
+        let _guard = self.lock.lock().unwrap();
+        self.arrived.store(0, Ordering::Release);
+        self.release.store(0, Ordering::Release);
+        self.armed.store(n, Ordering::Release);
+    }
+
+    /// Claim one armed pause, then wait until it is released. Unarmed is a
+    /// return, not a wait.
+    pub(crate) fn pause(&self) {
+        let mut armed = self.armed.load(Ordering::Acquire);
+        loop {
+            if armed == 0 {
+                return;
+            }
+            match self.armed.compare_exchange_weak(
+                armed,
+                armed - 1,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => break,
+                Err(actual) => armed = actual,
+            }
+        }
+        let id = self.arrived.fetch_add(1, Ordering::AcqRel);
+        let mut guard = self.lock.lock().unwrap();
+        self.wake.notify_all();
+        while self.release.load(Ordering::Acquire) <= id {
+            guard = self.wake.wait(guard).unwrap();
+        }
+    }
+
+    pub(crate) fn wait_arrived(&self, n: usize) {
+        let mut guard = self.lock.lock().unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while self.arrived.load(Ordering::Acquire) < n {
+            let now = std::time::Instant::now();
+            assert!(now < deadline, "the store was not reached");
+            let (next, timeout) = self
+                .wake
+                .wait_timeout(guard, deadline - now)
+                .expect("pause lock");
+            guard = next;
+            if timeout.timed_out() && self.arrived.load(Ordering::Acquire) < n {
+                panic!("the store was not reached");
+            }
+        }
+    }
+
+    pub(crate) fn release_one(&self) {
+        let _guard = self.lock.lock().unwrap_or_else(|err| err.into_inner());
+        self.release.fetch_add(1, Ordering::Release);
+        self.wake.notify_all();
+    }
+}
+
 /// Decode `source` on this thread and publish chunks as they are ready.
 ///
 /// `on_first` runs once, after the first chunk is published, with a handle
 /// the callback can play. Later chunks appear in that same handle. This
-/// returns when the file ends, or when the decode fails before any chunk.
-/// A failure after the first chunk ends the file at the audio already
-/// published. Call this on a worker. The callback only reads the handle.
-pub fn decode_streaming<R, F>(source: R, on_first: F) -> Result<(), DecodeError>
+/// returns when the file ends, when `ticket` is no longer the newest load,
+/// or when the decode fails before any chunk. A failure after the first
+/// chunk ends the file at the audio already published. A newer load does
+/// not: the rest of this file is dropped, including a finish. Call this on
+/// a worker. The callback only reads the handle.
+pub fn decode_streaming<R, F>(source: R, ticket: LoadTicket, on_first: F) -> Result<(), DecodeError>
 where
     R: MediaSource + 'static,
     F: FnOnce(Audio),
 {
+    if !ticket.current() {
+        return Ok(());
+    }
     let mut session = Session::open(Box::new(source))?;
-    let live = LiveAudio::new(session.sample_rate, session.n_frames);
+    let live = LiveAudio::new(session.sample_rate, session.n_frames, Some(ticket.clone()));
     let mut on_first = Some(on_first);
     let mut pending = Vec::new();
     let mut packet = Vec::new();
     let mut written = 0u64;
 
     loop {
+        if !ticket.current() {
+            return Ok(());
+        }
         let more = match session.pull(&mut packet) {
             Ok(more) => more,
             Err(err) => {
+                if !ticket.current() {
+                    return Ok(());
+                }
                 if on_first.is_some() {
                     return Err(err);
                 }
-                // The deck already has the start. Keep the partial chunk and stop.
-                if !pending.is_empty() {
-                    let count = pending.len() as u64;
-                    live.publish(written, std::mem::take(&mut pending));
-                    written += count;
-                }
-                live.finish(written);
-                return Ok(());
+                return commit_tail(&live, &ticket, &mut pending, &mut written);
             }
         };
         if !more {
@@ -207,28 +655,87 @@ where
         }
         pending.append(&mut packet);
         while pending.len() >= CHUNK_FRAMES {
-            let chunk: Vec<[f32; 2]> = pending.drain(..CHUNK_FRAMES).collect();
-            let count = chunk.len() as u64;
-            live.publish(written, chunk);
-            written += count;
-            if let Some(notify) = on_first.take() {
-                notify(live.handle(session.sample_rate));
+            if !take_chunk(
+                &live,
+                &ticket,
+                &mut pending,
+                &mut written,
+                &mut on_first,
+                session.sample_rate,
+            ) {
+                return Ok(());
             }
         }
     }
 
-    if !pending.is_empty() {
-        let count = pending.len() as u64;
-        live.publish(written, std::mem::take(&mut pending));
-        written += count;
-        if let Some(notify) = on_first.take() {
-            notify(live.handle(session.sample_rate));
-        }
+    if !pending.is_empty()
+        && !take_chunk(
+            &live,
+            &ticket,
+            &mut pending,
+            &mut written,
+            &mut on_first,
+            session.sample_rate,
+        )
+    {
+        return Ok(());
     }
-    live.finish(written);
+    if !live.finish_for(written, Some(&ticket)) {
+        return Ok(());
+    }
     if on_first.is_some() {
         return Err(DecodeError::Failed("file contained no samples".into()));
     }
+    Ok(())
+}
+
+/// Publish one chunk and, the first time, hand the handle over.
+///
+/// Returns false when this load is no longer the newest. Nothing from the
+/// chunk is visible, and `on_first` is not called.
+fn take_chunk<F>(
+    live: &Arc<LiveAudio>,
+    ticket: &LoadTicket,
+    pending: &mut Vec<[f32; 2]>,
+    written: &mut u64,
+    on_first: &mut Option<F>,
+    sample_rate: u32,
+) -> bool
+where
+    F: FnOnce(Audio),
+{
+    if !ticket.current() {
+        return false;
+    }
+    let count = pending.len().min(CHUNK_FRAMES) as u64;
+    let chunk: Vec<[f32; 2]> = pending.drain(..count as usize).collect();
+    if !live.publish_for(*written, chunk, Some(ticket)) {
+        return false;
+    }
+    *written += count;
+    if let Some(notify) = on_first.take() {
+        if !ticket.current() {
+            return false;
+        }
+        notify(live.handle(sample_rate));
+    }
+    true
+}
+
+fn commit_tail(
+    live: &LiveAudio,
+    ticket: &LoadTicket,
+    pending: &mut Vec<[f32; 2]>,
+    written: &mut u64,
+) -> Result<(), DecodeError> {
+    if !pending.is_empty() {
+        let count = pending.len() as u64;
+        if !live.publish_for(*written, std::mem::take(pending), Some(ticket)) {
+            return Ok(());
+        }
+        *written += count;
+    }
+    let _ = live.finish_for(*written, Some(ticket));
     Ok(())
 }
 
@@ -341,19 +848,143 @@ fn header_length(codec: CodecType, n_frames: Option<u64>) -> Option<u64> {
     Some(frames)
 }
 
+/// The word a worker commits and [`LoadEpoch::accept`] closes.
+///
+/// Bit 63 is the closed bit. A commit compare-exchanges the word only while
+/// that bit is clear, and accept sets it with `fetch_or`, which keeps the
+/// bits already stored. The callback loads the word once. A count or a length
+/// in those bits was stored before the close. A commit that loses the race
+/// does not enter the word, and nothing on the callback remembers a load.
+///
+/// The length word uses bit 62 as "a length is known" and the low 62 bits as
+/// the length. The count word uses the low 63 bits as a frame count.
+#[derive(Debug)]
+struct PublishGate {
+    published: AtomicU64,
+    length: AtomicU64,
+}
+
+const CLOSED: u64 = 1 << 63;
+const HAS_LENGTH: u64 = 1 << 62;
+const LENGTH_MASK: u64 = HAS_LENGTH - 1;
+const COUNT_MASK: u64 = CLOSED - 1;
+
+impl PublishGate {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            published: AtomicU64::new(0),
+            length: AtomicU64::new(0),
+        })
+    }
+
+    fn close(&self) {
+        self.published.fetch_or(CLOSED, Ordering::AcqRel);
+        self.length.fetch_or(CLOSED, Ordering::AcqRel);
+    }
+
+    /// The word a count commit must match. `None` when the gate is already
+    /// closed or the count would move backwards. The compare-exchange is
+    /// [`Self::cas_count`], so a close between the two cannot land the count.
+    fn observed_count(&self, count: u64) -> Option<u64> {
+        let count = count & COUNT_MASK;
+        let current = self.published.load(Ordering::Acquire);
+        if current & CLOSED != 0 || (current & COUNT_MASK) > count {
+            None
+        } else {
+            Some(current)
+        }
+    }
+
+    fn cas_count(&self, observed: u64, count: u64) -> bool {
+        self.published
+            .compare_exchange(
+                observed,
+                count & COUNT_MASK,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            )
+            .is_ok()
+    }
+
+    /// The word a length commit must match. `None` when the gate is already
+    /// closed. [`Self::cas_length`] is the store.
+    fn observed_length(&self, total: u64) -> Option<u64> {
+        if total > LENGTH_MASK {
+            return None;
+        }
+        let current = self.length.load(Ordering::Acquire);
+        if current & CLOSED != 0 {
+            None
+        } else {
+            Some(current)
+        }
+    }
+
+    fn cas_length(&self, observed: u64, total: u64) -> bool {
+        self.length
+            .compare_exchange(
+                observed,
+                HAS_LENGTH | total,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            )
+            .is_ok()
+    }
+
+    /// Record a container length. Fails once the gate is closed or a length
+    /// is already stored, and does not clear the closed bit.
+    fn ensure_header(&self, header: u64) -> bool {
+        if header == 0 || header > LENGTH_MASK {
+            return false;
+        }
+        let current = self.length.load(Ordering::Acquire);
+        if current & CLOSED != 0 {
+            return false;
+        }
+        if current & HAS_LENGTH != 0 {
+            return true;
+        }
+        self.length
+            .compare_exchange(
+                current,
+                HAS_LENGTH | header,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            )
+            .is_ok()
+    }
+
+    fn observe_count(&self) -> u64 {
+        self.published.load(Ordering::Acquire) & COUNT_MASK
+    }
+
+    fn observe_length(&self) -> Option<u64> {
+        let word = self.length.load(Ordering::Acquire);
+        if word & HAS_LENGTH == 0 {
+            None
+        } else {
+            Some(word & LENGTH_MASK)
+        }
+    }
+}
+
 /// Chunks a worker fills and the callback reads.
 ///
-/// A chunk is stored, then the published count is release-stored. The
-/// callback acquire-loads that count and reads the chunk. `OnceLock::get`
-/// does not wait: a slot that is still empty is a miss.
+/// A chunk is stored, then its frame count is committed on the load's
+/// [`PublishGate`]. The callback acquire-loads that count and reads the
+/// chunk. `OnceLock::get` does not wait: a slot that is still empty is a
+/// miss, and a miss is silence. A commit that loses to a newer accept does
+/// not change the word, so the callback cannot play it and has nothing to
+/// keep for a later buffer.
 #[derive(Debug)]
 struct LiveAudio {
-    total: AtomicU64,
-    known: AtomicBool,
-    done: AtomicBool,
-    published: AtomicU64,
+    gate: Arc<PublishGate>,
     slots: Box<[OnceLock<Chunk>]>,
     extra: OnceLock<Box<Page>>,
+    /// Test-only. The worker waits after the chunk is stored and before the
+    /// commit, so a test can close the gate in that gap.
+    #[cfg(test)]
+    store_pause: StorePause,
 }
 
 #[derive(Debug)]
@@ -375,14 +1006,19 @@ impl Page {
 }
 
 impl LiveAudio {
-    fn new(sample_rate: u32, n_frames: Option<u64>) -> Arc<Self> {
+    fn new(sample_rate: u32, n_frames: Option<u64>, ticket: Option<LoadTicket>) -> Arc<Self> {
+        let gate = ticket
+            .map(|ticket| ticket.gate)
+            .unwrap_or_else(PublishGate::new);
+        if let Some(header) = n_frames.filter(|frames| *frames > 0) {
+            let _ = gate.ensure_header(header);
+        }
         Arc::new(Self {
-            total: AtomicU64::new(n_frames.unwrap_or(0)),
-            known: AtomicBool::new(n_frames.is_some()),
-            done: AtomicBool::new(false),
-            published: AtomicU64::new(0),
+            gate,
             slots: first_table(sample_rate, n_frames),
             extra: OnceLock::new(),
+            #[cfg(test)]
+            store_pause: StorePause::new(),
         })
     }
 
@@ -394,20 +1030,69 @@ impl LiveAudio {
         }
     }
 
+    #[cfg(test)]
     fn publish(&self, start: u64, frames: Vec<[f32; 2]>) {
+        let _ = self.publish_for(start, frames, None);
+    }
+
+    /// Store `frames`, then commit the published count on this load's gate.
+    ///
+    /// A ticket that is already stale does not store. The commit fails when
+    /// a newer accept has closed the gate, so that count never becomes the
+    /// word the callback loads.
+    fn publish_for(&self, start: u64, frames: Vec<[f32; 2]>, ticket: Option<&LoadTicket>) -> bool {
         if frames.is_empty() {
-            return;
+            return ticket.is_none_or(LoadTicket::current);
+        }
+        if ticket.is_some_and(|ticket| !ticket.current()) {
+            return false;
         }
         let count = frames.len() as u64;
         let index = (start / CHUNK_FRAMES as u64) as usize;
-        if self.slot(index).set(frames.into_boxed_slice()).is_ok() {
-            self.published.store(start + count, Ordering::Release);
+        if self.slot(index).set(frames.into_boxed_slice()).is_err() {
+            return false;
         }
+        let Some(observed) = self.gate.observed_count(start + count) else {
+            return false;
+        };
+        // After the word was loaded and before the compare-exchange. A close
+        // in this gap changes the word, so the exchange fails and the count
+        // the callback loads stays the one from before the accept.
+        #[cfg(test)]
+        self.store_pause.pause();
+        self.gate.cas_count(observed, start + count)
     }
 
+    #[cfg(test)]
     fn finish(&self, total: u64) {
-        self.total.store(total, Ordering::Release);
-        self.done.store(true, Ordering::Release);
+        let _ = self.finish_for(total, None);
+    }
+
+    /// Record the real length on this load's gate.
+    ///
+    /// A finish that loses to a newer accept does not change the word, so the
+    /// callback keeps the length that was stored before the close. That is
+    /// the header, when the container stated one.
+    fn finish_for(&self, total: u64, ticket: Option<&LoadTicket>) -> bool {
+        if ticket.is_some_and(|ticket| !ticket.current()) {
+            return false;
+        }
+        let Some(observed) = self.gate.observed_length(total) else {
+            return false;
+        };
+        #[cfg(test)]
+        self.store_pause.pause();
+        self.gate.cas_length(observed, total)
+    }
+
+    /// Published count the callback may play. One load of the gate word.
+    fn observe_published(&self) -> u64 {
+        self.gate.observe_count()
+    }
+
+    /// Length the callback may stop on. One load of the gate word.
+    fn observe_end(&self) -> Option<u64> {
+        self.gate.observe_length()
     }
 
     fn slot(&self, index: usize) -> &OnceLock<Chunk> {
@@ -429,7 +1114,7 @@ impl LiveAudio {
     }
 
     fn sample_at(&self, position: f64) -> [f32; 2] {
-        let published = self.published.load(Ordering::Acquire);
+        let published = self.observe_published();
         if published == 0 || !position.is_finite() {
             return [0.0, 0.0];
         }
@@ -473,12 +1158,9 @@ impl LiveAudio {
     }
 
     /// Header length, or the count finish stored. Absent while both are still open.
+    /// A finish stored after this load was replaced is not this length.
     fn resolved(&self) -> Option<u64> {
-        if self.done.load(Ordering::Acquire) || self.known.load(Ordering::Acquire) {
-            Some(self.total.load(Ordering::Acquire))
-        } else {
-            None
-        }
+        self.observe_end()
     }
 
     fn frame(&self, index: u64, published: u64) -> [f32; 2] {
@@ -526,14 +1208,14 @@ fn read_extra(page: &Page, rest: usize) -> Option<&[[f32; 2]]> {
 #[cfg(test)]
 mod tests {
     use std::io::{Read, Seek, SeekFrom};
-    use std::sync::atomic::AtomicUsize;
+    use std::sync::atomic::{AtomicBool, AtomicUsize};
     use std::sync::{Condvar, Mutex};
 
     use super::*;
 
     #[test]
     fn a_frame_past_the_published_chunk_is_silence() {
-        let live = LiveAudio::new(48_000, Some(100));
+        let live = LiveAudio::new(48_000, Some(100), None);
         live.publish(0, vec![[0.25, -0.5]; 8]);
         let audio = live.handle(48_000);
         assert_eq!(audio.sample_at(0.0), [0.25, -0.5]);
@@ -593,7 +1275,8 @@ mod tests {
         let (tx, rx) = std::sync::mpsc::channel();
         let worker_gate = Arc::clone(&gate);
         let worker = std::thread::spawn(move || {
-            decode_streaming(Held { gate: worker_gate }, move |audio| {
+            let ticket = LoadEpoch::new().accept();
+            decode_streaming(Held { gate: worker_gate }, ticket, move |audio| {
                 let _ = tx.send(audio);
             })
         });
@@ -681,7 +1364,7 @@ mod tests {
                 (2.0 * std::f64::consts::PI * 440.0 * i as f64 / f64::from(rate)).sin() as f32;
             samples.push([value, value]);
         }
-        let live = LiveAudio::new(rate, None);
+        let live = LiveAudio::new(rate, None, None);
         live.publish(0, samples[..CHUNK_FRAMES].to_vec());
         let audio = live.handle(rate);
         assert_eq!(audio.published_frames(), CHUNK_FRAMES as u64);
@@ -767,12 +1450,566 @@ mod tests {
         assert!((position_at_end - total as f64).abs() < 1e-6);
     }
 
+    /// A commit that runs after the gate is closed is not a count or a length
+    /// the callback loads, and a second read does not grow one. The read that
+    /// matters runs while the commit does: joining the worker afterwards is
+    /// not what keeps the late value out.
+    #[test]
+    fn a_late_commit_is_not_played_and_does_not_stick() {
+        let epoch = LoadEpoch::new();
+        let ticket = epoch.accept();
+        let claimed = CHUNK_FRAMES as u64 * 4;
+        let live = LiveAudio::new(48_000, Some(claimed), Some(ticket.clone()));
+        let audio = live.handle(48_000);
+        assert!(live.publish_for(0, vec![[0.2, 0.2]; 64], Some(&ticket)));
+        assert_eq!(audio.published_frames(), 64);
+        assert_eq!(audio.duration_frames(), claimed as f64);
+
+        live.store_pause.arm(1);
+        let _hold = Unpause(&live.store_pause);
+        let publishing = Arc::clone(&live);
+        let ticket_pub = ticket.clone();
+        let worker = std::thread::spawn(move || {
+            publishing.publish_for(
+                CHUNK_FRAMES as u64,
+                vec![[0.9, -0.9]; 64],
+                Some(&ticket_pub),
+            )
+        });
+        live.store_pause.wait_arrived(1);
+        epoch.accept();
+
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_read = StopRead(Arc::clone(&stop));
+        let stop_flag = Arc::clone(&stop);
+        let watched = audio.clone();
+        let reader = std::thread::spawn(move || {
+            let late = |audio: &Audio| {
+                audio.sample_at(CHUNK_FRAMES as f64) != [0.0, 0.0] || audio.published_frames() != 64
+            };
+            let mut seen = false;
+            while !stop_flag.load(Ordering::Acquire) {
+                seen |= late(&watched);
+                std::hint::spin_loop();
+            }
+            seen | late(&watched)
+        });
+        live.store_pause.release_one();
+        assert!(
+            !worker.join().unwrap(),
+            "a closed gate accepted the late chunk"
+        );
+        drop(stop_read);
+        assert!(
+            !reader.join().unwrap(),
+            "a late chunk was what the callback played"
+        );
+        assert_eq!(audio.sample_at(CHUNK_FRAMES as f64), [0.0, 0.0]);
+        assert_eq!(audio.published_frames(), 64);
+        assert_eq!(audio.sample_at(CHUNK_FRAMES as f64), [0.0, 0.0]);
+        assert_eq!(audio.published_frames(), 64);
+        assert_eq!(audio.duration_frames(), claimed as f64);
+
+        let epoch = LoadEpoch::new();
+        let ticket = epoch.accept();
+        let live = LiveAudio::new(48_000, Some(claimed), Some(ticket.clone()));
+        let audio = live.handle(48_000);
+        assert!(live.publish_for(0, vec![[0.2, 0.2]; 32], Some(&ticket)));
+        live.store_pause.arm(1);
+        let _hold = Unpause(&live.store_pause);
+        let finishing = Arc::clone(&live);
+        let ticket_fin = ticket.clone();
+        let worker = std::thread::spawn(move || finishing.finish_for(32, Some(&ticket_fin)));
+        live.store_pause.wait_arrived(1);
+        epoch.accept();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_read = StopRead(Arc::clone(&stop));
+        let stop_flag = Arc::clone(&stop);
+        let watched = audio.clone();
+        let reader = std::thread::spawn(move || {
+            let late = |audio: &Audio| audio.duration_frames() != claimed as f64;
+            let mut seen = false;
+            while !stop_flag.load(Ordering::Acquire) {
+                seen |= late(&watched);
+                std::hint::spin_loop();
+            }
+            seen | late(&watched)
+        });
+        live.store_pause.release_one();
+        assert!(
+            !worker.join().unwrap(),
+            "a closed gate accepted the late finish"
+        );
+        drop(stop_read);
+        assert!(
+            !reader.join().unwrap(),
+            "a late finish was what the callback played"
+        );
+        assert_eq!(audio.duration_frames(), claimed as f64);
+        assert_eq!(audio.duration_frames(), claimed as f64);
+        assert_eq!(audio.published_frames(), 32);
+    }
+
+    /// The older offer is in the put-back compare. The callback takes that
+    /// box and a newer load is written into the same allocation. The compare
+    /// must not free it.
+    #[test]
+    fn a_put_back_does_not_free_a_reused_address() {
+        let epoch = LoadEpoch::new();
+        let older = epoch.accept();
+        let slot = LoadSlot::new();
+        slot.pause_before_swap.arm(1);
+        slot.pause_before_put_back.arm(1);
+        let _release_swap = Unpause(&slot.pause_before_swap);
+        let _release_put_back = Unpause(&slot.pause_before_put_back);
+
+        let older_drops = Arc::new(AtomicUsize::new(0));
+        let survivor_drops = Arc::new(AtomicUsize::new(0));
+        let older_file = Marked {
+            id: 1,
+            ticket: older,
+            drops: Arc::clone(&older_drops),
+        };
+
+        std::thread::scope(|scope| {
+            let worker = scope.spawn(|| {
+                slot.offer(older_file, |item| &item.ticket);
+            });
+            slot.pause_before_swap.wait_arrived(1);
+
+            let newer = epoch.accept();
+            let newer_drops = Arc::new(AtomicUsize::new(0));
+            slot.offer(
+                Marked {
+                    id: 2,
+                    ticket: newer,
+                    drops: Arc::clone(&newer_drops),
+                },
+                |item| &item.ticket,
+            );
+
+            slot.pause_before_swap.release_one();
+            slot.pause_before_put_back.wait_arrived(1);
+
+            let address = slot.occupant_address();
+            let generation = slot.current.load(Ordering::Acquire);
+            let survivor_ticket = epoch.accept();
+            slot.reseat_current(Marked {
+                id: 3,
+                ticket: survivor_ticket,
+                drops: Arc::clone(&survivor_drops),
+            });
+            assert_eq!(
+                slot.occupant_address(),
+                address,
+                "the newer load has to occupy the freed box's address"
+            );
+            assert_ne!(
+                slot.current.load(Ordering::Acquire),
+                generation,
+                "a new file at that address is a different generation"
+            );
+
+            slot.pause_before_put_back.release_one();
+            worker.join().unwrap();
+
+            assert_eq!(
+                survivor_drops.load(Ordering::Acquire),
+                0,
+                "the put-back freed the reused box"
+            );
+            let waiting = slot.take().expect("the put-back dropped the newer load");
+            assert_eq!(waiting.id, 3, "the put-back dropped the newer load");
+            assert!(waiting.ticket.current());
+            assert_eq!(survivor_drops.load(Ordering::Acquire), 0);
+        });
+    }
+
+    struct Marked {
+        id: u64,
+        ticket: LoadTicket,
+        drops: Arc<AtomicUsize>,
+    }
+
+    impl Drop for Marked {
+        fn drop(&mut self) {
+            self.drops.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    /// The deck plays the buffer the first worker is still writing. A newer
+    /// load closes that gate before the next commit. The callback reads while
+    /// that commit runs, and reads again after it. The late chunk and the late
+    /// finish are not what it plays. The newer file is already waiting when
+    /// the older offer arrives, and the deck plays that file.
+    #[test]
+    fn a_newer_load_wins_while_the_first_decode_is_still_unpublished() {
+        use std::io::Cursor;
+        use std::time::Duration;
+
+        use crate::command::Command;
+        use crate::deck::Deck;
+
+        let rate = 48_000;
+        let claimed = CHUNK_FRAMES * 4;
+        let actual = CHUNK_FRAMES * 2;
+        let mut samples = Vec::with_capacity(actual);
+        for i in 0..actual {
+            let value =
+                (2.0 * std::f64::consts::PI * 440.0 * i as f64 / f64::from(rate)).sin() as f32;
+            samples.push([value, value]);
+        }
+        assert!(
+            samples[CHUNK_FRAMES][0].abs() > 0.1,
+            "the late chunk has to be audible if it lands"
+        );
+        let honest = decode(&pcm16(&Audio::from_frames(rate, samples.clone()))).expect("wav");
+        let bytes = wav_claiming(&samples, rate, claimed);
+        let allow = 44 + (CHUNK_FRAMES + 1152) * 4;
+        assert!(
+            allow < bytes.len(),
+            "the gate must stop before the file ends"
+        );
+
+        let Gated {
+            gate,
+            audio: audio1,
+            ticket: first,
+            epoch,
+            worker,
+        } = start_gated(bytes, allow);
+        assert!(
+            (audio1.published_frames() as usize) < actual,
+            "the first file was already fully published"
+        );
+        let mut second_samples = Vec::with_capacity(CHUNK_FRAMES);
+        for i in 0..CHUNK_FRAMES {
+            let value = if i % 2 == 0 { 0.5f32 } else { -0.25 };
+            second_samples.push([value, -value]);
+        }
+        let second_bytes = pcm16(&Audio::from_frames(rate, second_samples));
+        let expected = decode(&second_bytes).expect("second wav");
+        assert_ne!(&expected.frames[..64], &honest.frames[..64]);
+
+        let mut deck = Deck::new();
+        deck.load_latest(&first, audio1.clone())
+            .expect("the first file is current");
+        deck.play();
+        let (start, _, _, elapsed) = render(&mut deck, None, 64, rate);
+        assert!(
+            elapsed < Duration::from_secs(1),
+            "the callback took {elapsed:?}"
+        );
+        assert_eq!(&start[..], &honest.frames[..64]);
+
+        let pause = &audio1.live.as_ref().expect("live").store_pause;
+        pause.arm(1);
+        let _unpause = Unpause(pause);
+        release_hold(&gate);
+        pause.wait_arrived(1);
+
+        deck.apply(Command::SeekFrames(CHUNK_FRAMES as f64));
+        let (gap, duration_before, playing, elapsed) = render_timed(&mut deck, 64, rate);
+        assert!(
+            elapsed < Duration::from_secs(1),
+            "the callback waited for the first decode"
+        );
+        assert!(gap.iter().all(|frame| *frame == [0.0, 0.0]));
+        assert!(playing);
+
+        let newer = epoch.accept();
+        let (second_tx, second_rx) = std::sync::mpsc::channel();
+        let second_ticket = newer.clone();
+        let second_worker = std::thread::spawn(move || {
+            decode_streaming(Cursor::new(second_bytes), second_ticket, move |audio| {
+                let _ = second_tx.send(audio);
+            })
+        });
+        let audio2 = second_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("the newer file's first chunk was not published");
+        second_worker
+            .join()
+            .unwrap()
+            .expect("the newer file should decode");
+
+        let slot = LoadSlot::new();
+        slot.offer((audio2, newer.clone()), |item| &item.1);
+        slot.offer((audio1.clone(), first.clone()), |item| &item.1);
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_read = StopRead(Arc::clone(&stop));
+        let stop_flag = Arc::clone(&stop);
+        let watched = audio1.clone();
+        let reader = std::thread::spawn(move || {
+            let late = |audio: &Audio| {
+                audio.sample_at(CHUNK_FRAMES as f64) != [0.0, 0.0]
+                    || audio.published_frames() != CHUNK_FRAMES as u64
+                    || audio.duration_frames() != duration_before
+            };
+            let mut seen = false;
+            while !stop_flag.load(Ordering::Acquire) {
+                seen |= late(&watched);
+                std::hint::spin_loop();
+            }
+            seen | late(&watched)
+        });
+        pause.release_one();
+        worker
+            .join()
+            .unwrap()
+            .expect("the older decode should stop quietly");
+        drop(stop_read);
+        assert!(
+            !reader.join().unwrap(),
+            "a late chunk from the first decode changed what the callback reads"
+        );
+
+        let (late, duration_after, playing_after, _) = render_timed(&mut deck, 64, rate);
+        let (late_again, duration_again, _, _) = render_timed(&mut deck, 64, rate);
+        assert!(
+            late.iter().all(|frame| *frame == [0.0, 0.0]),
+            "a late chunk from the first decode changed what the callback reads"
+        );
+        assert!(
+            late_again.iter().all(|frame| *frame == [0.0, 0.0]),
+            "a late chunk from the first decode changed what the callback reads"
+        );
+        assert_eq!(
+            duration_after, duration_before,
+            "a late finish from the first decode changed what the callback reads"
+        );
+        assert_eq!(
+            duration_again, duration_before,
+            "a late finish from the first decode changed what the callback reads"
+        );
+        assert!(playing_after);
+
+        let waiting = slot.take().expect("an older offer dropped the newer file");
+        assert!(waiting.1.current(), "an older offer dropped the newer file");
+        deck.load_latest(&waiting.1, waiting.0)
+            .expect("the newer file should install");
+        deck.play();
+        let (heard, _, _, _) = render(&mut deck, Some(0.0), 64, rate);
+        assert_eq!(
+            &heard[..],
+            &expected.frames[..64],
+            "the deck is not playing the newer file"
+        );
+
+        let finish_at = (CHUNK_FRAMES * 2) as f64;
+        let Gated {
+            gate,
+            audio,
+            ticket,
+            epoch,
+            worker,
+        } = start_gated(wav_claiming(&samples, rate, claimed), allow);
+        let mut deck = Deck::new();
+        deck.load_latest(&ticket, audio.clone())
+            .expect("the file is current");
+        deck.play();
+        let pause = &audio.live.as_ref().expect("live").store_pause;
+        pause.arm(2);
+        let _unpause = Unpause(pause);
+        release_hold(&gate);
+        pause.wait_arrived(1);
+        pause.release_one();
+        pause.wait_arrived(2);
+        let open = deck.duration_frames();
+        assert_ne!(
+            open, finish_at,
+            "finishing at the decoded length would not move duration"
+        );
+        let (before, _, playing, elapsed) = render(&mut deck, Some(finish_at), 64, rate);
+        assert!(
+            elapsed < Duration::from_secs(1),
+            "the callback took {elapsed:?}"
+        );
+        assert!(playing);
+        assert_eq!(deck.duration_frames(), open);
+        epoch.accept();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_read = StopRead(Arc::clone(&stop));
+        let stop_flag = Arc::clone(&stop);
+        let watched = audio.clone();
+        let reader = std::thread::spawn(move || {
+            let late = |audio: &Audio| audio.duration_frames() != open;
+            let mut seen = false;
+            while !stop_flag.load(Ordering::Acquire) {
+                seen |= late(&watched);
+                std::hint::spin_loop();
+            }
+            seen | late(&watched)
+        });
+        pause.release_one();
+        worker.join().unwrap().expect("the decode should stop");
+        drop(stop_read);
+        assert!(
+            !reader.join().unwrap(),
+            "a late finish from the first decode changed what the callback reads"
+        );
+        let (after, duration, playing, _) = render_timed(&mut deck, 64, rate);
+        let (after_again, duration_again, playing_again, _) = render_timed(&mut deck, 64, rate);
+        assert_eq!(
+            duration, open,
+            "a late finish from the first decode changed what the callback reads"
+        );
+        assert_eq!(
+            duration_again, open,
+            "a late finish from the first decode changed what the callback reads"
+        );
+        assert!(
+            playing,
+            "a late finish from the first decode changed what the callback reads"
+        );
+        assert!(playing_again);
+        assert_eq!(after, before);
+        assert_eq!(after_again, before);
+    }
+
+    fn render(
+        deck: &mut crate::deck::Deck,
+        at: Option<f64>,
+        frames: usize,
+        rate: u32,
+    ) -> (Vec<[f32; 2]>, f64, bool, std::time::Duration) {
+        use crate::command::Command;
+
+        if let Some(at) = at {
+            deck.apply(Command::SeekFrames(at));
+        }
+        render_timed(deck, frames, rate)
+    }
+
+    /// The worker is parked on its own pause. The callback does not take that
+    /// pause, so this returns while the worker is still inside the store.
+    fn render_timed(
+        deck: &mut crate::deck::Deck,
+        frames: usize,
+        rate: u32,
+    ) -> (Vec<[f32; 2]>, f64, bool, std::time::Duration) {
+        use std::time::Instant;
+
+        let mut samples = vec![[0.0; 2]; frames];
+        let began = Instant::now();
+        deck.process(&mut samples, rate);
+        (
+            samples,
+            deck.duration_frames(),
+            deck.is_playing(),
+            began.elapsed(),
+        )
+    }
+
+    struct Gated {
+        gate: Arc<Hold>,
+        audio: Audio,
+        ticket: LoadTicket,
+        epoch: Arc<LoadEpoch>,
+        worker: std::thread::JoinHandle<Result<(), DecodeError>>,
+    }
+
+    fn start_gated(bytes: Vec<u8>, allow: usize) -> Gated {
+        use std::time::{Duration, Instant};
+
+        let gate = Arc::new(Hold {
+            data: bytes,
+            allow,
+            pos: AtomicUsize::new(0),
+            blocked: AtomicBool::new(false),
+            release: AtomicBool::new(false),
+            lock: Mutex::new(()),
+            wake: Condvar::new(),
+        });
+        let epoch = LoadEpoch::new();
+        let ticket = epoch.accept();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let worker_gate = Arc::clone(&gate);
+        let worker_ticket = ticket.clone();
+        let worker = std::thread::spawn(move || {
+            decode_streaming(Held { gate: worker_gate }, worker_ticket, move |audio| {
+                let _ = tx.send(audio);
+            })
+        });
+        let audio = rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("the first chunk was not published");
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !gate.blocked.load(Ordering::Acquire) {
+            assert!(
+                Instant::now() < deadline,
+                "the worker never paused, so the rest of the file was already read"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        Gated {
+            gate,
+            audio,
+            ticket,
+            epoch,
+            worker,
+        }
+    }
+
+    fn release_hold(gate: &Hold) {
+        let _guard = gate.lock.lock().unwrap();
+        gate.release.store(true, Ordering::Release);
+        gate.wake.notify_all();
+    }
+
+    /// Releases a parked store if the test fails before it does.
+    struct Unpause<'a>(&'a StorePause);
+
+    /// Stops a spinning reader if the test fails while it is running.
+    struct StopRead(Arc<AtomicBool>);
+
+    impl Drop for StopRead {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::Release);
+        }
+    }
+
+    impl Drop for Unpause<'_> {
+        fn drop(&mut self) {
+            self.0.release_one();
+        }
+    }
+
+    /// A WAV whose header states `claimed` frames and whose bytes stop sooner,
+    /// so a finish stores a shorter length than the header.
+    fn wav_claiming(frames: &[[f32; 2]], rate: u32, claimed: usize) -> Vec<u8> {
+        let mut data = Vec::with_capacity(frames.len() * 4);
+        for frame in frames {
+            for sample in frame {
+                let scaled = (sample.clamp(-1.0, 1.0) * i16::MAX as f32).round() as i16;
+                data.extend_from_slice(&scaled.to_le_bytes());
+            }
+        }
+        let data_len = (claimed * 4) as u32;
+        let mut out = Vec::with_capacity(44 + data.len());
+        out.extend_from_slice(b"RIFF");
+        out.extend_from_slice(&(36 + data_len).to_le_bytes());
+        out.extend_from_slice(b"WAVE");
+        out.extend_from_slice(b"fmt ");
+        out.extend_from_slice(&16u32.to_le_bytes());
+        out.extend_from_slice(&1u16.to_le_bytes());
+        out.extend_from_slice(&2u16.to_le_bytes());
+        out.extend_from_slice(&rate.to_le_bytes());
+        out.extend_from_slice(&(rate * 4).to_le_bytes());
+        out.extend_from_slice(&4u16.to_le_bytes());
+        out.extend_from_slice(&16u16.to_le_bytes());
+        out.extend_from_slice(b"data");
+        out.extend_from_slice(&data_len.to_le_bytes());
+        out.extend_from_slice(&data);
+        out
+    }
+
     #[test]
     fn a_seek_past_published_audio_does_not_end_an_open_file() {
         use crate::command::Command;
         use crate::deck::Deck;
 
-        let live = LiveAudio::new(48_000, None);
+        let live = LiveAudio::new(48_000, None, None);
         live.publish(0, vec![[0.25, -0.5]; CHUNK_FRAMES]);
         let mut deck = Deck::new();
         deck.load(live.handle(48_000));

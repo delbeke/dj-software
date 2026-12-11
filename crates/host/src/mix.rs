@@ -121,8 +121,12 @@ impl Live {
 }
 
 pub fn mix(options: &MixOptions) -> Result<(), HostError> {
-    let left = load_file(&options.paths[0])?;
-    let right = load_file(&options.paths[1])?;
+    // One epoch per deck, the same one the screen accepts, held for the mix.
+    // A second load on that deck accepts here, and the decode still running
+    // becomes stale.
+    let stage = crate::booth::Stage::new();
+    let left = load_file(&options.paths[0], stage.accept(0).expect("deck 0"))?;
+    let right = load_file(&options.paths[1], stage.accept(1).expect("deck 1"))?;
     let rates = [left.sample_rate, right.sample_rate];
 
     let host = cpal::default_host();
@@ -134,8 +138,16 @@ pub fn mix(options: &MixOptions) -> Result<(), HostError> {
     let config = supported.into();
 
     let mut engine = Engine::new(output_rate);
-    engine.deck_mut(0).expect("deck 0").load(left.audio);
-    engine.deck_mut(1).expect("deck 1").load(right.audio);
+    engine
+        .deck_mut(0)
+        .expect("deck 0")
+        .load_latest(&left.ticket, left.audio)
+        .map_err(|_| crate::replaced_load())?;
+    engine
+        .deck_mut(1)
+        .expect("deck 1")
+        .load_latest(&right.ticket, right.audio)
+        .map_err(|_| crate::replaced_load())?;
     let db = crate::library::database_path(None);
     if let Some(deck) = engine.deck_mut(0) {
         crate::library::recall(deck, &db, &options.paths[0]);
@@ -273,12 +285,17 @@ pub fn mix(options: &MixOptions) -> Result<(), HostError> {
 struct Loaded {
     audio: dj_engine::Audio,
     sample_rate: u32,
+    ticket: dj_engine::LoadTicket,
 }
 
-fn load_file(path: &Path) -> Result<Loaded, HostError> {
-    let audio = crate::open_streaming(path)?;
+fn load_file(path: &Path, ticket: dj_engine::LoadTicket) -> Result<Loaded, HostError> {
+    let audio = crate::open_streaming(path, ticket.clone())?;
     let sample_rate = audio.sample_rate;
-    Ok(Loaded { audio, sample_rate })
+    Ok(Loaded {
+        audio,
+        sample_rate,
+        ticket,
+    })
 }
 
 #[cfg(test)]
