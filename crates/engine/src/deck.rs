@@ -2,7 +2,7 @@
 //! The mixer and the sync leader live on [`crate::Engine`], because they need
 //! every deck at once.
 
-use crate::audio::{Audio, LoadTicket};
+use crate::audio::{Audio, LoadTicket, GAP_FADE_FRAMES};
 use crate::command::{Command, CueSlot, EqBand, MEMORY_CUES};
 use crate::eq::Tone;
 use crate::grid::{BeatGrid, Quantize};
@@ -70,6 +70,13 @@ pub struct Deck {
     /// The last buffer went through the stretcher. When this is false, the
     /// stretcher's grains are from an older playhead and must not be heard.
     stretching: bool,
+    /// Linear reader's fade across a missing frame. `1` inside audio that
+    /// was already published. A miss under the playhead pulls it down across
+    /// [`GAP_FADE_FRAMES`], and the next published frames bring it back up
+    /// the same way. A seek sets it to the landing frame, so a jump is not
+    /// a ramp. Key lock does not follow it: that overlap is still full
+    /// through the window, and scaling the hop by this gain clicks.
+    gap_gain: f32,
     /// Inclusive start, exclusive end, in source frames.
     loop_region: Option<(f64, f64)>,
     /// Set while a resize has moved the out point and the playhead is still
@@ -107,6 +114,7 @@ impl Deck {
             key_lock: false,
             key: KeyLock::new(),
             stretching: false,
+            gap_gain: 1.0,
             loop_region: None,
             join: None,
             loop_in: None,
@@ -141,6 +149,7 @@ impl Deck {
         self.scheduled = None;
         self.following = false;
         self.rate_bend = 1.0;
+        self.gap_gain = 1.0;
         self.key.reset();
         self.tone.reset_state();
         previous
@@ -401,6 +410,11 @@ impl Deck {
         self.scheduled = None;
         self.join = None;
         self.key.reset();
+        self.gap_gain = self
+            .audio
+            .as_ref()
+            .map(|audio| audio.unread_gain(self.position))
+            .unwrap_or(1.0);
     }
 
     /// Loop from `start` up to (not including) `end`, in source frames.
@@ -597,13 +611,18 @@ impl Deck {
                 *frame = [0.0, 0.0];
                 continue;
             }
-            let Some(audio) = self.audio.as_ref() else {
+            let position = self.position;
+            let join = self.join;
+            let region = self.loop_region;
+            let Some(sample) = self
+                .audio
+                .as_ref()
+                .map(|audio| read(audio, position, region, join))
+            else {
                 *frame = [0.0, 0.0];
                 continue;
             };
-            let join = self.join;
-            let region = self.loop_region;
-            *frame = read(audio, self.position, region, join);
+            *frame = self.fade_gap(sample, position);
             self.advance(step);
         }
     }
@@ -647,22 +666,59 @@ impl Deck {
         let loop_region = self.loop_region;
         let join = self.join;
         let start = self.position;
-        let Deck {
-            audio: Some(audio),
-            key,
-            ..
-        } = self
-        else {
-            output.fill([0.0, 0.0]);
-            return;
+        let end = {
+            let Deck {
+                audio: Some(audio),
+                key,
+                ..
+            } = self
+            else {
+                output.fill([0.0, 0.0]);
+                return;
+            };
+            // The audible half of a grain was read before the fade window, so
+            // the overlap stays full while the playhead crosses those 128
+            // frames. The positional fade is already in the reads and is
+            // heard when that tail plays. `fade_gap` follows the playhead, and
+            // on this path that stores a gain the overlap never took: the
+            // chunk then arrives and the rise multiplies a full hop.
+            key.render(output, start, step, |at| read(audio, at, loop_region, join))
         };
-        let end = key.render(output, start, step, |at| read(audio, at, loop_region, join));
+        // Back inside audio that was already published, the envelope is open.
+        // A gain recorded on the way down must not survive the chunk.
+        if self
+            .audio
+            .as_ref()
+            .is_some_and(|audio| audio.unread_gain(start) >= 1.0)
+        {
+            self.gap_gain = 1.0;
+        }
         let advance = end - start;
         self.position = end;
         if let Some(slip) = &mut self.slip {
             *slip += advance;
         }
         self.wrap_or_stop();
+    }
+
+    /// `sample` already includes the positional fade into a missing frame.
+    /// Follow that edge down at once. After a miss, a rising edge ramps, so
+    /// the return is not a step. The result is the raw frame times the
+    /// envelope: the positional fade is not applied twice.
+    fn fade_gap(&mut self, sample: [f32; 2], position: f64) -> [f32; 2] {
+        let target = self
+            .audio
+            .as_ref()
+            .map(|audio| audio.unread_gain(position))
+            .unwrap_or(1.0);
+        if target > self.gap_gain {
+            let step = 1.0 / GAP_FADE_FRAMES as f32;
+            self.gap_gain = (self.gap_gain + step).min(target);
+            scale(sample, self.gap_gain / target)
+        } else {
+            self.gap_gain = target;
+            sample
+        }
     }
 
     fn advance(&mut self, step: f64) {
@@ -1073,6 +1129,7 @@ struct DeckSnapshot {
     rate_bend: f64,
     key: KeyLock,
     tone: Tone,
+    gap_gain: f32,
 }
 
 impl DeckSnapshot {
@@ -1091,6 +1148,7 @@ impl DeckSnapshot {
             rate_bend: deck.rate_bend,
             key: deck.key.clone(),
             tone: deck.tone,
+            gap_gain: deck.gap_gain,
         }
     }
 
@@ -1108,6 +1166,7 @@ impl DeckSnapshot {
         deck.rate_bend = self.rate_bend;
         deck.key = self.key;
         deck.tone = self.tone;
+        deck.gap_gain = self.gap_gain;
     }
 }
 
@@ -1126,7 +1185,14 @@ fn pause_install() {
 }
 
 fn read_linear(audio: &Audio, position: f64) -> [f32; 2] {
-    audio.sample_at(position)
+    // The raw read is silence past the published count. Scale it by the
+    // distance to that edge so the last published frames decay instead of
+    // stepping. A finished file stays at unity, so this is the sample.
+    scale(audio.sample_at(position), audio.unread_gain(position))
+}
+
+fn scale(frame: [f32; 2], gain: f32) -> [f32; 2] {
+    [frame[0] * gain, frame[1] * gain]
 }
 
 fn lerp(a: [f32; 2], b: [f32; 2], t: f32) -> [f32; 2] {
