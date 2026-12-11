@@ -2,7 +2,8 @@
 //!
 //! A finished file is one buffer. A file still being decoded is a run of
 //! chunks a worker publishes. The callback reads a chunk that is already
-//! there. A frame that is not published yet is silence. The callback does
+//! there. A frame that is not published yet is silence. The deck fades
+//! across that edge so the silence is not a click. The callback does
 //! not wait, allocate, or lock. A newer load on the same deck wins: a chunk,
 //! a finish, or an install from the older decode does not land after it.
 
@@ -33,6 +34,16 @@ use symphonia::core::probe::Hint;
 /// many buffers, and the first chunk is ready while the rest of a track is
 /// still on disk.
 pub const CHUNK_FRAMES: usize = 16_384;
+
+/// Source frames of the ramp into and out of audio that is not published yet.
+///
+/// A miss is silence, and the callback does not wait on the worker. The step
+/// down into that silence clicks, and so does the step back up when the frame
+/// is published under the playhead. This many frames is enough to take the
+/// edge off, and short enough that a missing chunk is still mostly silence.
+/// It is not a setting. Mixxx fades a cache miss for the same reason
+/// (`docs/research/02-looping.md`); the length here is this engine's.
+pub(crate) const GAP_FADE_FRAMES: usize = 128;
 
 /// Slots in a page chained on after the first table. A normal track fits in
 /// the first table. A longer file grows by pages the worker allocates.
@@ -112,9 +123,42 @@ impl Audio {
         !self.frames.is_empty()
     }
 
+    /// Gain for a source frame that may not be published yet.
+    ///
+    /// `1` while `position` is inside audio that is already published, more
+    /// than [`GAP_FADE_FRAMES`] from the first missing frame. It falls to `0`
+    /// across those frames, and it is `0` on a frame that is not published.
+    /// A finished buffer, and a live file whose end is already published,
+    /// stay at `1`: there is no gap to fade. The raw sample is
+    /// [`Self::sample_at`]; the deck turns this into the ramp, and a rising
+    /// edge after a miss does not snap.
+    pub(crate) fn unread_gain(&self, position: f64) -> f32 {
+        if self.live.is_none() {
+            return 1.0;
+        }
+        let published = self.published_frames();
+        if let Some(end) = self.track_end() {
+            if published as f64 >= end {
+                return 1.0;
+            }
+        }
+        if !position.is_finite() {
+            return 0.0;
+        }
+        let ahead = published as f64 - position;
+        if ahead >= GAP_FADE_FRAMES as f64 {
+            return 1.0;
+        }
+        if ahead <= 0.0 {
+            return 0.0;
+        }
+        (ahead / GAP_FADE_FRAMES as f64) as f32
+    }
+
     /// One stereo frame at `position`. A live file plays silence where the
     /// frame, or the next frame a fraction would need, is not published yet.
-    /// That is a miss, not a fade and not a wait.
+    /// That is a miss, not a blend into the hole, and not a wait. The deck
+    /// ramps playback across the edge; this read stays a hard silence.
     pub(crate) fn sample_at(&self, position: f64) -> [f32; 2] {
         if let Some(live) = &self.live {
             return live.sample_at(position);
@@ -1393,7 +1437,7 @@ mod tests {
             if go_rx.recv().is_err() {
                 return;
             }
-            let mut later = vec![[0.0; 2]; 64];
+            let mut later = vec![[0.0; 2]; GAP_FADE_FRAMES + 64];
             deck.process(&mut later, rate);
             let _ = later_tx.send((later, deck.is_playing(), deck.position_frames()));
             if go_rx.recv().is_err() {
@@ -1427,13 +1471,24 @@ mod tests {
             .recv_timeout(Duration::from_secs(2))
             .expect("the later chunk was not rendered");
         let from = CHUNK_FRAMES + 32;
-        assert_eq!(&later[..], &samples[from..from + 64]);
+        let fade = GAP_FADE_FRAMES;
+        for (index, frame) in later.iter().enumerate() {
+            let raw = samples[from + index];
+            // The playhead was in the gap. The new frames ramp back in, then
+            // match the file once the envelope is open.
+            let gain = ((index + 1) as f32 / fade as f32).min(1.0);
+            let want = [raw[0] * gain, raw[1] * gain];
+            assert!(
+                (frame[0] - want[0]).abs() < 1e-5 && (frame[1] - want[1]).abs() < 1e-5,
+                "frame {index}: {frame:?} != {want:?}"
+            );
+        }
         assert!(
-            later.iter().any(|frame| frame[0].abs() > 0.1),
+            later[fade..].iter().any(|frame| frame[0].abs() > 0.1),
             "the later chunk should be audible"
         );
         assert!(playing_later);
-        assert!((position_later - (from + 64) as f64).abs() < 1e-6);
+        assert!((position_later - (from + later.len()) as f64).abs() < 1e-6);
         assert_eq!(
             audio.duration_frames(),
             0.0,
@@ -2024,6 +2079,229 @@ mod tests {
         deck.process(&mut missed, 48_000);
         assert!(missed.iter().all(|frame| *frame == [0.0, 0.0]));
         assert!(deck.is_playing());
+    }
+
+    /// Unity tempo stays on the linear reader, key lock or not. The samples
+    /// decay across the unpublished edge, the callback returns while the
+    /// next chunk is still missing, and the return ramps back up.
+    #[test]
+    fn an_unpublished_chunk_fades_instead_of_stepping() {
+        use std::time::{Duration, Instant};
+
+        use crate::command::Command;
+        use crate::deck::Deck;
+
+        let rate = 48_000;
+        let level = [0.5f32, -0.25];
+        let live = LiveAudio::new(rate, None, None);
+        live.publish(0, vec![level; CHUNK_FRAMES]);
+        let audio = live.handle(rate);
+        let mut deck = Deck::new();
+        deck.load(audio.clone());
+        deck.set_key_lock(true);
+        deck.set_tempo(1.0);
+        deck.play();
+
+        deck.apply(Command::SeekFrames(64.0));
+        let mut inside = vec![[0.0; 2]; 64];
+        deck.process(&mut inside, rate);
+        assert_eq!(
+            inside,
+            vec![level; 64],
+            "audio that was already published should not fade"
+        );
+
+        let fade = GAP_FADE_FRAMES;
+        deck.apply(Command::SeekFrames(CHUNK_FRAMES as f64 - fade as f64));
+        let mut across = vec![[0.0; 2]; fade + 16];
+        let began = Instant::now();
+        deck.process(&mut across, rate);
+        let elapsed = began.elapsed();
+        assert!(
+            elapsed < Duration::from_millis(500),
+            "the callback waited for the next chunk: {elapsed:?}"
+        );
+        assert_eq!(audio.published_frames(), CHUNK_FRAMES as u64);
+        assert!(deck.is_playing(), "the open length is not the gap");
+        for (index, frame) in across.iter().enumerate() {
+            let gain = if index < fade {
+                (fade - index) as f32 / fade as f32
+            } else {
+                0.0
+            };
+            let want = [level[0] * gain, level[1] * gain];
+            assert_eq!(*frame, want, "frame {index} stepped");
+        }
+        assert_eq!(across[0], level);
+        assert_ne!(across[fade - 1], [0.0, 0.0]);
+        assert_eq!(across[fade], [0.0, 0.0]);
+
+        let mut held = vec![[0.0; 2]; 8];
+        let began = Instant::now();
+        deck.process(&mut held, rate);
+        assert!(
+            began.elapsed() < Duration::from_millis(500),
+            "the callback waited while the later chunk was unpublished"
+        );
+        assert!(held.iter().all(|frame| *frame == [0.0, 0.0]));
+        assert_eq!(audio.published_frames(), CHUNK_FRAMES as u64);
+
+        live.publish(CHUNK_FRAMES as u64, vec![level; CHUNK_FRAMES]);
+        let mut back = vec![[0.0; 2]; fade + 32];
+        deck.process(&mut back, rate);
+        for (index, frame) in back.iter().enumerate() {
+            let gain = ((index + 1) as f32 / fade as f32).min(1.0);
+            let want = [level[0] * gain, level[1] * gain];
+            assert_eq!(*frame, want, "return frame {index} stepped");
+        }
+        let mut steady = vec![[0.0; 2]; 64];
+        deck.process(&mut steady, rate);
+        assert_eq!(
+            steady,
+            vec![level; 64],
+            "the ramp should be over once the playhead is inside published audio"
+        );
+    }
+
+    /// The stretcher reads ahead of the playhead. The same edge still decays
+    /// and comes back, instead of stepping, when key lock is what is playing.
+    #[test]
+    fn an_unpublished_chunk_fades_with_key_lock() {
+        use crate::deck::Deck;
+
+        let rate = 48_000;
+        let level = 0.8f32;
+        let frame = [level, -level];
+        let live = LiveAudio::new(rate, None, None);
+        live.publish(0, vec![frame; CHUNK_FRAMES]);
+        let mut deck = Deck::new();
+        deck.load(live.handle(rate));
+        deck.set_key_lock(true);
+        deck.set_tempo(2.0);
+        deck.play();
+
+        let mut inside = vec![[0.0; 2]; 2_048];
+        deck.process(&mut inside, rate);
+        for sample in &inside[1_024..] {
+            assert!(
+                (sample[0] - level).abs() < 0.02 && (sample[1] + level).abs() < 0.02,
+                "key lock faded audio that was already published: {sample:?}"
+            );
+        }
+
+        let mut across = vec![[0.0; 2]; 8_000];
+        deck.process(&mut across, rate);
+        assert!(deck.position_frames() > CHUNK_FRAMES as f64);
+        assert!(deck.is_playing());
+        let early = peak(&across[..1_000]);
+        assert!(early > 0.7, "the stretch dropped out early, peak {early}");
+        let tail = &across[across.len() - 256..];
+        assert!(
+            tail.iter()
+                .all(|sample| sample[0].abs() < 0.02 && sample[1].abs() < 0.02),
+            "the gap should be silence, last {:?}",
+            tail.last()
+        );
+        let (max_step, at) = max_adjacent(&across);
+        assert!(
+            max_step < 0.05,
+            "key lock stepped into the gap, max step {max_step} at {at}, around {:?}",
+            &across[at.saturating_sub(2)..(at + 3).min(across.len())]
+        );
+
+        live.publish(CHUNK_FRAMES as u64, vec![frame; CHUNK_FRAMES]);
+        let mut back = vec![[0.0; 2]; 2_048];
+        deck.process(&mut back, rate);
+        assert!(
+            back[0][0].abs() < 0.15,
+            "the return stepped up to {}",
+            back[0][0]
+        );
+        let arrived = peak(&back[back.len() / 2..]);
+        assert!(
+            arrived > 0.6,
+            "key lock did not come back in, peak {arrived}"
+        );
+        let (max_step, at) = max_adjacent(&back);
+        assert!(
+            max_step < 0.05,
+            "key lock stepped back in, max step {max_step} at {at}, around {:?}",
+            &back[at.saturating_sub(2)..(at + 3).min(back.len())]
+        );
+    }
+
+    /// A newer load closed the gate. The fade must not ramp the old decode's
+    /// next chunk in: if that chunk becomes what the callback reads, these
+    /// samples are not silence.
+    #[test]
+    fn a_replaced_decode_does_not_fade_its_late_chunk_in() {
+        use crate::command::Command;
+        use crate::deck::Deck;
+
+        let rate = 48_000;
+        let epoch = LoadEpoch::new();
+        let ticket = epoch.accept();
+        let live = LiveAudio::new(rate, None, Some(ticket.clone()));
+        let level = [0.5f32, -0.25];
+        assert!(live.publish_for(0, vec![level; CHUNK_FRAMES], Some(&ticket)));
+        let mut deck = Deck::new();
+        deck.load_latest(&ticket, live.handle(rate))
+            .expect("the file is current");
+        deck.play();
+        deck.apply(Command::SeekFrames(CHUNK_FRAMES as f64));
+        let mut gap = vec![[0.0; 2]; 32];
+        deck.process(&mut gap, rate);
+        assert!(gap.iter().all(|frame| *frame == [0.0, 0.0]));
+        assert!(deck.is_playing());
+
+        let newer = epoch.accept();
+        let late = [0.9f32, -0.9];
+        assert!(
+            !live.publish_for(CHUNK_FRAMES as u64, vec![late; CHUNK_FRAMES], Some(&ticket)),
+            "the closed gate accepted the late chunk"
+        );
+        let mut heard = vec![[0.0; 2]; GAP_FADE_FRAMES + 16];
+        deck.process(&mut heard, rate);
+        assert!(
+            heard.iter().all(|frame| *frame == [0.0, 0.0]),
+            "a late chunk from the replaced decode became audible: {:?}",
+            heard.iter().find(|frame| **frame != [0.0, 0.0])
+        );
+
+        let live2 = LiveAudio::new(rate, None, Some(newer.clone()));
+        let fresh = [0.4f32, -0.4];
+        assert!(live2.publish_for(0, vec![fresh; CHUNK_FRAMES], Some(&newer)));
+        deck.load_latest(&newer, live2.handle(rate))
+            .expect("the newer file should install");
+        deck.play();
+        let mut played = vec![[0.0; 2]; 64];
+        deck.process(&mut played, rate);
+        assert_eq!(
+            played,
+            vec![fresh; 64],
+            "the newer file should play at full level"
+        );
+    }
+
+    fn max_adjacent(frames: &[[f32; 2]]) -> (f32, usize) {
+        frames
+            .windows(2)
+            .enumerate()
+            .fold((0.0f32, 0usize), |best, (index, pair)| {
+                let step = (pair[0][0] - pair[1][0]).abs();
+                if step > best.0 {
+                    (step, index)
+                } else {
+                    best
+                }
+            })
+    }
+
+    fn peak(frames: &[[f32; 2]]) -> f32 {
+        frames
+            .iter()
+            .map(|frame| frame[0].abs())
+            .fold(0.0, f32::max)
     }
 
     #[test]
