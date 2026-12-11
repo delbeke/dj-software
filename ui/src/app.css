@@ -172,10 +172,24 @@ input {
 
 .library header input {
   flex: 1;
+  min-width: 0;
   border: 0;
   background: transparent;
   outline: none;
   padding: 4px 0;
+}
+
+.library header input.key,
+.library header input.tempo {
+  flex: 0 0 auto;
+}
+
+.library header input.key {
+  width: 4.5rem;
+}
+
+.library header input.tempo {
+  width: 5.75rem;
 }
 
 .library .hint,

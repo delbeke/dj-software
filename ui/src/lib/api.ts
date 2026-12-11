@@ -57,13 +57,34 @@ export type LoadedTrack = {
 
 const host = "http://127.0.0.1:47321";
 
-export async function searchTracks(text: string): Promise<TrackRow[]> {
+export type CatalogueQuery = {
+  text: string;
+  key: string;
+  minBpm: string;
+  maxBpm: string;
+};
+
+function tempoParam(value: string): string | null {
+  const trimmed = value.trim();
+  if (!trimmed || !Number.isFinite(Number(trimmed))) return null;
+  return trimmed;
+}
+
+function catalogueParams(query: CatalogueQuery): URLSearchParams {
   const params = new URLSearchParams();
-  const query = text.trim();
-  if (query) {
-    params.set("text", query);
-  }
-  const response = await fetch(`${host}/api/tracks?${params}`);
+  const text = query.text.trim();
+  if (text) params.set("text", text);
+  const key = query.key.trim();
+  if (key) params.set("key", key);
+  const min = tempoParam(query.minBpm);
+  if (min) params.set("minBpm", min);
+  const max = tempoParam(query.maxBpm);
+  if (max) params.set("maxBpm", max);
+  return params;
+}
+
+export async function searchTracks(query: CatalogueQuery): Promise<TrackRow[]> {
+  const response = await fetch(`${host}/api/tracks?${catalogueParams(query)}`);
   if (!response.ok) {
     throw new CatalogueError(response.status, "catalogue");
   }
@@ -78,8 +99,8 @@ export async function listPlaylists(): Promise<PlaylistSummary[]> {
   return (await response.json()) as PlaylistSummary[];
 }
 
-export async function playlistTracks(id: number): Promise<TrackRow[]> {
-  const response = await fetch(`${host}/api/playlists/${id}`);
+export async function playlistTracks(id: number, query: CatalogueQuery): Promise<TrackRow[]> {
+  const response = await fetch(`${host}/api/playlists/${id}?${catalogueParams(query)}`);
   if (!response.ok) {
     throw new CatalogueError(response.status, "playlist");
   }
