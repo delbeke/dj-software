@@ -71,14 +71,11 @@ pub struct Deck {
     /// stretcher's grains are from an older playhead and must not be heard.
     stretching: bool,
     /// 1 while the playhead is in audio that was already published. A miss
-    /// pulls it down across [`GAP_FADE_FRAMES`], and the next published
-    /// frames bring it back up the same way. A seek sets it to the landing
-    /// frame, so a jump is not a ramp.
+    /// under the playhead pulls it down across [`GAP_FADE_FRAMES`], and the
+    /// next published frames bring it back up the same way. A seek sets it
+    /// to the landing frame, so a jump is not a ramp. The stretcher reads
+    /// ahead of this; that lookahead does not move the envelope.
     gap_gain: f32,
-    /// The stretcher is ramping back up after a miss. A hop is longer than
-    /// one callback, so the rest of that hop keeps rising. A hop that is
-    /// still fading out does not.
-    gap_recovering: bool,
     /// Inclusive start, exclusive end, in source frames.
     loop_region: Option<(f64, f64)>,
     /// Set while a resize has moved the out point and the playhead is still
@@ -117,7 +114,6 @@ impl Deck {
             key: KeyLock::new(),
             stretching: false,
             gap_gain: 1.0,
-            gap_recovering: false,
             loop_region: None,
             join: None,
             loop_in: None,
@@ -153,7 +149,6 @@ impl Deck {
         self.following = false;
         self.rate_bend = 1.0;
         self.gap_gain = 1.0;
-        self.gap_recovering = false;
         self.key.reset();
         self.tone.reset_state();
         previous
@@ -419,7 +414,6 @@ impl Deck {
             .as_ref()
             .map(|audio| audio.unread_gain(self.position))
             .unwrap_or(1.0);
-        self.gap_recovering = false;
     }
 
     /// Loop from `start` up to (not including) `end`, in source frames.
@@ -671,12 +665,6 @@ impl Deck {
         let loop_region = self.loop_region;
         let join = self.join;
         let start = self.position;
-        // The quietest gain the grain just read, when this chunk built one.
-        // The stretcher looks past the playhead, so this drops when that
-        // read enters the unpublished fade, before the playhead does. The
-        // samples already carry that fade. `None` means the hop was already
-        // built and this chunk only played it out.
-        let mut seen = None;
         let end = {
             let Deck {
                 audio: Some(audio),
@@ -687,27 +675,15 @@ impl Deck {
                 output.fill([0.0, 0.0]);
                 return;
             };
-            key.render(output, start, step, |at| {
-                let gain = audio.unread_gain(at);
-                seen = Some(seen.map_or(gain, |lowest: f32| lowest.min(gain)));
-                read(audio, at, loop_region, join)
-            })
+            // Source reads carry the positional fade, so a grain that crosses
+            // the hole does not step. The envelope below follows the playhead,
+            // not the quietest read in the grain: those reads run about a
+            // window ahead, and a chunk that arrives while the overlap is
+            // still full must not duck it.
+            key.render(output, start, step, |at| read(audio, at, loop_region, join))
         };
-        if let Some(seen) = seen {
-            if seen < self.gap_gain {
-                self.gap_gain = seen;
-                self.gap_recovering = false;
-            } else if seen > self.gap_gain {
-                self.gap_recovering = true;
-            }
-        }
-        if self.gap_recovering {
-            for (index, frame) in output.iter_mut().enumerate() {
-                *frame = self.fade_gap(*frame, start + step * index as f64);
-            }
-            if self.gap_gain >= 1.0 {
-                self.gap_recovering = false;
-            }
+        for (index, frame) in output.iter_mut().enumerate() {
+            *frame = self.fade_gap(*frame, start + step * index as f64);
         }
         let advance = end - start;
         self.position = end;
@@ -1146,7 +1122,6 @@ struct DeckSnapshot {
     key: KeyLock,
     tone: Tone,
     gap_gain: f32,
-    gap_recovering: bool,
 }
 
 impl DeckSnapshot {
@@ -1166,7 +1141,6 @@ impl DeckSnapshot {
             key: deck.key.clone(),
             tone: deck.tone,
             gap_gain: deck.gap_gain,
-            gap_recovering: deck.gap_recovering,
         }
     }
 
@@ -1185,7 +1159,6 @@ impl DeckSnapshot {
         deck.key = self.key;
         deck.tone = self.tone;
         deck.gap_gain = self.gap_gain;
-        deck.gap_recovering = self.gap_recovering;
     }
 }
 
