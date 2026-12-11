@@ -2299,6 +2299,132 @@ mod tests {
         }
     }
 
+    /// The playhead can be inside the 128-frame window while the key-lock
+    /// overlap is still full. Publishing there must not multiply that hop by
+    /// the playhead gain. The linear reader has already faded, and it rises
+    /// without a step.
+    #[test]
+    fn key_lock_does_not_duck_inside_the_fade_window() {
+        use crate::deck::Deck;
+
+        let rate = 48_000;
+        let level = 0.8f32;
+        let frame = [level, -level];
+        let publish_at = 16_300.0;
+
+        let mut linear = Deck::new();
+        let live = LiveAudio::new(rate, None, None);
+        live.publish(0, vec![frame; CHUNK_FRAMES]);
+        linear.load(live.handle(rate));
+        linear.set_key_lock(true);
+        linear.set_tempo(1.0);
+        linear.play();
+        let mut before = vec![[0.0; 2]; publish_at as usize];
+        linear.process(&mut before, rate);
+        assert!((linear.position_frames() - publish_at).abs() < 1e-6);
+        let faded = before.last().copied().unwrap()[0];
+        assert!(
+            (faded - 0.53125).abs() < 0.001,
+            "the linear reader should already be inside the window, got {faded}"
+        );
+        live.publish(CHUNK_FRAMES as u64, vec![frame; CHUNK_FRAMES]);
+        let mut back = vec![[0.0; 2]; 256];
+        linear.process(&mut back, rate);
+        let mut previous = faded;
+        let mut max_step = 0.0f32;
+        for sample in &back {
+            max_step = max_step.max((previous - sample[0]).abs());
+            previous = sample[0];
+        }
+        assert!(max_step < 0.01, "the linear return stepped by {max_step}");
+        let end = back.last().copied().unwrap();
+        assert!(
+            (end[0] - level).abs() < 0.001 && (end[1] + level).abs() < 0.001,
+            "the linear return should finish at full level, got {end:?}"
+        );
+
+        let mut deck = Deck::new();
+        let live = LiveAudio::new(rate, None, None);
+        live.publish(0, vec![frame; CHUNK_FRAMES]);
+        deck.load(live.handle(rate));
+        deck.set_key_lock(true);
+        deck.set_tempo(2.0);
+        deck.play();
+        let until = (publish_at / 2.0) as usize;
+        let mut before = vec![[0.0; 2]; until];
+        deck.process(&mut before, rate);
+        assert!((deck.position_frames() - publish_at).abs() < 1e-6);
+        let held = before.last().copied().unwrap();
+        assert!(
+            (held[0] - level).abs() < 0.02 && (held[1] + level).abs() < 0.02,
+            "the overlap should still be full inside the window, got {held:?}"
+        );
+        live.publish(CHUNK_FRAMES as u64, vec![frame; CHUNK_FRAMES]);
+        let mut after = vec![[0.0; 2]; 768];
+        deck.process(&mut after, rate);
+        assert_no_duck(&after, held[0], publish_at, 2.0, level);
+
+        let mut stepped = Deck::new();
+        let live = LiveAudio::new(rate, None, None);
+        live.publish(0, vec![frame; CHUNK_FRAMES]);
+        stepped.load(live.handle(rate));
+        stepped.set_key_lock(true);
+        stepped.set_tempo(2.0);
+        stepped.play();
+        let mut previous = level;
+        let mut at_edge = None;
+        while stepped.position_frames() < publish_at {
+            let mut callback = vec![[0.0; 2]; 64];
+            let start = stepped.position_frames();
+            stepped.process(&mut callback, rate);
+            for (index, sample) in callback.iter().enumerate() {
+                let playhead = start + 2.0 * index as f64;
+                let step = (previous - sample[0]).abs();
+                assert!(
+                    step < 0.02,
+                    "key lock stepped before the chunk, at source {playhead}: {previous} -> {} (step {step})",
+                    sample[0]
+                );
+                previous = sample[0];
+            }
+            at_edge = Some((stepped.position_frames(), previous));
+        }
+        let (boundary, held) = at_edge.unwrap();
+        assert!(
+            (boundary - CHUNK_FRAMES as f64).abs() < 1e-6,
+            "the callback should land on the chunk edge, at {boundary}"
+        );
+        assert!(
+            (held - level).abs() < 0.02,
+            "the overlap should still be full at the callback boundary, got {held}"
+        );
+        live.publish(CHUNK_FRAMES as u64, vec![frame; CHUNK_FRAMES]);
+        let mut heard = Vec::new();
+        for _ in 0..12 {
+            let mut callback = vec![[0.0; 2]; 64];
+            stepped.process(&mut callback, rate);
+            heard.extend(callback);
+        }
+        assert_no_duck(&heard, held, boundary, 2.0, level);
+    }
+
+    fn assert_no_duck(frames: &[[f32; 2]], mut previous: f32, origin: f64, step: f64, level: f32) {
+        for (index, sample) in frames.iter().enumerate() {
+            let playhead = origin + step * index as f64;
+            let jump = (previous - sample[0]).abs();
+            assert!(
+                jump < 0.02,
+                "key lock stepped at source {playhead}: {previous} -> {} (step {jump})",
+                sample[0]
+            );
+            assert!(
+                (sample[0] - level).abs() < 0.05 && (sample[1] + level).abs() < 0.05,
+                "key lock ducked full audio at source {playhead}: {sample:?}"
+            );
+            previous = sample[0];
+        }
+    }
+
     /// A newer load closed the gate. The fade must not ramp the old decode's
     /// next chunk in: if that chunk becomes what the callback reads, these
     /// samples are not silence.

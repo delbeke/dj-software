@@ -70,11 +70,12 @@ pub struct Deck {
     /// The last buffer went through the stretcher. When this is false, the
     /// stretcher's grains are from an older playhead and must not be heard.
     stretching: bool,
-    /// 1 while the playhead is in audio that was already published. A miss
-    /// under the playhead pulls it down across [`GAP_FADE_FRAMES`], and the
-    /// next published frames bring it back up the same way. A seek sets it
-    /// to the landing frame, so a jump is not a ramp. The stretcher reads
-    /// ahead of this; that lookahead does not move the envelope.
+    /// Linear reader's fade across a missing frame. `1` inside audio that
+    /// was already published. A miss under the playhead pulls it down across
+    /// [`GAP_FADE_FRAMES`], and the next published frames bring it back up
+    /// the same way. A seek sets it to the landing frame, so a jump is not
+    /// a ramp. Key lock does not follow it: that overlap is still full
+    /// through the window, and scaling the hop by this gain clicks.
     gap_gain: f32,
     /// Inclusive start, exclusive end, in source frames.
     loop_region: Option<(f64, f64)>,
@@ -675,15 +676,22 @@ impl Deck {
                 output.fill([0.0, 0.0]);
                 return;
             };
-            // Source reads carry the positional fade, so a grain that crosses
-            // the hole does not step. The envelope below follows the playhead,
-            // not the quietest read in the grain: those reads run about a
-            // window ahead, and a chunk that arrives while the overlap is
-            // still full must not duck it.
+            // The audible half of a grain was read before the fade window, so
+            // the overlap stays full while the playhead crosses those 128
+            // frames. The positional fade is already in the reads and is
+            // heard when that tail plays. `fade_gap` follows the playhead, and
+            // on this path that stores a gain the overlap never took: the
+            // chunk then arrives and the rise multiplies a full hop.
             key.render(output, start, step, |at| read(audio, at, loop_region, join))
         };
-        for (index, frame) in output.iter_mut().enumerate() {
-            *frame = self.fade_gap(*frame, start + step * index as f64);
+        // Back inside audio that was already published, the envelope is open.
+        // A gain recorded on the way down must not survive the chunk.
+        if self
+            .audio
+            .as_ref()
+            .is_some_and(|audio| audio.unread_gain(start) >= 1.0)
+        {
+            self.gap_gain = 1.0;
         }
         let advance = end - start;
         self.position = end;
