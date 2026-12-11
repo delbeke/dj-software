@@ -37,9 +37,12 @@ uniform int loopCount;
 uniform float playhead;
 uniform float ghost;
 uniform float firing;
+uniform float sampleAt;
+uniform float sampleSpan;
 
 void main() {
-  vec2 level = texture(wave, vec2(uv.x, 0.5)).rg;
+  float along = clamp(sampleAt + uv.x * sampleSpan, 0.0, 1.0);
+  vec2 level = texture(wave, vec2(along, 0.5)).rg;
   float body = level.r;
   float peak = max(level.g, body);
   float dist = abs(uv.y - 0.5) * 2.0;
@@ -125,6 +128,8 @@ export function attachWaveform(canvas: HTMLCanvasElement, detail = false) {
   let firingAt = -1;
   let viewOrigin = 0;
   let viewSpan = 1;
+  let waveAt = 0;
+  let waveSpan = 1;
   let drawnKey = "";
   let parsed: ReturnType<typeof readWaveform> = {
     peak: new Uint8Array(),
@@ -157,6 +162,8 @@ export function attachWaveform(canvas: HTMLCanvasElement, detail = false) {
     const projected = frameView(width);
     viewOrigin = projected.origin;
     viewSpan = projected.span;
+    waveAt = projected.sampleAt;
+    waveSpan = projected.sampleSpan;
     const key = `${width}:${projected.start}:${projected.end}`;
     if (key !== drawnKey) {
       gl.texImage2D(
@@ -210,6 +217,8 @@ export function attachWaveform(canvas: HTMLCanvasElement, detail = false) {
     gl.uniform1fv(gl.getUniformLocation(program, "loopEnd"), loopEnd);
     gl.uniform1i(gl.getUniformLocation(program, "loopCount"), loopCount);
     gl.uniform1i(gl.getUniformLocation(program, "wave"), 0);
+    gl.uniform1f(gl.getUniformLocation(program, "sampleAt"), projected.sampleAt);
+    gl.uniform1f(gl.getUniformLocation(program, "sampleSpan"), projected.sampleSpan);
     gl.uniform1f(gl.getUniformLocation(program, "playhead"), needle());
     gl.uniform1f(gl.getUniformLocation(program, "ghost"), ghostNeedle());
     gl.uniform1f(gl.getUniformLocation(program, "firing"), firingNeedle());
@@ -260,6 +269,8 @@ export function attachWaveform(canvas: HTMLCanvasElement, detail = false) {
     }
     gl.viewport(0, 0, canvas.width, canvas.height);
     gl.useProgram(program);
+    gl.uniform1f(gl.getUniformLocation(program, "sampleAt"), waveAt);
+    gl.uniform1f(gl.getUniformLocation(program, "sampleSpan"), waveSpan);
     gl.uniform1f(gl.getUniformLocation(program, "playhead"), needle());
     gl.uniform1f(gl.getUniformLocation(program, "ghost"), ghostNeedle());
     gl.uniform1f(gl.getUniformLocation(program, "firing"), firingNeedle());
@@ -292,7 +303,49 @@ type Projected = {
   span: number;
   start: number;
   end: number;
+  sampleAt: number;
+  sampleSpan: number;
 };
+
+export type SliceWindow = {
+  start: number;
+  end: number;
+  origin: number;
+  span: number;
+  sampleAt: number;
+  sampleSpan: number;
+};
+
+/** The picture is whole slices. A zoomed window shifts inside that picture,
+ * so the wave slides as the playhead moves instead of stepping on each slice.
+ */
+export function sliceWindow(count: number, origin: number, span: number): SliceWindow {
+  if (count <= 0) {
+    return { start: 0, end: 0, origin: 0, span: 1, sampleAt: 0, sampleSpan: 1 };
+  }
+  const slices = Math.max(1, span * count);
+  let exact = span < 1 ? origin * count : 0;
+  if (exact < 0) exact = 0;
+  if (exact + slices > count) exact = Math.max(0, count - slices);
+  if (!(span < 1)) {
+    return { start: 0, end: count, origin: 0, span: 1, sampleAt: 0, sampleSpan: 1 };
+  }
+  const start = Math.max(0, Math.min(count - 1, Math.floor(exact)));
+  let end = Math.min(count, Math.ceil(exact + slices - 1e-9));
+  if (end <= start) end = Math.min(count, start + 1);
+  const covered = end - start;
+  const sampleAt = (exact - start) / covered;
+  const room = Math.max(0, 1 - sampleAt);
+  const sampleSpan = Math.min(room, slices / covered);
+  return {
+    start,
+    end,
+    origin: exact / count,
+    span: slices / count,
+    sampleAt,
+    sampleSpan,
+  };
+}
 
 function visibleSpan(wave: Wave): number {
   const duration = wave.durationFrames ?? 0;
@@ -313,13 +366,11 @@ function projectWindow(
   const columns = new Uint8Array(Math.max(1, width) * 2);
   const count = peak.length;
   if (count === 0 || width === 0) {
-    return { bytes: columns, origin: 0, span: 1, start: 0, end: 0 };
+    return { bytes: columns, origin: 0, span: 1, start: 0, end: 0, sampleAt: 0, sampleSpan: 1 };
   }
-  const slices = Math.max(1, span * count);
-  let start = span < 1 ? Math.round(origin * count) : 0;
-  if (start < 0) start = 0;
-  if (start + slices > count) start = Math.max(0, count - slices);
-  const end = Math.min(count, start + slices);
+  const placed = sliceWindow(count, origin, span);
+  const start = placed.start;
+  const end = placed.end;
   const used = Math.max(1, end - start);
   for (let x = 0; x < width; x++) {
     const from = start + Math.floor((x * used) / width);
@@ -337,7 +388,15 @@ function projectWindow(
     columns[x * 2] = Math.round(rms * 255);
     columns[x * 2 + 1] = maxPeak;
   }
-  return { bytes: columns, origin: start / count, span: used / count, start, end };
+  return {
+    bytes: columns,
+    origin: placed.origin,
+    span: placed.span,
+    start,
+    end,
+    sampleAt: placed.sampleAt,
+    sampleSpan: placed.sampleSpan,
+  };
 }
 
 function readWaveform(bytes: Uint8Array): { peak: Uint8Array; body: Uint8Array } {

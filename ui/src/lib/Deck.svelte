@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import type { DeckLive, LoadedTrack } from "./api";
+  import { drawnAt, follow, type Glide, type Motion } from "./motion";
   import { attachWaveform } from "./waveform";
 
   type Stamp = DeckLive & { receivedAt: number };
@@ -15,48 +16,40 @@
 
   const view = $derived(track?.view ?? null);
   let shown = $state(0);
+  let head: Glide | null = null;
+  let ghostHead: Glide | null = null;
 
-  function place(state: Stamp, now: number): number {
-    const dt = Math.min(0.1, Math.max(0, (now - state.receivedAt) / 1000));
-    let frame = state.position + state.speed * dt;
-    const start = state.loopStart;
-    const end = state.loopEnd;
-    if (start != null && end != null && end > start) {
-      const span = end - start;
-      let into = (frame - start) % span;
-      if (into < 0) into += span;
-      frame = start + into;
-    }
-    if (state.duration > 0) {
-      frame = Math.min(Math.max(frame, 0), state.duration);
-    } else {
-      frame = Math.max(frame, 0);
-    }
-    return frame;
-  }
-
-  function ghost(state: Stamp, now: number): number {
-    if (state.slipPosition == null) return -1;
-    const dt = Math.min(0.1, Math.max(0, (now - state.receivedAt) / 1000));
-    let frame = state.slipPosition + state.speed * dt;
-    if (state.duration > 0) {
-      frame = Math.min(Math.max(frame, 0), state.duration);
-    } else {
-      frame = Math.max(frame, 0);
-    }
-    return frame;
+  function sample(state: Stamp, position: number, inLoop: boolean): Motion {
+    return {
+      position,
+      speed: state.speed,
+      receivedAt: state.receivedAt,
+      loopStart: inLoop ? state.loopStart : null,
+      loopEnd: inLoop ? state.loopEnd : null,
+      duration: state.duration,
+    };
   }
 
   $effect(() => {
     const state = live;
     const duration = state?.duration || view?.durationFrames || 0;
+    if (!state) {
+      head = null;
+      ghostHead = null;
+    } else {
+      head = follow(head, sample(state, state.position, true));
+      ghostHead =
+        state.slipPosition == null
+          ? null
+          : follow(ghostHead, sample(state, state.slipPosition, false));
+    }
     let handle = 0;
     const tick = (now: number) => {
-      const frame = state ? place(state, now) : 0;
+      const frame = head ? drawnAt(head, now) : 0;
       shown = frame;
       const span = duration > 0 ? duration : 0;
       const fraction = track ? (span > 0 ? frame / span : 0) : -1;
-      const unheard = state ? ghost(state, now) : -1;
+      const unheard = ghostHead ? drawnAt(ghostHead, now) : -1;
       const ghostFraction = track && unheard >= 0 && span > 0 ? unheard / span : -1;
       const firingFrame = state?.firingCue;
       const firingFraction =
