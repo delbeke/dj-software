@@ -232,7 +232,7 @@ The screen loads a track over localhost and listens for position and speed. This
 - [ ] Three frequency bands in colour, from the same crossover as the EQ
 - [ ] Real samples at high zoom
 - [ ] Playhead latency compensation from the sound card's delay
-- [ ] Make the movement look smooth
+- [x] Make the movement look smooth
 - [ ] Align track mode: both tracks zoomed out, a gesture moves the grid
 
 ## 21. Key-lock stretcher
