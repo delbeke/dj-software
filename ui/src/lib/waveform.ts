@@ -41,8 +41,11 @@ uniform float sampleAt;
 uniform float sampleSpan;
 
 void main() {
-  float along = clamp(sampleAt + uv.x * sampleSpan, 0.0, 1.0);
-  vec2 level = texture(wave, vec2(along, 0.5)).rg;
+  // Outside the track (before the start, after the end) is empty. Clamping
+  // would smear the first or last slice across that gap.
+  float heard = sampleAt + uv.x * sampleSpan;
+  float onTrack = step(0.0, heard) * step(heard, 1.0);
+  vec2 level = texture(wave, vec2(clamp(heard, 0.0, 1.0), 0.5)).rg * onTrack;
   float body = level.r;
   float peak = max(level.g, body);
   float dist = abs(uv.y - 0.5) * 2.0;
@@ -50,14 +53,14 @@ void main() {
   vec3 bg = vec3(0.071, 0.078, 0.102);
   vec3 peakColor = vec3(0.80, 0.86, 0.92);
   vec3 bodyColor = vec3(0.38, 0.52, 0.66);
-  float peakAmt = smoothstep(peak + aa, peak - aa, dist);
-  float bodyAmt = smoothstep(body + aa, body - aa, dist);
+  float peakAmt = smoothstep(peak + aa, peak - aa, dist) * onTrack;
+  float bodyAmt = smoothstep(body + aa, body - aa, dist) * onTrack;
   vec3 shade = mix(bg, peakColor, peakAmt);
   shade = mix(shade, bodyColor, bodyAmt);
   for (int i = 0; i < 4; i++) {
     if (i >= loopCount) break;
     if (uv.x >= loopStart[i] && uv.x <= loopEnd[i]) {
-      shade += vec3(0.05, 0.06, 0.03);
+      shade += vec3(0.05, 0.06, 0.03) * onTrack;
     }
   }
   if (beatEvery > 0.0) {
@@ -65,12 +68,12 @@ void main() {
     float nearest = abs(fract(along) - 0.5);
     nearest = (0.5 - nearest) * beatEvery;
     float line = smoothstep(0.0016, 0.0, nearest);
-    shade = mix(shade, vec3(1.0), line * 0.18);
+    shade = mix(shade, vec3(1.0), line * 0.18 * onTrack);
   }
   for (int i = 0; i < 24; i++) {
     if (i >= cueCount) break;
     float cueDist = abs(uv.x - cueAt[i]);
-    float line = smoothstep(0.0014, 0.0, cueDist);
+    float line = smoothstep(0.0014, 0.0, cueDist) * onTrack;
     vec3 mark = vec3(0.95, 0.76, 0.32);
     if (cueKind[i] > 1.5) mark = vec3(0.55, 0.58, 0.64);
     else if (cueKind[i] > 0.5) mark = vec3(0.49, 0.71, 1.0);
@@ -228,12 +231,9 @@ export function attachWaveform(canvas: HTMLCanvasElement, detail = false) {
   function frameView(width: number): Projected {
     const span = detail ? visibleSpan(current) : 1;
     const fraction = playAt < 0 ? 0 : playAt;
-    let origin = 0;
-    if (detail && span < 1) {
-      origin = fraction - span / 2;
-      if (origin < 0) origin = 0;
-      if (origin + span > 1) origin = 1 - span;
-    }
+    // The detail needle stays at the centre. Before the start, and after
+    // the end, that leaves an empty side instead of sliding the needle.
+    const origin = detail ? fraction - span / 2 : 0;
     return projectWindow(parsed.peak, parsed.body, width, origin, span);
   }
 
@@ -316,34 +316,41 @@ export type SliceWindow = {
   sampleSpan: number;
 };
 
-/** The picture is whole slices. A zoomed window shifts inside that picture,
- * so the wave slides as the playhead moves instead of stepping on each slice.
+/** The picture is whole slices. A zoomed window stays centred on the playhead,
+ * including when that puts part of the window before the first slice or after
+ * the last. That side has no slices, so it draws empty. Within the picture the
+ * window shifts by a fraction of a slice, so the wave slides instead of stepping.
  */
 export function sliceWindow(count: number, origin: number, span: number): SliceWindow {
   if (count <= 0) {
     return { start: 0, end: 0, origin: 0, span: 1, sampleAt: 0, sampleSpan: 1 };
   }
-  const slices = Math.max(1, span * count);
-  let exact = span < 1 ? origin * count : 0;
-  if (exact < 0) exact = 0;
-  if (exact + slices > count) exact = Math.max(0, count - slices);
-  if (!(span < 1)) {
+  if (span >= 1 && origin === 0) {
     return { start: 0, end: count, origin: 0, span: 1, sampleAt: 0, sampleSpan: 1 };
   }
-  const start = Math.max(0, Math.min(count - 1, Math.floor(exact)));
-  let end = Math.min(count, Math.ceil(exact + slices - 1e-9));
-  if (end <= start) end = Math.min(count, start + 1);
+  const slices = Math.max(1, span * count);
+  const exact = origin * count;
+  const start = Math.max(0, Math.min(count, Math.floor(exact)));
+  const end = Math.max(start, Math.min(count, Math.ceil(exact + slices - 1e-9)));
   const covered = end - start;
-  const sampleAt = (exact - start) / covered;
-  const room = Math.max(0, 1 - sampleAt);
-  const sampleSpan = Math.min(room, slices / covered);
+  if (covered <= 0) {
+    const past = exact + slices <= 0;
+    return {
+      start,
+      end,
+      origin: exact / count,
+      span: slices / count,
+      sampleAt: past ? 1 : -1,
+      sampleSpan: 0,
+    };
+  }
   return {
     start,
     end,
     origin: exact / count,
     span: slices / count,
-    sampleAt,
-    sampleSpan,
+    sampleAt: (exact - start) / covered,
+    sampleSpan: slices / covered,
   };
 }
 
@@ -371,7 +378,18 @@ function projectWindow(
   const placed = sliceWindow(count, origin, span);
   const start = placed.start;
   const end = placed.end;
-  const used = Math.max(1, end - start);
+  const used = end - start;
+  if (used <= 0) {
+    return {
+      bytes: columns,
+      origin: placed.origin,
+      span: placed.span,
+      start,
+      end,
+      sampleAt: placed.sampleAt,
+      sampleSpan: placed.sampleSpan,
+    };
+  }
   for (let x = 0; x < width; x++) {
     const from = start + Math.floor((x * used) / width);
     const to = Math.max(from + 1, start + Math.floor(((x + 1) * used) / width));

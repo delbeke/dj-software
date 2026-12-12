@@ -27,6 +27,20 @@ check(
   Math.abs(centre(count, origin + step, span) - (play + step)) < 1e-6,
 );
 
+check(
+  "at the start the needle stays centred and the left side is outside the picture",
+  Math.abs(centre(count, 0 - span / 2, span) - 0) < 1e-6 &&
+    sliceWindow(count, 0 - span / 2, span).sampleAt < 0,
+);
+
+check(
+  "at the end the needle stays centred and the right side runs past the picture",
+  Math.abs(centre(count, 1 - span / 2, span) - 1) < 1e-6 &&
+    sliceWindow(count, 1 - span / 2, span).sampleAt +
+      sliceWindow(count, 1 - span / 2, span).sampleSpan >
+      1,
+);
+
 const whole = sliceWindow(count, 0, 1);
 check(
   "the overview stays the whole track",
