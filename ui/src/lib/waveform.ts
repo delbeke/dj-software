@@ -39,6 +39,7 @@ uniform float ghost;
 uniform float firing;
 uniform float sampleAt;
 uniform float sampleSpan;
+uniform float detailView;
 
 void main() {
   // Outside the track (before the start, after the end) is empty. Clamping
@@ -48,7 +49,13 @@ void main() {
   vec2 level = texture(wave, vec2(clamp(heard, 0.0, 1.0), 0.5)).rg * onTrack;
   float body = level.r;
   float peak = max(level.g, body);
-  float dist = abs(uv.y - 0.5) * 2.0;
+  // Full scale stops short of the top and bottom. The band that is left is
+  // where the beat marks stay visible, because a loud peak cannot cover them.
+  const float margin = 0.14;
+  float halfBand = 0.5 - margin;
+  float fromCentre = abs(uv.y - 0.5);
+  float dist = fromCentre / halfBand;
+  float inMargin = smoothstep(halfBand - 0.004, halfBand + 0.004, fromCentre);
   float aa = max(fwidth(dist), 0.004);
   vec3 bg = vec3(0.071, 0.078, 0.102);
   vec3 peakColor = vec3(0.80, 0.86, 0.92);
@@ -60,15 +67,33 @@ void main() {
   for (int i = 0; i < 4; i++) {
     if (i >= loopCount) break;
     if (uv.x >= loopStart[i] && uv.x <= loopEnd[i]) {
-      shade += vec3(0.05, 0.06, 0.03) * onTrack;
+      shade += vec3(0.05, 0.06, 0.03) * onTrack * (1.0 - inMargin);
     }
   }
   if (beatEvery > 0.0) {
+    float px = max(fwidth(uv.x), 1.0e-5);
     float along = (uv.x - beatOrigin) / beatEvery;
-    float nearest = abs(fract(along) - 0.5);
-    nearest = (0.5 - nearest) * beatEvery;
-    float line = smoothstep(0.0016, 0.0, nearest);
-    shade = mix(shade, vec3(1.0), line * 0.18 * onTrack);
+    vec3 beatColor = vec3(0.62, 0.68, 0.76);
+    vec3 barColor = vec3(0.18, 0.78, 0.70);
+    float mark = 0.0;
+    float barLine = 0.0;
+    if (detailView > 0.5) {
+      float phase = min(fract(along), 1.0 - fract(along));
+      mark = smoothstep(px * 1.35, 0.0, phase * beatEvery);
+      float barPhase = min(fract(along * 0.25), 1.0 - fract(along * 0.25));
+      barLine = smoothstep(px * 1.9, 0.0, barPhase * beatEvery * 4.0);
+      mark = max(mark, barLine);
+    } else {
+      // The overview has no bar marks. A line every 16 beats, or every 32
+      // when 16 would sit closer than a few pixels.
+      float division = 16.0;
+      if (beatEvery * division < px * 8.0) division = 32.0;
+      float phase = min(fract(along / division), 1.0 - fract(along / division));
+      mark = smoothstep(px * 1.35, 0.0, phase * beatEvery * division);
+    }
+    vec3 grid = mix(beatColor, barColor, barLine);
+    float strength = mix(mix(0.18, 0.72, inMargin), mix(0.7, 1.0, inMargin), barLine);
+    shade = mix(shade, grid, mark * onTrack * strength);
   }
   for (int i = 0; i < 24; i++) {
     if (i >= cueCount) break;
@@ -191,6 +216,7 @@ export function attachWaveform(canvas: HTMLCanvasElement, detail = false) {
     const origin = duration > 0 && current.originFrame != null ? current.originFrame / duration : 0;
     gl.uniform1f(gl.getUniformLocation(program, "beatOrigin"), intoView(origin));
     gl.uniform1f(gl.getUniformLocation(program, "beatEvery"), beatEvery / viewSpan);
+    gl.uniform1f(gl.getUniformLocation(program, "detailView"), detail ? 1 : 0);
     const cueAt = new Float32Array(MAX_CUES);
     const cueKind = new Float32Array(MAX_CUES);
     let cueCount = 0;

@@ -84,8 +84,10 @@ input {
 
 .waves {
   display: grid;
-  grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   grid-template-rows: minmax(0, 1fr);
+  gap: 12px;
+  padding: 0 16px;
   min-width: 0;
   min-height: 0;
 }
@@ -98,9 +100,6 @@ input {
   background: #12141a;
 }
 
-.wave.detail {
-  border-left: 1px solid #2a2d34;
-}
 
 .wave canvas {
   position: absolute;
