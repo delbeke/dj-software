@@ -15,3 +15,8 @@ ui/node_modules/
 ui/dist/
 ui/src-tauri/target/
 ui/src-tauri/gen/
+
+# Analyser benchmark: Python environment and downloaded datasets.
+experiments/.venv/
+experiments/data/
+experiments/results/
