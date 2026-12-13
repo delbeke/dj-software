@@ -2,8 +2,11 @@
 //!
 //! The audio is low-passed and decimated to about 5.5 kHz, cut into Hann
 //! frames, and each frame's spectrum is folded onto the twelve pitch classes
-//! between C2 and C7. The sum over the track is compared with a major and a
-//! minor key profile in all twelve rotations, and the best match is the key.
+//! between C2 and C7. The bass (C2 to B3) and the range above it (C3 to C7)
+//! each get one vote per frame, so a loud bass line does not drown the
+//! chords and the chords do not drown the root. The sum over the track is
+//! compared with a major and a minor key profile in all twelve rotations,
+//! and the best match is the key.
 //! The profiles are the Krumhansl–Kessler probe-tone ratings, which are
 //! published numbers, not code from another detector.
 //!
@@ -57,6 +60,10 @@ const FRAME: usize = 4_096;
 /// Lowest and highest pitch counted, as MIDI note numbers (C2 and C7).
 const LOW_NOTE: f64 = 36.0;
 const HIGH_NOTE: f64 = 96.0;
+/// The bass vote is below B3; the upper vote starts at C3. The octave
+/// between counts in both.
+const BASS_BELOW: f64 = 60.0;
+const UPPER_FROM: f64 = 48.0;
 
 /// Estimate the key of mono `samples`. Nothing for a buffer shorter than one
 /// frame or with no tone in it.
@@ -81,8 +88,9 @@ pub fn estimate_key(samples: &[f32], sample_rate: u32) -> Option<Key> {
     best
 }
 
-/// The track's pitch-class energy, each frame scaled to its own loudest
-/// class so a loud chorus does not outvote the rest of the track.
+/// The track's pitch-class energy. In each frame the bass and the upper
+/// range are scaled to their own loudest class, so a loud chorus does not
+/// outvote the rest of the track and neither range outvotes the other.
 fn chromagram(samples: &[f32], sample_rate: u32) -> Option<[f64; 12]> {
     if sample_rate < 8_000 {
         return None;
@@ -96,7 +104,7 @@ fn chromagram(samples: &[f32], sample_rate: u32) -> Option<[f64; 12]> {
 
     // Each FFT bin's pitch class and weight. A bin halfway between two
     // semitones counts for neither.
-    let bins: Vec<(usize, usize, f64)> = (1..FRAME / 2)
+    let bins: Vec<(usize, usize, f64, bool, bool)> = (1..FRAME / 2)
         .filter_map(|bin| {
             let hz = bin as f64 * rate / FRAME as f64;
             let note = 69.0 + 12.0 * (hz / 440.0).log2();
@@ -105,7 +113,13 @@ fn chromagram(samples: &[f32], sample_rate: u32) -> Option<[f64; 12]> {
             }
             let nearest = note.round();
             let weight = (std::f64::consts::PI * (note - nearest)).cos().powi(2);
-            Some((bin, nearest as usize % 12, weight))
+            Some((
+                bin,
+                nearest as usize % 12,
+                weight,
+                nearest < BASS_BELOW,
+                nearest >= UPPER_FROM,
+            ))
         })
         .collect();
 
@@ -125,20 +139,28 @@ fn chromagram(samples: &[f32], sample_rate: u32) -> Option<[f64; 12]> {
             im[index] = 0.0;
         }
         crate::fft::fft(&mut re, &mut im);
-        let mut chroma = [0.0f64; 12];
-        for &(bin, class, weight) in &bins {
-            let magnitude = (re[bin] * re[bin] + im[bin] * im[bin]).sqrt();
-            chroma[class] += weight * magnitude;
+        let mut bass = [0.0f64; 12];
+        let mut upper = [0.0f64; 12];
+        for &(bin, class, weight, in_bass, in_upper) in &bins {
+            let magnitude = weight * (re[bin] * re[bin] + im[bin] * im[bin]).sqrt();
+            if in_bass {
+                bass[class] += magnitude;
+            }
+            if in_upper {
+                upper[class] += magnitude;
+            }
         }
-        let loudest = chroma.iter().copied().fold(0.0, f64::max);
-        // A frame of silence or rounding noise is not a vote.
-        if loudest <= 1e-3 {
-            continue;
+        for chroma in [bass, upper] {
+            let loudest = chroma.iter().copied().fold(0.0, f64::max);
+            // A frame of silence or rounding noise is not a vote.
+            if loudest <= 1e-3 {
+                continue;
+            }
+            for class in 0..12 {
+                total[class] += chroma[class] / loudest;
+            }
+            frames += 1;
         }
-        for class in 0..12 {
-            total[class] += chroma[class] / loudest;
-        }
-        frames += 1;
     }
     (frames > 0).then_some(total)
 }
