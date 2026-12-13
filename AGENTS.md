@@ -4,7 +4,7 @@ Pieter is the only developer. Read [docs/direction.md](docs/direction.md), [docs
 
 ## Starting the app
 
-[scripts/start-app.ps1](scripts/start-app.ps1) starts the catalogue host and the desktop window. The host is `dj-host screen` at `http://127.0.0.1:47321`. The window is the Tauri app in `ui/`, and it loads Vite at `http://127.0.0.1:5173`. Run that script when the app should be open. A part that is already running is left as it is. Ctrl+C in that part's window stops it.
+[scripts/start-app.ps1](scripts/start-app.ps1) starts the catalogue host and the desktop window. The host is `dj-host screen` at `http://127.0.0.1:47321`. The window is the Tauri app in `ui/`, and it loads Vite at `http://127.0.0.1:47322`, next to the host's port so it does not meet another project's Vite on the default 5173. Run that script when the app should be open. A part that is already running is left as it is. Ctrl+C in that part's window stops it.
 
 The script starts Vite from `ui/` and launches Tauri with an empty `beforeDevCommand`. The command in `ui/src-tauri/tauri.conf.json` runs in `ui/src-tauri`, so it does not keep the dev server up and the window waits with a blank page.
 

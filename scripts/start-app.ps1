@@ -2,7 +2,7 @@
 #
 # The host is `dj-host screen`: sound card, catalogue, and decks at
 # http://127.0.0.1:47321. The window is the Tauri app in ui/. It loads the
-# Vite dev server at http://127.0.0.1:5173.
+# Vite dev server at http://127.0.0.1:47322.
 #
 # Tauri's beforeDevCommand in ui/src-tauri/tauri.conf.json runs with that
 # folder as the working directory, so it never leaves Vite running and the
@@ -77,11 +77,11 @@ if (Test-Listening 47321) {
     Wait-Listening 47321 240 "host"
 }
 
-if (Test-Listening 5173) {
-    Write-Host "page server already listening on http://127.0.0.1:5173"
-} elseif (Test-Running "vite") {
+if (Test-Listening 47322) {
+    Write-Host "page server already listening on http://127.0.0.1:47322"
+} elseif (Test-Running ([regex]::Escape($ui) + ".*vite")) {
     Write-Host "page server is already starting"
-    Wait-Listening 5173 120 "page server"
+    Wait-Listening 47322 120 "page server"
 } else {
     if (-not (Test-Path (Join-Path $ui "node_modules"))) {
         Write-Host "installing window dependencies"
@@ -92,8 +92,8 @@ if (Test-Listening 5173) {
             Pop-Location
         }
     }
-    Start-Console "DJ page" $ui "$pnpm dev -- --host 127.0.0.1 --port 5173"
-    Wait-Listening 5173 120 "page server"
+    Start-Console "DJ page" $ui "$pnpm dev -- --host 127.0.0.1 --port 47322"
+    Wait-Listening 47322 120 "page server"
 }
 
 $window = Get-Process -Name "dj-screen" -ErrorAction SilentlyContinue
