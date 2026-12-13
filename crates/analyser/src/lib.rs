@@ -8,9 +8,11 @@
 //!
 //! The envelope is the whole file, so a downbeat or a tempo that shows up
 //! late still decides the grid. A long file sums that envelope a hop at a
-//! time on more than one worker, and a sparse onset train does not multiply
-//! the zeros.
+//! time on more than one worker. The tempo is the strongest beat frequency
+//! of that envelope, so a period that is not a whole number of hops is not
+//! split between its two neighbours.
 
+mod fft;
 mod key;
 mod loudness;
 mod waveform;
@@ -70,22 +72,12 @@ pub fn estimate_grid(samples: &[f32], sample_rate: u32) -> Option<EstimatedGrid>
         return None;
     }
 
-    // Lags that correspond to 70–180 BPM. The shortest strong period in that
-    // range is the beat; a 120 BPM click also correlates at 60, which is
-    // outside the window.
-    let min_lag = (60.0 * sample_rate as f64 / (180.0 * hop as f64)).floor() as usize;
-    let max_lag = (60.0 * sample_rate as f64 / (70.0 * hop as f64)).ceil() as usize;
-    let min_lag = min_lag.max(1);
-    let max_lag = max_lag.min(flux.len() - 1);
-    if min_lag > max_lag {
-        return None;
-    }
-
-    let (best_lag, best) = best_lag(&flux, min_lag, max_lag);
-    if best <= 0.0 {
-        return None;
-    }
-    let period = refine_period(&flux, best_lag as f64);
+    // Periods, in hops, of 70–180 BPM. A 120 BPM click also repeats at 60,
+    // which is outside the window.
+    let shortest = 60.0 * sample_rate as f64 / (180.0 * hop as f64);
+    let longest = 60.0 * sample_rate as f64 / (70.0 * hop as f64);
+    let coarse = strongest_period(&flux, shortest, longest)?;
+    let period = refine_period(&flux, coarse);
     let bpm = 60.0 * sample_rate as f64 / (period * hop as f64);
     let phase = beat_phase(&flux, period);
     let first = first_beat(&flux, period, phase);
@@ -196,19 +188,7 @@ const REFINE_BLOCK: usize = 8;
 /// beat per period. Its peak narrows as the file gets longer, so a long
 /// track pins the tempo closer, which is what keeps its end on the grid.
 fn refine_period(flux: &[f64], lag: f64) -> f64 {
-    // A Hann taper over the file. Without it the edges of a short file
-    // leak the envelope's own average into the beat's peak and lean it
-    // sideways; the taper costs a lobe twice as wide.
-    let count = flux.len().div_ceil(REFINE_BLOCK);
-    let blocks: Vec<f64> = flux
-        .chunks(REFINE_BLOCK)
-        .enumerate()
-        .map(|(index, block)| {
-            let turn = (index as f64 + 0.5) / count as f64;
-            let taper = 0.5 - 0.5 * (std::f64::consts::TAU * turn).cos();
-            taper * block.iter().sum::<f64>()
-        })
-        .collect();
+    let blocks = tapered_blocks(flux);
     // Block `j` is centred on hop `j * REFINE_BLOCK` plus half a block.
     let centre = |index: usize| (index * REFINE_BLOCK) as f64 + REFINE_BLOCK as f64 * 0.5;
     let score = |period: f64| {
@@ -254,6 +234,60 @@ fn refine_period(flux: &[f64], lag: f64) -> f64 {
         step /= 8.0;
     }
     best
+}
+
+/// The envelope in blocks of [`REFINE_BLOCK`] hops, under a Hann taper over
+/// the file. Without the taper the edges of a short file leak the
+/// envelope's own average into the beat's peak and lean it sideways; it
+/// costs a lobe twice as wide.
+fn tapered_blocks(flux: &[f64]) -> Vec<f64> {
+    let count = flux.len().div_ceil(REFINE_BLOCK);
+    flux.chunks(REFINE_BLOCK)
+        .enumerate()
+        .map(|(index, block)| {
+            let turn = (index as f64 + 0.5) / count as f64;
+            let taper = 0.5 - 0.5 * (std::f64::consts::TAU * turn).cos();
+            taper * block.iter().sum::<f64>()
+        })
+        .collect()
+}
+
+/// The period, in hops, whose beat frequency is strongest in the whole
+/// envelope, between `shortest` and `longest`. Nothing when the envelope
+/// has no such component.
+///
+/// A walk over whole-hop lags splits a period like 98.4 hops between lags
+/// 98 and 99, and an unrelated lag can then score higher than either. The
+/// spectrum of the envelope has one peak for that period wherever it falls.
+/// It is padded so a bin is a small part of the peak, and [`refine_period`]
+/// pins it from there.
+fn strongest_period(flux: &[f64], shortest: f64, longest: f64) -> Option<f64> {
+    let blocks = tapered_blocks(flux);
+    let size = (blocks.len() * 4).next_power_of_two().max(1_024);
+    let mut re = vec![0.0; size];
+    let mut im = vec![0.0; size];
+    re[..blocks.len()].copy_from_slice(&blocks);
+    fft::fft(&mut re, &mut im);
+    // Bin `k` is `k` cycles per `size` blocks.
+    let hops = (size * REFINE_BLOCK) as f64;
+    let low = (hops / longest).floor().max(1.0) as usize;
+    let high = ((hops / shortest).ceil() as usize).min(size / 2 - 1);
+    if low > high {
+        return None;
+    }
+    let power = |bin: usize| re[bin] * re[bin] + im[bin] * im[bin];
+    let mut best = low;
+    for bin in low..=high {
+        if power(bin) > power(best) {
+            best = bin;
+        }
+    }
+    if power(best) <= 1e-24 {
+        return None;
+    }
+    let shift = parabola(power(best - 1), power(best), power(best + 1));
+    let period = hops / (best as f64 + shift);
+    Some(period.clamp(shortest, longest))
 }
 
 /// Offset of a peak between three equally spaced samples, in samples.
@@ -314,112 +348,6 @@ fn mean_square(samples: &[f32]) -> f64 {
         sum += value * value;
     }
     sum / samples.len() as f64
-}
-
-/// The same mean product the direct lag walk computes. Zero bins add nothing,
-/// so an onset train sums the pairs and leaves the rest alone. A dense
-/// envelope splits the lag range across workers; each lag is still summed in
-/// index order.
-fn best_lag(flux: &[f64], min_lag: usize, max_lag: usize) -> (usize, f64) {
-    let nonzero = flux.iter().filter(|value| **value != 0.0).count();
-    if nonzero.saturating_mul(8) < flux.len() {
-        return sparse_lag(flux, min_lag, max_lag);
-    }
-    let span = max_lag - min_lag + 1;
-    let threads = if flux.len() < PARALLEL_HOPS {
-        1
-    } else {
-        worker_budget().min(span)
-    };
-    if threads == 1 {
-        return direct_lag(flux, min_lag, max_lag);
-    }
-    let chunk = span.div_ceil(threads);
-    let mut parts = vec![(min_lag, f64::MIN); threads];
-    std::thread::scope(|scope| {
-        for (part, slot) in parts.iter_mut().enumerate() {
-            let start = min_lag + part * chunk;
-            if start > max_lag {
-                continue;
-            }
-            let end = (start + chunk - 1).min(max_lag);
-            scope.spawn(move || {
-                *slot = direct_lag(flux, start, end);
-            });
-        }
-    });
-    let mut best_lag = min_lag;
-    let mut best = f64::MIN;
-    for (lag, score) in parts {
-        if score > best {
-            best = score;
-            best_lag = lag;
-        }
-    }
-    (best_lag, best)
-}
-
-fn direct_lag(flux: &[f64], min_lag: usize, max_lag: usize) -> (usize, f64) {
-    let mut best_lag = min_lag;
-    let mut best = f64::MIN;
-    for lag in min_lag..=max_lag {
-        let mut correlation = 0.0;
-        let count = flux.len() - lag;
-        for index in 0..count {
-            correlation += flux[index] * flux[index + lag];
-        }
-        if count > 0 {
-            correlation /= count as f64;
-        }
-        if correlation > best {
-            best = correlation;
-            best_lag = lag;
-        }
-    }
-    (best_lag, best)
-}
-
-fn sparse_lag(flux: &[f64], min_lag: usize, max_lag: usize) -> (usize, f64) {
-    let n = flux.len();
-    let nonzero: Vec<usize> = flux
-        .iter()
-        .enumerate()
-        .filter(|(_, value)| **value != 0.0)
-        .map(|(index, _)| index)
-        .collect();
-    let mut sums = vec![0.0; max_lag + 1];
-    let mut cursor = 0;
-    for &index in &nonzero {
-        let lo = index + min_lag;
-        if lo >= n {
-            break;
-        }
-        let hi = (index + max_lag).min(n - 1);
-        while cursor < nonzero.len() && nonzero[cursor] < lo {
-            cursor += 1;
-        }
-        let mut pair = cursor;
-        while pair < nonzero.len() && nonzero[pair] <= hi {
-            let other = nonzero[pair];
-            sums[other - index] += flux[index] * flux[other];
-            pair += 1;
-        }
-    }
-    let mut best_lag = min_lag;
-    let mut best = f64::MIN;
-    for (offset, sum) in sums[min_lag..=max_lag].iter().enumerate() {
-        let lag = min_lag + offset;
-        let count = n - lag;
-        if count == 0 {
-            continue;
-        }
-        let correlation = *sum / count as f64;
-        if correlation > best {
-            best = correlation;
-            best_lag = lag;
-        }
-    }
-    (best_lag, best)
 }
 
 #[cfg(test)]
