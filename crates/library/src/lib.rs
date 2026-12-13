@@ -154,6 +154,8 @@ pub struct Track {
     pub musical_key: Option<String>,
     pub loudness_lufs: Option<f64>,
     pub waveform: Waveform,
+    /// Largest sample, `1.0` is full scale. Stored with the loudness.
+    pub peak: Option<f64>,
 }
 
 /// One tempo for the file, or a beat at every marker.
@@ -243,6 +245,13 @@ impl Library {
         };
         match version {
             Some(schema::VERSION) => Ok(()),
+            Some(1) => {
+                let tx = self.conn.unchecked_transaction()?;
+                tx.execute_batch(schema::TO_2)?;
+                tx.execute("UPDATE schema_version SET version = ?1", [schema::VERSION])?;
+                tx.commit()?;
+                Ok(())
+            }
             Some(other) => Err(Error::Schema(other)),
             None => {
                 let tx = self.conn.unchecked_transaction()?;
@@ -495,13 +504,49 @@ impl Library {
         Ok(())
     }
 
-    pub fn set_loudness(&mut self, track_id: i64, lufs: Option<f64>) -> Result<()> {
+    /// The stored key, without reading the rest of the row.
+    pub fn musical_key(&self, track_id: i64) -> Result<Option<String>> {
+        let key: Option<Option<String>> = self
+            .conn
+            .query_row(
+                "SELECT musical_key FROM tracks WHERE id = ?1",
+                [track_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(key.flatten())
+    }
+
+    /// Integrated loudness in LUFS and the sample peak, written together so
+    /// a replay gain never reads one without the other.
+    pub fn set_loudness(
+        &mut self,
+        track_id: i64,
+        lufs: Option<f64>,
+        peak: Option<f64>,
+    ) -> Result<()> {
         self.require_track(track_id)?;
         self.conn.execute(
-            "UPDATE tracks SET loudness_lufs = ?2 WHERE id = ?1",
-            params![track_id, lufs],
+            "UPDATE tracks SET loudness_lufs = ?2, peak = ?3 WHERE id = ?1",
+            params![track_id, lufs, peak],
         )?;
         Ok(())
+    }
+
+    /// The stored loudness and peak, without reading the rest of the row.
+    pub fn loudness(&self, track_id: i64) -> Result<Option<(f64, f64)>> {
+        let row: Option<(Option<f64>, Option<f64>)> = self
+            .conn
+            .query_row(
+                "SELECT loudness_lufs, peak FROM tracks WHERE id = ?1",
+                [track_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        Ok(match row {
+            Some((Some(lufs), Some(peak))) => Some((lufs, peak)),
+            _ => None,
+        })
     }
 
     pub fn set_waveform(&mut self, track_id: i64, peaks: &[u8]) -> Result<()> {
@@ -528,8 +573,33 @@ impl Library {
     }
 
     /// Replace whatever grid the track had. A fixed grid stores one tempo.
-    /// A flexible grid stores every beat, in order.
+    /// A flexible grid stores every beat, in order. This grid did not come
+    /// from the analyser, so a newer analyser leaves it alone.
     pub fn set_grid(&mut self, track_id: i64, grid: &Grid) -> Result<()> {
+        self.write_grid(track_id, grid, None)
+    }
+
+    /// A grid the analyser measured, with the version of its estimator. A
+    /// later version can measure it again.
+    pub fn set_analysed_grid(&mut self, track_id: i64, grid: &Grid, analyser: i64) -> Result<()> {
+        self.write_grid(track_id, grid, Some(analyser))
+    }
+
+    /// The estimator version that measured the stored grid. Nothing when
+    /// there is no grid or it did not come from the analyser.
+    pub fn grid_analyser(&self, track_id: i64) -> Result<Option<i64>> {
+        let version: Option<Option<i64>> = self
+            .conn
+            .query_row(
+                "SELECT analyser FROM grids WHERE track_id = ?1",
+                [track_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(version.flatten())
+    }
+
+    fn write_grid(&mut self, track_id: i64, grid: &Grid, analyser: Option<i64>) -> Result<()> {
         self.require_track(track_id)?;
         let (mode, bpm, origin, beats) = match grid {
             Grid::Fixed { bpm, origin_frame } => ("fixed", Some(*bpm), Some(*origin_frame), None),
@@ -549,8 +619,9 @@ impl Library {
         tx.execute("DELETE FROM beats WHERE track_id = ?1", [track_id])?;
         tx.execute("DELETE FROM grids WHERE track_id = ?1", [track_id])?;
         tx.execute(
-            "INSERT INTO grids (track_id, mode, bpm, origin_frame) VALUES (?1, ?2, ?3, ?4)",
-            params![track_id, mode, bpm, origin],
+            "INSERT INTO grids (track_id, mode, bpm, origin_frame, analyser)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![track_id, mode, bpm, origin, analyser],
         )?;
         if let Some(beats) = beats {
             for (index, frame) in beats.iter().enumerate() {
@@ -1038,6 +1109,7 @@ fn read_track(row: &rusqlite::Row<'_>) -> rusqlite::Result<Track> {
         musical_key: row.get(7)?,
         loudness_lufs: row.get(8)?,
         waveform: row.get::<_, Option<Vec<u8>>>(9)?.unwrap_or_default(),
+        peak: row.get(10)?,
     })
 }
 
@@ -1155,6 +1227,68 @@ mod tests {
             .unwrap()
     }
 
+    /// A version 1 catalogue opens, gains the peak column, and keeps its rows.
+    #[test]
+    fn a_version_1_catalogue_gains_the_peak() {
+        let conn = Connection::open_in_memory().unwrap();
+        let v1 = schema::CREATE
+            .replace("waveform BLOB,\n    peak REAL", "waveform BLOB")
+            .replace(
+                "origin_frame REAL,\n    analyser INTEGER",
+                "origin_frame REAL",
+            );
+        assert!(!v1.contains("peak") && !v1.contains("analyser"));
+        conn.execute_batch(&v1).unwrap();
+        conn.execute("INSERT INTO schema_version (version) VALUES (1)", [])
+            .unwrap();
+        conn.execute(
+            "INSERT INTO tracks (audio_hash, title, loudness_lufs) VALUES (zeroblob(32), 'Old', -9.5)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO grids (track_id, mode, bpm, origin_frame) VALUES (1, 'fixed', 127.66, 0)",
+            [],
+        )
+        .unwrap();
+        let mut library = Library::from_connection(conn).unwrap();
+        let version: i64 = library
+            .conn
+            .query_row("SELECT version FROM schema_version", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, SCHEMA_VERSION);
+        let id = library.track_ids().unwrap()[0];
+        let track = library.track(id).unwrap().unwrap();
+        assert_eq!(track.title, "Old");
+        assert_eq!(track.loudness_lufs, Some(-9.5));
+        assert_eq!(track.peak, None);
+        assert_eq!(
+            library.loudness(id).unwrap(),
+            None,
+            "half a measurement is none"
+        );
+        library.set_loudness(id, Some(-9.5), Some(1.0)).unwrap();
+        assert_eq!(library.loudness(id).unwrap(), Some((-9.5, 1.0)));
+        assert_eq!(
+            library.grid_analyser(id).unwrap(),
+            Some(1),
+            "the old estimator"
+        );
+        let grid = Grid::Fixed {
+            bpm: 128.0,
+            origin_frame: 10.0,
+        };
+        library.set_analysed_grid(id, &grid, 2).unwrap();
+        assert_eq!(library.grid_analyser(id).unwrap(), Some(2));
+        assert_eq!(library.grid(id).unwrap(), Some(grid.clone()));
+        library.set_grid(id, &grid).unwrap();
+        assert_eq!(
+            library.grid_analyser(id).unwrap(),
+            None,
+            "an edit is not the analyser's"
+        );
+    }
+
     #[test]
     fn a_second_import_keeps_the_id_and_the_analysis() {
         let music = Music::new();
@@ -1165,7 +1299,7 @@ mod tests {
             .import(root, "one.wav", draft("One", "Ada"))
             .unwrap();
         library.set_key(id, Some("Am")).unwrap();
-        library.set_loudness(id, Some(-8.5)).unwrap();
+        library.set_loudness(id, Some(-8.5), Some(0.98)).unwrap();
         library.set_waveform(id, &[0, 255, 10]).unwrap();
         let again = library
             .import(root, "one.wav", draft("One (edit)", "Ada"))
@@ -1174,7 +1308,10 @@ mod tests {
         let track = library.track(id).unwrap().unwrap();
         assert_eq!(track.title, "One (edit)");
         assert_eq!(track.musical_key.as_deref(), Some("Am"));
+        assert_eq!(library.musical_key(id).unwrap().as_deref(), Some("Am"));
         assert_eq!(track.loudness_lufs, Some(-8.5));
+        assert_eq!(track.peak, Some(0.98));
+        assert_eq!(library.loudness(id).unwrap(), Some((-8.5, 0.98)));
         assert_eq!(track.waveform, vec![0, 255, 10]);
         assert_eq!(library.add_root(&music.dir).unwrap(), root);
         assert_eq!(

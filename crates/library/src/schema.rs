@@ -1,9 +1,11 @@
 //! The catalogue schema. Version 1 is the whole library the screen will query.
 //! A later change adds a migration here instead of editing a database by hand.
+//! Version 2 adds the sample peak next to the loudness, for replay gain, and
+//! the version of the analyser that measured a grid.
 //!
 //! A track is an audio hash. A location is a root plus a relative path.
 
-pub const VERSION: i64 = 1;
+pub const VERSION: i64 = 2;
 
 pub const CREATE: &str = "
 CREATE TABLE schema_version (
@@ -25,7 +27,8 @@ CREATE TABLE tracks (
     sample_rate INTEGER,
     musical_key TEXT,
     loudness_lufs REAL,
-    waveform BLOB
+    waveform BLOB,
+    peak REAL
 );
 
 CREATE TABLE locations (
@@ -42,7 +45,8 @@ CREATE TABLE grids (
     track_id INTEGER PRIMARY KEY REFERENCES tracks(id) ON DELETE CASCADE,
     mode TEXT NOT NULL CHECK (mode IN ('fixed', 'flexible')),
     bpm REAL,
-    origin_frame REAL
+    origin_frame REAL,
+    analyser INTEGER
 );
 
 CREATE TABLE beats (
@@ -85,4 +89,13 @@ CREATE TABLE playlist_tracks (
 CREATE INDEX tracks_by_key ON tracks(musical_key);
 CREATE INDEX grids_by_bpm ON grids(bpm);
 CREATE INDEX locations_by_track ON locations(track_id);
+";
+
+/// From version 1. The columns are added last, which is where `CREATE` puts
+/// them. Only the analyser wrote a version 1 grid, so each is marked as its
+/// first estimator.
+pub const TO_2: &str = "
+ALTER TABLE tracks ADD COLUMN peak REAL;
+ALTER TABLE grids ADD COLUMN analyser INTEGER;
+UPDATE grids SET analyser = 1;
 ";

@@ -514,7 +514,7 @@ mod tests {
             library.set_waveform(id, &[9; 400]).unwrap();
         }
         let replaced = analyse(&db).unwrap();
-        assert_eq!(replaced.waves, 1);
+        assert_eq!(replaced.updated, 1);
         assert_eq!(replaced.grids, 0);
         let library = Library::open(&db).unwrap();
         let Grid::Fixed { bpm, .. } = library.grid(id).unwrap().unwrap() else {
@@ -524,10 +524,71 @@ mod tests {
         assert!(
             dj_analyser::decode_waveform(&library.track(id).unwrap().unwrap().waveform).is_some()
         );
+        let key = library.musical_key(id).unwrap();
+        assert!(key.is_some(), "the pass stores a key");
+        drop(library);
+        {
+            let mut library = Library::open(&db).unwrap();
+            library.set_key(id, None).unwrap();
+        }
+        let keyed = analyse(&db).unwrap();
+        assert_eq!(keyed.updated, 1, "a missing key is measured on its own");
+        assert_eq!(keyed.grids, 0);
+        let library = Library::open(&db).unwrap();
+        assert_eq!(library.musical_key(id).unwrap(), key);
+        let (lufs, peak) = library.loudness(id).unwrap().expect("loudness and peak");
+        assert!((peak - 1.0).abs() < 1e-3, "click peak {peak}");
+        assert!(lufs < -10.0 && lufs > -40.0, "clicks read {lufs} LUFS");
+        drop(library);
+        {
+            let mut library = Library::open(&db).unwrap();
+            library.set_loudness(id, None, None).unwrap();
+        }
+        let measured = analyse(&db).unwrap();
+        assert_eq!(
+            measured.updated, 1,
+            "a missing loudness is measured on its own"
+        );
+        let library = Library::open(&db).unwrap();
+        assert_eq!(library.loudness(id).unwrap(), Some((lufs, peak)));
+        drop(library);
+        {
+            // A grid from the first estimator: whole hops, off by a third of a BPM.
+            let mut library = Library::open(&db).unwrap();
+            let old = Grid::Fixed {
+                bpm: 119.66,
+                origin_frame: 0.0,
+            };
+            library.set_analysed_grid(id, &old, 1).unwrap();
+        }
+        let regrid = analyse(&db).unwrap();
+        assert_eq!(regrid.grids, 1, "an old estimator's grid is measured again");
+        let library = Library::open(&db).unwrap();
+        let Grid::Fixed { bpm, .. } = library.grid(id).unwrap().unwrap() else {
+            panic!("expected a fixed grid");
+        };
+        assert!((bpm - 120.0).abs() < 0.01, "bpm {bpm}");
+        drop(library);
+        {
+            // A grid that did not come from the analyser stays.
+            let mut library = Library::open(&db).unwrap();
+            let edited = Grid::Fixed {
+                bpm: 60.0,
+                origin_frame: 0.0,
+            };
+            library.set_grid(id, &edited).unwrap();
+        }
+        let kept = analyse(&db).unwrap();
+        assert_eq!(kept.unchanged, 1);
+        let library = Library::open(&db).unwrap();
+        assert!(matches!(
+            library.grid(id).unwrap(),
+            Some(Grid::Fixed { bpm, .. }) if bpm == 60.0
+        ));
         let again = analyse(&db).unwrap();
         assert_eq!(again.unchanged, 1);
         assert_eq!(again.grids, 0);
-        assert_eq!(again.waves, 0);
+        assert_eq!(again.updated, 0);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -3,20 +3,35 @@
 //! This is the grid sync can lock to before a heavier model exists. It does
 //! not open the sound card and it does not write the library. A caller copies
 //! [`EstimatedGrid`] onto a deck. The picture of the track is [`waveform`],
-//! measured separately from this tempo estimate.
+//! measured separately from this tempo estimate. The key is
+//! [`estimate_key`] and the replay-gain measurement is [`measure_loudness`].
 //!
 //! The envelope is the whole file, so a downbeat or a tempo that shows up
 //! late still decides the grid. A long file sums that envelope a hop at a
-//! time on more than one worker, and a sparse onset train does not multiply
-//! the zeros.
+//! time on more than one worker. The tempo is the strongest beat frequency
+//! of that envelope, so a period that is not a whole number of hops is not
+//! split between its two neighbours.
 
+mod fft;
+mod key;
+mod loudness;
 mod waveform;
 
+pub use key::{estimate_key, Key};
+pub use loudness::{measure_loudness, Loudness};
 pub use waveform::{
     decode_waveform, encode_waveform, measure_waveform, Waveform, SLICES_PER_SECOND, WAVEFORM_MAGIC,
 };
 
-/// A fixed grid. `origin_frame` is the first detected beat.
+/// Which estimator measured a stored grid. The library keeps it with the
+/// grid, and a grid from an older one is measured again.
+///
+/// 1 was a tempo of whole 5 ms hops with the grid on the first loud sound.
+/// 2 refines the tempo against the whole file and fits the beat phase.
+pub const GRID_VERSION: i64 = 2;
+
+/// A fixed grid. `origin_frame` is the first beat that has an onset under
+/// it, on the phase that fits the onsets of the whole track.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct EstimatedGrid {
     pub bpm: f64,
@@ -57,31 +72,231 @@ pub fn estimate_grid(samples: &[f32], sample_rate: u32) -> Option<EstimatedGrid>
         return None;
     }
 
-    // Lags that correspond to 70–180 BPM. The shortest strong period in that
-    // range is the beat; a 120 BPM click also correlates at 60, which is
-    // outside the window.
-    let min_lag = (60.0 * sample_rate as f64 / (180.0 * hop as f64)).floor() as usize;
-    let max_lag = (60.0 * sample_rate as f64 / (70.0 * hop as f64)).ceil() as usize;
-    let min_lag = min_lag.max(1);
-    let max_lag = max_lag.min(flux.len() - 1);
-    if min_lag > max_lag {
-        return None;
-    }
-
-    let (best_lag, best) = best_lag(&flux, min_lag, max_lag);
-    if best <= 0.0 {
-        return None;
-    }
-    let bpm = 60.0 * sample_rate as f64 / (best_lag as f64 * hop as f64);
-
-    let first = flux
-        .iter()
-        .position(|value| *value > peak * 0.5)
-        .unwrap_or(0);
+    // Periods, in hops, of 70–180 BPM. A 120 BPM click also repeats at 60,
+    // which is outside the window.
+    let shortest = 60.0 * sample_rate as f64 / (180.0 * hop as f64);
+    let longest = 60.0 * sample_rate as f64 / (70.0 * hop as f64);
+    let coarse = strongest_period(&flux, shortest, longest)?;
+    let period = refine_period(&flux, coarse);
+    let bpm = 60.0 * sample_rate as f64 / (period * hop as f64);
+    let phase = beat_phase(&flux, period);
+    let first = first_beat(&flux, period, phase);
     Some(EstimatedGrid {
         bpm,
-        origin_frame: (first * hop) as f64,
+        origin_frame: first * hop as f64,
     })
+}
+
+/// Where in the period the beats fall, in hops from the start of the file.
+///
+/// Every onset in the track is folded onto one period, so a beat that comes
+/// back every period piles up and a one-off sound does not. Hop `k` is
+/// placed at its start. An attack late in a hop also raises the next hop,
+/// so the centre would put the grid after the transient; the start puts it
+/// on the transient or just before.
+fn beat_phase(flux: &[f64], period: f64) -> f64 {
+    // Half-hop bins, each onset split between its two nearest bins.
+    let bins = (period * 2.0).ceil().max(4.0) as usize;
+    let mut fold = vec![0.0; bins];
+    for (index, value) in flux.iter().enumerate() {
+        if *value == 0.0 {
+            continue;
+        }
+        let at = (index as f64 / period).fract() * bins as f64;
+        let low = at.floor();
+        let weight = at - low;
+        let low = low as usize % bins;
+        fold[low] += value * (1.0 - weight);
+        fold[(low + 1) % bins] += value * weight;
+    }
+    // Smooth over about a hop, around the circle, so an onset that lands on
+    // either side of a hop boundary still counts as one beat.
+    let kernel = [0.06, 0.24, 0.4, 0.24, 0.06];
+    let smooth: Vec<f64> = (0..bins)
+        .map(|bin| {
+            kernel
+                .iter()
+                .enumerate()
+                .map(|(offset, weight)| weight * fold[(bin + bins + offset - 2) % bins])
+                .sum()
+        })
+        .collect();
+    let mut best = 0;
+    for bin in 1..bins {
+        if smooth[bin] > smooth[best] {
+            best = bin;
+        }
+    }
+    let shift = parabola(
+        smooth[(best + bins - 1) % bins],
+        smooth[best],
+        smooth[(best + 1) % bins],
+    );
+    ((best as f64 + shift) / bins as f64).rem_euclid(1.0) * period
+}
+
+/// The first beat of that phase that has an onset under it, in hops.
+///
+/// An intro of silence or a sound that is off the beat does not start the
+/// grid. A beat counts when the onset nearest it is at least a third of a
+/// typical beat in this track, so one loud hit later does not raise the bar.
+fn first_beat(flux: &[f64], period: f64, phase: f64) -> f64 {
+    let reach = (period / 16.0).max(2.0);
+    let strength = |beat: f64| {
+        let low = (beat - reach).floor().max(0.0) as usize;
+        let high = ((beat + reach).ceil() as usize).min(flux.len() - 1);
+        flux[low..=high].iter().copied().fold(0.0, f64::max)
+    };
+    // A phase a hair under one period is a beat on the first frame.
+    let start = if phase - period >= -reach {
+        phase - period
+    } else {
+        phase
+    };
+    let mut strengths = Vec::new();
+    let mut beat = start;
+    while beat < flux.len() as f64 {
+        strengths.push(strength(beat));
+        beat += period;
+    }
+    if strengths.is_empty() {
+        return phase;
+    }
+    let mut sorted = strengths.clone();
+    sorted.sort_by(f64::total_cmp);
+    let typical = match sorted[sorted.len() * 3 / 4] {
+        value if value > 0.0 => value,
+        _ => sorted[sorted.len() - 1],
+    };
+    let index = strengths
+        .iter()
+        .position(|value| *value >= typical / 3.0)
+        .unwrap_or(0);
+    (start + index as f64 * period).max(0.0)
+}
+
+/// Hops summed into one block before the period search. The beat is a few
+/// hertz and a block is 40 ms, so the sum keeps the beat and costs an eighth.
+const REFINE_BLOCK: usize = 8;
+
+/// The lag walk only knows whole hops: at 128 BPM a 5 ms hop is a third of
+/// a BPM, and that error is most of a second by the end of a five-minute
+/// track. This finds the period, in fractional hops, whose beat frequency is
+/// strongest across the whole envelope.
+///
+/// The score is the magnitude of the envelope's Fourier component at one
+/// beat per period. Its peak narrows as the file gets longer, so a long
+/// track pins the tempo closer, which is what keeps its end on the grid.
+fn refine_period(flux: &[f64], lag: f64) -> f64 {
+    let blocks = tapered_blocks(flux);
+    // Block `j` is centred on hop `j * REFINE_BLOCK` plus half a block.
+    let centre = |index: usize| (index * REFINE_BLOCK) as f64 + REFINE_BLOCK as f64 * 0.5;
+    let score = |period: f64| {
+        let (mut re, mut im) = (0.0, 0.0);
+        for (index, value) in blocks.iter().enumerate() {
+            if *value == 0.0 {
+                continue;
+            }
+            let turn = (centre(index) / period).fract();
+            let (sin, cos) = (std::f64::consts::TAU * turn).sin_cos();
+            re += value * cos;
+            im += value * sin;
+        }
+        re * re + im * im
+    };
+
+    // The tapered main lobe is about twice period² / length hops wide. Step
+    // a quarter of that so the walk cannot step over it, then close in.
+    let length = flux.len().max(1) as f64;
+    let lobe = 2.0 * lag * lag / length;
+    let mut step = (lobe / 4.0).clamp(1e-4, 0.05);
+    let (mut low, mut high) = (lag - 1.0, lag + 1.0);
+    let mut best = lag;
+    for _ in 0..3 {
+        let count = ((high - low) / step).ceil() as usize;
+        let mut best_score = f64::MIN;
+        let mut scores = Vec::with_capacity(count + 1);
+        for index in 0..=count {
+            let period = low + index as f64 * step;
+            let value = score(period);
+            scores.push(value);
+            if value > best_score {
+                best_score = value;
+                best = period;
+            }
+        }
+        let at = ((best - low) / step).round() as usize;
+        if at > 0 && at < scores.len() - 1 {
+            best += step * parabola(scores[at - 1], scores[at], scores[at + 1]);
+        }
+        low = best - step;
+        high = best + step;
+        step /= 8.0;
+    }
+    best
+}
+
+/// The envelope in blocks of [`REFINE_BLOCK`] hops, under a Hann taper over
+/// the file. Without the taper the edges of a short file leak the
+/// envelope's own average into the beat's peak and lean it sideways; it
+/// costs a lobe twice as wide.
+fn tapered_blocks(flux: &[f64]) -> Vec<f64> {
+    let count = flux.len().div_ceil(REFINE_BLOCK);
+    flux.chunks(REFINE_BLOCK)
+        .enumerate()
+        .map(|(index, block)| {
+            let turn = (index as f64 + 0.5) / count as f64;
+            let taper = 0.5 - 0.5 * (std::f64::consts::TAU * turn).cos();
+            taper * block.iter().sum::<f64>()
+        })
+        .collect()
+}
+
+/// The period, in hops, whose beat frequency is strongest in the whole
+/// envelope, between `shortest` and `longest`. Nothing when the envelope
+/// has no such component.
+///
+/// A walk over whole-hop lags splits a period like 98.4 hops between lags
+/// 98 and 99, and an unrelated lag can then score higher than either. The
+/// spectrum of the envelope has one peak for that period wherever it falls.
+/// It is padded so a bin is a small part of the peak, and [`refine_period`]
+/// pins it from there.
+fn strongest_period(flux: &[f64], shortest: f64, longest: f64) -> Option<f64> {
+    let blocks = tapered_blocks(flux);
+    let size = (blocks.len() * 4).next_power_of_two().max(1_024);
+    let mut re = vec![0.0; size];
+    let mut im = vec![0.0; size];
+    re[..blocks.len()].copy_from_slice(&blocks);
+    fft::fft(&mut re, &mut im);
+    // Bin `k` is `k` cycles per `size` blocks.
+    let hops = (size * REFINE_BLOCK) as f64;
+    let low = (hops / longest).floor().max(1.0) as usize;
+    let high = ((hops / shortest).ceil() as usize).min(size / 2 - 1);
+    if low > high {
+        return None;
+    }
+    let power = |bin: usize| re[bin] * re[bin] + im[bin] * im[bin];
+    let mut best = low;
+    for bin in low..=high {
+        if power(bin) > power(best) {
+            best = bin;
+        }
+    }
+    if power(best) <= 1e-24 {
+        return None;
+    }
+    let shift = parabola(power(best - 1), power(best), power(best + 1));
+    let period = hops / (best as f64 + shift);
+    Some(period.clamp(shortest, longest))
+}
+
+/// Offset of a peak between three equally spaced samples, in samples.
+fn parabola(left: f64, middle: f64, right: f64) -> f64 {
+    let denominator = left - 2.0 * middle + right;
+    if denominator >= 0.0 {
+        return 0.0;
+    }
+    (0.5 * (left - right) / denominator).clamp(-0.5, 0.5)
 }
 
 fn worker_budget() -> usize {
@@ -135,112 +350,6 @@ fn mean_square(samples: &[f32]) -> f64 {
     sum / samples.len() as f64
 }
 
-/// The same mean product the direct lag walk computes. Zero bins add nothing,
-/// so an onset train sums the pairs and leaves the rest alone. A dense
-/// envelope splits the lag range across workers; each lag is still summed in
-/// index order.
-fn best_lag(flux: &[f64], min_lag: usize, max_lag: usize) -> (usize, f64) {
-    let nonzero = flux.iter().filter(|value| **value != 0.0).count();
-    if nonzero.saturating_mul(8) < flux.len() {
-        return sparse_lag(flux, min_lag, max_lag);
-    }
-    let span = max_lag - min_lag + 1;
-    let threads = if flux.len() < PARALLEL_HOPS {
-        1
-    } else {
-        worker_budget().min(span)
-    };
-    if threads == 1 {
-        return direct_lag(flux, min_lag, max_lag);
-    }
-    let chunk = span.div_ceil(threads);
-    let mut parts = vec![(min_lag, f64::MIN); threads];
-    std::thread::scope(|scope| {
-        for (part, slot) in parts.iter_mut().enumerate() {
-            let start = min_lag + part * chunk;
-            if start > max_lag {
-                continue;
-            }
-            let end = (start + chunk - 1).min(max_lag);
-            scope.spawn(move || {
-                *slot = direct_lag(flux, start, end);
-            });
-        }
-    });
-    let mut best_lag = min_lag;
-    let mut best = f64::MIN;
-    for (lag, score) in parts {
-        if score > best {
-            best = score;
-            best_lag = lag;
-        }
-    }
-    (best_lag, best)
-}
-
-fn direct_lag(flux: &[f64], min_lag: usize, max_lag: usize) -> (usize, f64) {
-    let mut best_lag = min_lag;
-    let mut best = f64::MIN;
-    for lag in min_lag..=max_lag {
-        let mut correlation = 0.0;
-        let count = flux.len() - lag;
-        for index in 0..count {
-            correlation += flux[index] * flux[index + lag];
-        }
-        if count > 0 {
-            correlation /= count as f64;
-        }
-        if correlation > best {
-            best = correlation;
-            best_lag = lag;
-        }
-    }
-    (best_lag, best)
-}
-
-fn sparse_lag(flux: &[f64], min_lag: usize, max_lag: usize) -> (usize, f64) {
-    let n = flux.len();
-    let nonzero: Vec<usize> = flux
-        .iter()
-        .enumerate()
-        .filter(|(_, value)| **value != 0.0)
-        .map(|(index, _)| index)
-        .collect();
-    let mut sums = vec![0.0; max_lag + 1];
-    let mut cursor = 0;
-    for &index in &nonzero {
-        let lo = index + min_lag;
-        if lo >= n {
-            break;
-        }
-        let hi = (index + max_lag).min(n - 1);
-        while cursor < nonzero.len() && nonzero[cursor] < lo {
-            cursor += 1;
-        }
-        let mut pair = cursor;
-        while pair < nonzero.len() && nonzero[pair] <= hi {
-            let other = nonzero[pair];
-            sums[other - index] += flux[index] * flux[other];
-            pair += 1;
-        }
-    }
-    let mut best_lag = min_lag;
-    let mut best = f64::MIN;
-    for (offset, sum) in sums[min_lag..=max_lag].iter().enumerate() {
-        let lag = min_lag + offset;
-        let count = n - lag;
-        if count == 0 {
-            continue;
-        }
-        let correlation = *sum / count as f64;
-        if correlation > best {
-            best = correlation;
-            best_lag = lag;
-        }
-    }
-    (best_lag, best)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -282,6 +391,83 @@ mod tests {
         );
     }
 
+    /// A fractional tempo over a whole track. The grid's beat count from the
+    /// first click to the last has to land on the last click, not a few
+    /// hundred milliseconds beside it.
+    #[test]
+    fn a_fractional_tempo_stays_on_the_beat_for_six_minutes() {
+        let rate = 44_100;
+        for bpm in [123.37, 127.9, 90.25, 174.6] {
+            let (samples, beats) = bursts(rate, bpm, 0.731, 360.0);
+            let grid = estimate_grid(&samples, rate).expect("grid");
+            let period = 60.0 * rate as f64 / grid.bpm;
+            let first = beats[0];
+            let last = *beats.last().unwrap();
+            let count = ((last - first) / (60.0 * rate as f64 / bpm)).round();
+            let drift = (count * period - (last - first)).abs() / rate as f64;
+            assert!(
+                drift < 0.005,
+                "{bpm} BPM measured {} drifts {:.1} ms over {count} beats",
+                grid.bpm,
+                drift * 1_000.0
+            );
+        }
+    }
+
+    /// A short file has few beats to pin the tempo, and its edges must not
+    /// lean the estimate: hops that land exactly on every click at 120, and
+    /// a fractional tempo over twenty seconds.
+    #[test]
+    fn a_short_file_is_not_pulled_off_its_tempo() {
+        let rate = 48_000;
+        let grid = estimate_grid(&clicks(rate, 120.0, 0, 8), rate).expect("grid");
+        assert!(
+            (grid.bpm - 120.0).abs() < 0.01,
+            "8 s at 120 read {}",
+            grid.bpm
+        );
+        for bpm in [123.37, 97.5] {
+            let (samples, _) = bursts(44_100, bpm, 0.2, 20.0);
+            let grid = estimate_grid(&samples, 44_100).expect("grid");
+            assert!(
+                (grid.bpm - bpm).abs() < 0.02,
+                "20 s at {bpm} read {}",
+                grid.bpm
+            );
+        }
+    }
+
+    /// A short decaying tone at every beat, placed on the exact fractional
+    /// frame, with a quiet bed of noise under it. Returns the beat frames.
+    fn bursts(rate: u32, bpm: f64, start: f64, seconds: f64) -> (Vec<f32>, Vec<f64>) {
+        let frames = (seconds * rate as f64) as usize;
+        let mut samples: Vec<f32> = (0..frames)
+            .map(|index| ((index.wrapping_mul(2_654_435_761) >> 7) % 1_000) as f32 * 2e-5 - 0.01)
+            .collect();
+        let period = 60.0 * rate as f64 / bpm;
+        let mut beats = Vec::new();
+        let mut beat = start * rate as f64;
+        while beat < frames as f64 {
+            add_burst(&mut samples, rate, beat, 0.8);
+            beats.push(beat);
+            beat += period;
+        }
+        (samples, beats)
+    }
+
+    fn add_burst(samples: &mut [f32], rate: u32, at: f64, amp: f32) {
+        let begin = at.ceil() as usize;
+        let length = rate as usize / 25;
+        for offset in 0..length {
+            let Some(slot) = samples.get_mut(begin + offset) else {
+                break;
+            };
+            let t = (begin + offset) as f64 - at;
+            let decay = (-t / (rate as f64 * 0.008)).exp();
+            *slot += amp * (decay * (t / rate as f64 * 900.0 * std::f64::consts::TAU).sin()) as f32;
+        }
+    }
+
     #[test]
     fn silence_is_not_a_tempo() {
         let rate = 48_000;
@@ -302,9 +488,9 @@ mod tests {
             );
             let origin = start * rate as f64;
             assert!(
-                (full.origin_frame - origin).abs() < 500.0,
-                "full-file origin {} at {start}s",
-                full.origin_frame
+                (grid.origin_frame - origin).abs() < 500.0,
+                "origin {} at {start}s",
+                grid.origin_frame
             );
             same_grid(grid, full);
         }
@@ -350,20 +536,74 @@ mod tests {
         same_grid(estimate_grid(&later_fast, rate).expect("grid"), full_fast);
     }
 
+    /// A louder hit a minute in does not move the first beat there.
     #[test]
-    fn a_louder_sample_later_in_the_file_matches_the_full_file() {
+    fn a_louder_sample_later_in_the_file_keeps_the_first_beat() {
         let rate = 48_000;
         let mut samples = clicks(rate, 120.0, 0, 90);
         let at = 60 * rate as usize;
         samples[at] = 2.0;
         let full = full_file_grid(&samples, rate).expect("full file");
-        assert!((full.bpm - 120.0).abs() < 0.5, "bpm {}", full.bpm);
+        let grid = estimate_grid(&samples, rate).expect("grid");
+        same_grid(grid, full);
         assert!(
-            (full.origin_frame - at as f64).abs() < 500.0,
+            grid.origin_frame.abs() < 500.0,
             "origin {}",
-            full.origin_frame
+            grid.origin_frame
         );
-        same_grid(estimate_grid(&samples, rate).expect("grid"), full);
+    }
+
+    /// A crash before the music, louder than any beat and off the beat. The
+    /// grid starts on the first beat, and the beat at the end of the track
+    /// is still under the grid.
+    #[test]
+    fn a_sound_before_the_first_beat_does_not_start_the_grid() {
+        let rate = 44_100;
+        for (bpm, start, crash) in [(126.5, 1.2, 0.37), (93.8, 2.05, 0.6), (140.0, 0.9, 0.1)] {
+            let (mut samples, beats) = bursts(rate, bpm, start, 240.0);
+            add_burst(&mut samples, rate, crash * rate as f64, 1.0);
+            let grid = estimate_grid(&samples, rate).expect("grid");
+            let error = (grid.origin_frame - beats[0]) / rate as f64;
+            assert!(
+                error.abs() < 0.003,
+                "{bpm} BPM: first beat at {:.4}s, expected {start}s",
+                grid.origin_frame / rate as f64
+            );
+            let period = 60.0 * rate as f64 / grid.bpm;
+            let last = *beats.last().unwrap();
+            let count = ((last - grid.origin_frame) / period).round();
+            let end = (grid.origin_frame + count * period - last) / rate as f64;
+            assert!(
+                end.abs() < 0.005,
+                "{bpm} BPM: grid is {:.1} ms off the last beat",
+                end * 1_000.0
+            );
+        }
+    }
+
+    /// Beats on the even eighths with louder hits on the odd ones in the
+    /// first bars only. The phase comes from the whole track, so the grid
+    /// sits on the beat and not on the early off-beat hits.
+    #[test]
+    fn an_off_beat_intro_does_not_set_the_phase() {
+        let rate = 44_100;
+        let bpm = 124.0;
+        let period = 60.0 * rate as f64 / bpm;
+        let (mut samples, beats) = bursts(rate, bpm, 4.0, 180.0);
+        for index in 0..8 {
+            let at = 4.0 * rate as f64 - period * 0.5 - index as f64 * period;
+            if at > 0.0 {
+                add_burst(&mut samples, rate, at, 1.0);
+            }
+        }
+        let grid = estimate_grid(&samples, rate).expect("grid");
+        let offset = ((grid.origin_frame - beats[0]) / period).rem_euclid(1.0);
+        let offset = offset.min(1.0 - offset) * period / rate as f64;
+        assert!(
+            offset < 0.003,
+            "grid is {:.1} ms off the beat",
+            offset * 1_000.0
+        );
     }
 
     /// The nested lag walk over this file is the slow full-file estimate.
@@ -406,18 +646,15 @@ mod tests {
         same_grid(estimate_grid(&samples, rate).expect("grid"), full);
     }
 
+    /// The lag walk's tempo is whole hops, so the refined tempo is within
+    /// half a BPM of it. The walk's first beat is the first loud sound, which
+    /// is the old placement, so only the tempo is compared.
     fn same_grid(grid: EstimatedGrid, full: EstimatedGrid) {
         assert!(
             (grid.bpm - full.bpm).abs() < 0.5,
             "bpm {} full {}",
             grid.bpm,
             full.bpm
-        );
-        assert!(
-            (grid.origin_frame - full.origin_frame).abs() < 500.0,
-            "origin {} full {}",
-            grid.origin_frame,
-            full.origin_frame
         );
     }
 
