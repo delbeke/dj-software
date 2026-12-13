@@ -98,6 +98,44 @@ HID (`hid.rs`) is whole input reports, `incomingData` / `sendOutputReport`, matc
 | Jog / scratch | Engine-side: `jog` integrates, `scratch2` replaces rate | Same control names, so Mixxx scripts call the same scratch API |
 | Soft takeover | XML option and `engine.softTakeover` | Reimplemented in the host |
 
+## Shift on the DDJ-FLX4
+
+Recorded with `dj-host listen --port FLX4` in December 2026, after shift plus the platter seek kept failing to start.
+
+### Hardware shift
+
+There are two kinds of shift. A software shift is a modifier: the button sends its own note, and the mapping changes what the next message means. A hardware shift is done by the controller: while shift is held, the other controls send different numbers.
+
+The FLX4 does both. Shift is note 63 on the deck's channel (1 or 2), and while it is held most controls send another number. The mapping first treated shift as a software modifier only. Every shifted platter message was unbound, so the seek only began after shift was released.
+
+| Control | Plain | Shift held |
+|---|---|---|
+| Platter top, touch | note 54 | note 103 |
+| Platter top, turn | CC 34 | CC 41 |
+| Outer ring, turn | CC 33 | not recorded |
+| 4 BEAT | note 77 | note 80 |
+
+### The touch handover
+
+The two touch notes behave like two buttons, and the controller does not always release one before pressing the other:
+
+- Shift, then touch: `63 on, 103 on, CC 41…, 103 off, 63 off`. This one is clean.
+- Touch, then shift: `54 on, 63 on, 103 on, CC 41…, 63 off, CC 34…, 54 off`. The `103 off` arrived later, after the platter was already free.
+- Shift released during a shifted touch: `103 on, CC 41…, 63 off, 54 on, CC 34…, 54 off`. No `103 off` was sent.
+
+`crates/controllers/src/map.rs` handles this with three rules. The touch note that changed last decides whether the platter is held. A release while the platter is already free does nothing. A seek only runs while a finger is down, because the engine stays silent until the release. A row marked `search = true` is the copy of a control that only arrives while shift is held. The test `flx4_hardware_shift_seeks_and_always_lets_go` replays the three sequences above.
+
+### Binding a shifted control next time
+
+1. Look up the shifted number. Use Pioneer's MIDI message list for the controller, or another project's mapping read as a reference. If the shifted number differs from the plain one, the controller shifts in hardware.
+2. Bind the shifted number as its own row. Do not test the shift flag for a control the controller already renumbers. The software flag is for controllers that send the same number with or without shift.
+3. Record the gesture with `dj-host listen`, pressing in both orders: shift first, and the control first. Release shift in the middle of a held gesture too. Documentation lists the numbers but not the handover.
+4. If the control is held (a touch or a pad), check that every possible order ends released. Add an offline test that replays the recorded sequence.
+
+### Sources
+
+MIDI message numbers come from the hardware vendor, so the numbers themselves can be taken from Pioneer's documentation, public references, or another project's mapping file. When a file is under a more restrictive licence, take only the numbers. Do not copy the file, its scripts, or its comments, and write our own rows. The Mixxx FLX4 mapping (`vendor/mixxx/res/controllers/Pioneer-DDJ-FLX4.midi.xml`) lists 103 and 41 as the shifted touch and turn. It does not describe the handover above.
+
 ## What we should take
 
 - One control table, addressed by group and name, lock-free for the callback. UI, tests, MIDI, and a future remote all write that table. Do not give hardware a back door into the deck.

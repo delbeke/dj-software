@@ -150,7 +150,7 @@ The first controller is the Pioneer DDJ-FLX4. It is a two-deck USB MIDI controll
 
 A mapping is data: a hardware message in, a control write out, and the reverse for LEDs. Jog touch, jog turn, and jog nudge stay three different gestures. The engine decides the rate ([08-controllers](research/08-controllers.md)). Soft takeover applies when a physical fader and the engine disagree.
 
-We write our own FLX4 map by reading the device. We do not copy Mixxx's or openDJ's mapping files. Those files are GPL. The control names can look familiar (`play`, `loop_in`, a beat-loop size) because that is a good vocabulary, not because we import their table.
+We write our own FLX4 map and check it on the device. The message numbers come from the vendor, so they can be looked up in Pioneer's documentation or in another project's mapping. We do not copy Mixxx's or openDJ's mapping files, which are GPL. The control names can look familiar (`play`, `loop_in`, a beat-loop size) because that is a good vocabulary, not because we import their table.
 
 The engine does not mention "FLX4". It mentions controls. Which device is plugged in is config, with the FLX4 as the default match when that USB device is present.
 

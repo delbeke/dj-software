@@ -107,6 +107,48 @@ fn a_cue_stores_the_playhead_and_a_late_press_waits() {
         "the cue should land on the beat, position {}",
         deck.position_frames()
     );
+    assert!(deck.is_playing(), "a hot cue keeps the deck playing");
+}
+
+#[test]
+fn the_cue_button_returns_and_pauses_when_the_jump_lands() {
+    let rate = 48_000;
+    let mut deck = Deck::new();
+    deck.load(tone(440.0, rate, rate * 2));
+    deck.set_grid(Some(grid(120.0)));
+    deck.seek_frames(1_234.0);
+    deck.apply(Command::SetCue(CueSlot::Main));
+
+    deck.seek_frames(1_000.0);
+    deck.play();
+    deck.apply(Command::ReturnToCue);
+    assert!(
+        (deck.position_frames() - 1_234.0).abs() < 1e-6,
+        "an early press returns at once"
+    );
+    assert!(!deck.is_playing(), "an early press pauses on the cue");
+
+    deck.seek_frames(18_000.0);
+    deck.play();
+    deck.apply(Command::ReturnToCue);
+    assert!(
+        (deck.position_frames() - 18_000.0).abs() < 1e-6,
+        "a press in the second half must not seek yet"
+    );
+    assert!(deck.is_playing(), "the rest of the division still plays");
+
+    let mut early = vec![[0.0; 2]; 3_000];
+    deck.process(&mut early, rate);
+    assert!(deck.is_playing());
+
+    let mut rest = vec![[0.0; 2]; 3_001];
+    deck.process(&mut rest, rate);
+    assert!(
+        (deck.position_frames() - 1_234.0).abs() < 2.0,
+        "the cue should land, position {}",
+        deck.position_frames()
+    );
+    assert!(!deck.is_playing(), "the deck pauses once the cue lands");
 }
 
 #[test]
@@ -559,6 +601,78 @@ fn sync_locks_double_time_once_then_bends() {
         (nudged - 1_050.0).abs() < 5.0,
         "nudge should be five percent with sync standing aside, moved {nudged}"
     );
+    assert!(
+        !engine.deck(1).unwrap().is_following(),
+        "a nudge on a playing deck turns sync off"
+    );
+}
+
+/// Two decks at 120 BPM, both playing, deck 1 synced to deck 0.
+fn synced_pair(rate: u32) -> Engine {
+    let mut engine = Engine::new(rate);
+    let audio = tone(220.0, rate, rate * 20);
+    engine.deck_mut(0).unwrap().load(audio.clone());
+    engine.deck_mut(1).unwrap().load(audio);
+    engine.deck_mut(0).unwrap().set_grid(Some(grid(120.0)));
+    engine.deck_mut(1).unwrap().set_grid(Some(grid(120.0)));
+    engine.deck_mut(0).unwrap().play();
+    engine.deck_mut(1).unwrap().play();
+    engine.set_master(Some(0));
+    engine.apply(1, Command::Sync);
+    assert!(engine.deck(1).unwrap().is_following());
+    engine
+}
+
+/// Deck 1 against deck 0, in beats.
+fn gap_in_beats(engine: &Engine, rate: u32) -> f64 {
+    let beat = rate as f64 * 60.0 / 120.0;
+    let gap = engine.deck(1).unwrap().position_frames() - engine.deck(0).unwrap().position_frames();
+    gap / beat
+}
+
+#[test]
+fn a_nudge_turns_sync_off_and_the_release_keeps_the_new_phase() {
+    let rate = 48_000u32;
+    let mut engine = synced_pair(rate);
+    let mut buffer = vec![[0.0; 2]; 256];
+    engine.process(&mut buffer);
+    let locked = gap_in_beats(&engine, rate);
+
+    engine.apply(1, Command::Nudge(0.03));
+    for _ in 0..(rate as usize / 256) {
+        engine.process(&mut buffer);
+    }
+    engine.apply(1, Command::NudgeRelease);
+    let bent = gap_in_beats(&engine, rate);
+    assert!(
+        (bent - locked).abs() > 0.03,
+        "the nudge should move the phase"
+    );
+    assert!(!engine.deck(1).unwrap().is_following());
+
+    for _ in 0..(rate as usize * 4 / 256) {
+        engine.process(&mut buffer);
+    }
+    let kept = gap_in_beats(&engine, rate);
+    assert!(
+        (kept - bent).abs() < 1e-6,
+        "sync pulled the phase back from {bent} to {kept}"
+    );
+}
+
+#[test]
+fn a_jog_on_a_playing_deck_turns_sync_off() {
+    let mut engine = synced_pair(48_000);
+    engine.apply(1, Command::Jog(0.02));
+    assert!(!engine.deck(1).unwrap().is_following());
+}
+
+#[test]
+fn a_scrub_on_a_paused_deck_keeps_sync() {
+    let mut engine = synced_pair(48_000);
+    engine.apply(1, Command::Pause);
+    engine.apply(1, Command::Jog(0.5));
+    assert!(engine.deck(1).unwrap().is_following());
 }
 
 #[test]

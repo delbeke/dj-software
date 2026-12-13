@@ -273,6 +273,13 @@ impl Engine {
                 self.decks[deck].apply(Command::Pause);
             }
             Command::JumpCue(slot) => self.jump_cue(deck, slot),
+            Command::ReturnToCue => {
+                if self.decks[deck].cue(CueSlot::Main).is_none() {
+                    return;
+                }
+                self.pending_plays[deck] = None;
+                self.return_to_cue(deck);
+            }
             Command::SetQuantize(quantize) => self.set_quantize(quantize),
             other => self.decks[deck].apply(other),
         }
@@ -479,6 +486,15 @@ impl Engine {
         target = self.slide_onto_master(deck, target);
         let snap = self.decks[deck].quantize().cue_jump;
         self.decks[deck].jump_to(target, snap);
+    }
+
+    fn return_to_cue(&mut self, deck: usize) {
+        let Some(mut target) = self.decks[deck].cue(CueSlot::Main) else {
+            return;
+        };
+        target = self.slide_onto_master(deck, target);
+        let snap = self.decks[deck].quantize().cue_jump;
+        self.decks[deck].jump_then_pause(target, snap);
     }
 
     /// Move a landing by at most half a division so it shares the master's phase.

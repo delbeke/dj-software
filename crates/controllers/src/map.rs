@@ -50,6 +50,14 @@ struct Bind {
     /// Scratch rate for one jog tick. A free wheel on a playing deck bends by
     /// a quarter of this. Omitted in the file means [`DEFAULT_JOG_SCALE`].
     scale: f64,
+    /// Extra factor while this deck's shift button is held. `1` leaves the
+    /// wheel on the fading scratch or nudge. Above 1, that wheel seeks in
+    /// silence: each tick moves this many times further. Lifting the platter
+    /// lets a playing deck play on and leaves a paused deck paused.
+    fast: f64,
+    /// The controller sends this number only while its own shift is held.
+    /// A touch starts the silent seek and a turn seeks at `scale * fast`.
+    search: bool,
     /// Note jog: each press is this many ticks. Relative CC ignores it.
     sign: i32,
     ticks: TickMode,
@@ -94,6 +102,7 @@ enum Action {
     Level,
     JogTouch,
     JogTicks,
+    Shift,
     HotCue,
     HeadphoneCue,
 }
@@ -123,6 +132,13 @@ struct FileBind {
     range: Option<f64>,
     #[serde(default)]
     scale: Option<f64>,
+    /// Multiplier for `scale` while shift is held. Omitted means `1`.
+    #[serde(default)]
+    fast: Option<f64>,
+    /// The shifted copy of a platter touch or turn, for controllers that
+    /// shift in hardware.
+    #[serde(default)]
+    search: bool,
     #[serde(default)]
     sign: Option<i32>,
     /// `offset` or `center`. Jog wheels that step away from 64 use `center`.
@@ -185,7 +201,7 @@ impl FileBind {
             None => 0,
         };
         let edge = match self.edge.as_deref() {
-            None if matches!(action, Action::JogTouch) => Edge::Change,
+            None if matches!(action, Action::JogTouch | Action::Shift) => Edge::Change,
             None => Edge::Press,
             Some("press") => Edge::Press,
             Some("release") => Edge::Release,
@@ -199,6 +215,12 @@ impl FileBind {
         };
         if self.fine.is_some_and(|fine| fine > 127) {
             return Err("fine controller number must be 0..=127".into());
+        }
+        if self.search && !matches!(action, Action::JogTouch | Action::JogTicks) {
+            return Err(format!(
+                "search only applies to jog-touch and jog-ticks, not {}",
+                self.action
+            ));
         }
         let slot = match (&action, self.slot) {
             (Action::HotCue, Some(slot)) if (1..=8).contains(&slot) => slot - 1,
@@ -215,6 +237,8 @@ impl FileBind {
             invert: self.invert,
             range: self.range.unwrap_or(0.08),
             scale: self.scale.unwrap_or(DEFAULT_JOG_SCALE),
+            fast: self.fast.unwrap_or(1.0),
+            search: self.search,
             sign: self.sign.unwrap_or(1),
             ticks,
             fine: self.fine,
@@ -238,6 +262,7 @@ impl Action {
             "level" => Self::Level,
             "jog-touch" => Self::JogTouch,
             "jog-ticks" => Self::JogTicks,
+            "shift" => Self::Shift,
             "hot-cue" => Self::HotCue,
             "headphone-cue" => Self::HeadphoneCue,
             other => return Err(format!("unknown action \"{other}\"")),
@@ -253,12 +278,15 @@ struct Now<'a, P, T, G, C> {
     crossfader: f64,
 }
 
-/// Mapping state that lives across messages: which platters are held, and
-/// which faders have caught the engine.
+/// Mapping state that lives across messages: which platters are held, which
+/// shift buttons are down, and which faders have caught the engine.
 #[derive(Debug)]
 pub struct Session {
     map: Map,
     touch: Vec<bool>,
+    shift: Vec<bool>,
+    /// Silent seek, from shift plus the platter until the platter is released.
+    search: Vec<bool>,
     takeover: Vec<Takeover>,
     /// Last high and low bytes of each 14-bit fader.
     high: Vec<u8>,
@@ -272,6 +300,8 @@ impl Session {
         Self {
             map,
             touch: vec![false; 4],
+            shift: vec![false; 4],
+            search: vec![false; 4],
             takeover,
             high: vec![64; count],
             low: vec![0; count],
@@ -344,7 +374,7 @@ impl Session {
             Edge::Release => !pressed,
             Edge::Change => true,
         };
-        if !edge_ok && !matches!(bind.action, Action::JogTouch) {
+        if !edge_ok && !matches!(bind.action, Action::JogTouch | Action::Shift) {
             return None;
         }
 
@@ -353,7 +383,7 @@ impl Session {
             Action::Play if (now.playing)(deck) => Command::Pause,
             Action::Play => Command::Play,
             Action::HeadphoneCue => Command::SetHeadphoneCue(!(now.headphone_cue)(deck)),
-            Action::Cue if (now.playing)(deck) => Command::JumpCue(CueSlot::Main),
+            Action::Cue if (now.playing)(deck) => Command::ReturnToCue,
             Action::Cue => Command::SetCue(CueSlot::Main),
             Action::HotCue if (now.playing)(deck) => Command::JumpCue(CueSlot::Hot(bind.slot)),
             Action::HotCue => Command::SetCue(CueSlot::Hot(bind.slot)),
@@ -363,16 +393,40 @@ impl Session {
             Action::LoopOut => Command::LoopOut,
             Action::LoopExit => Command::ClearLoop,
             Action::JogTouch => {
+                // A hardware shift gives one platter two touch notes. Holding
+                // shift mid-touch presses the shifted note without releasing
+                // the plain one, and the shifted release can arrive after the
+                // platter is already free. The last note decides, and a
+                // release of a free platter does nothing.
                 self.touch_mut(deck);
+                let was_touched = self.touched(deck);
                 self.touch[deck as usize] = pressed;
-                return Some(Output::Deck {
-                    deck,
-                    command: if pressed {
-                        Command::Scratch(0.0)
-                    } else {
-                        Command::ScratchRelease
-                    },
-                });
+                let command = if pressed && (bind.search || self.shifted(deck)) {
+                    self.set_search(deck, true);
+                    Command::Search
+                } else if pressed && was_touched && self.searching(deck) {
+                    return None;
+                } else if pressed {
+                    Command::Scratch(0.0)
+                } else if was_touched {
+                    self.set_search(deck, false);
+                    Command::ScratchRelease
+                } else {
+                    return None;
+                };
+                return Some(Output::Deck { deck, command });
+            }
+            Action::Shift => {
+                self.flag_mut(deck, true);
+                self.shift[deck as usize] = pressed;
+                if pressed && self.touched(deck) {
+                    self.set_search(deck, true);
+                    return Some(Output::Deck {
+                        deck,
+                        command: Command::Search,
+                    });
+                }
+                return None;
             }
             Action::JogTicks => {
                 let ticks = match message {
@@ -386,12 +440,22 @@ impl Session {
                 if ticks == 0 {
                     return None;
                 }
-                let rate = ticks as f64 * bind.scale;
+                let mut rate = ticks as f64 * bind.scale;
+                // Shift plus the platter top seeks in silence. The seek lasts
+                // until the finger lifts, even if shift is released first.
                 // Touch scratches. A free wheel while playing is a nudge, a
                 // quarter of the scratch rate for the same movement. A free
                 // wheel while paused scrubs at the wheel speed and fades, so
-                // the platter is not left held when the wheel stops.
-                let command = if self.touched(deck) {
+                // the platter is not left held when the wheel stops. A seek
+                // needs the finger down: the engine stays silent until the
+                // release.
+                let seek = bind.search
+                    || (bind.fast > 1.0 && (self.shifted(deck) || self.searching(deck)));
+                let command = if seek && self.touched(deck) {
+                    rate *= bind.fast;
+                    self.set_search(deck, true);
+                    Command::Scan(rate)
+                } else if self.touched(deck) {
                     Command::Scratch(rate)
                 } else if (now.playing)(deck) {
                     Command::Jog(rate * 0.25)
@@ -467,8 +531,28 @@ impl Session {
     }
 
     fn touch_mut(&mut self, deck: u8) {
-        if deck as usize >= self.touch.len() {
-            self.touch.resize(deck as usize + 1, false);
+        self.flag_mut(deck, false);
+    }
+
+    fn shifted(&self, deck: u8) -> bool {
+        self.shift.get(deck as usize).copied().unwrap_or(false)
+    }
+
+    fn searching(&self, deck: u8) -> bool {
+        self.search.get(deck as usize).copied().unwrap_or(false)
+    }
+
+    fn set_search(&mut self, deck: u8, on: bool) {
+        if deck as usize >= self.search.len() {
+            self.search.resize(deck as usize + 1, false);
+        }
+        self.search[deck as usize] = on;
+    }
+
+    fn flag_mut(&mut self, deck: u8, shift: bool) {
+        let flags = if shift { &mut self.shift } else { &mut self.touch };
+        if deck as usize >= flags.len() {
+            flags.resize(deck as usize + 1, false);
         }
     }
 }
@@ -925,10 +1009,10 @@ range = 0.08
 
     #[test]
     fn one_flx4_tick_moves_further_than_the_old_scale() {
-        let scratch = flx4_tick(0, 34, true);
-        let bend = flx4_tick(0, 33, false);
-        assert_eq!(scratch, flx4_tick(1, 34, true), "both platters");
-        assert_eq!(bend, flx4_tick(1, 33, false), "both rings");
+        let scratch = flx4_tick(0, 34, true, false);
+        let bend = flx4_tick(0, 33, false, false);
+        assert_eq!(scratch, flx4_tick(1, 34, true, false), "both platters");
+        assert_eq!(bend, flx4_tick(1, 33, false, false), "both rings");
         assert!(
             matches!(scratch, Command::Scratch(rate) if rate > OLD_JOG_SCALE),
             "a platter tick should scratch harder, got {scratch:?}"
@@ -956,12 +1040,301 @@ range = 0.08
         );
     }
 
-    /// One clockwise step. Channel 0 is the left deck. Controller 34 is the
-    /// platter top and 33 is the outer ring, the bindings already in the map.
-    fn flx4_tick(channel: u8, number: u8, touched: bool) -> Command {
+    #[test]
+    fn shift_makes_the_platter_top_ten_times_faster_and_leaves_the_ring() {
+        let plain = flx4_tick(0, 34, true, false);
+        let fast = flx4_tick(0, 34, true, true);
+        let Command::Scratch(plain_rate) = plain else {
+            panic!("platter top should scratch, got {plain:?}");
+        };
+        let Command::Scan(fast_rate) = fast else {
+            panic!("shifted platter top should seek, got {fast:?}");
+        };
+        assert!(
+            (fast_rate - plain_rate * 10.0).abs() < 1e-9,
+            "shift should be ten times {plain_rate}, got {fast_rate}"
+        );
+        assert_eq!(
+            flx4_tick(0, 33, false, false),
+            flx4_tick(0, 33, false, true),
+            "the outer ring ignores shift"
+        );
+        assert_eq!(
+            flx4_tick(1, 34, true, true),
+            flx4_tick(0, 34, true, true),
+            "both platter tops"
+        );
+
         let mut session = Session::new(
             Map::parse(include_str!("../../../mappings/ddj-flx4.toml")).expect("flx4 map"),
         );
+        session.handle(
+            MidiMessage::Note {
+                channel: 0,
+                note: 54,
+                velocity: 127,
+            },
+            |_| true,
+            |_| 1.0,
+            |_| 1.0,
+            |_| false,
+            0.5,
+        );
+        session.handle(
+            MidiMessage::Note {
+                channel: 1,
+                note: 63,
+                velocity: 127,
+            },
+            |_| true,
+            |_| 1.0,
+            |_| 1.0,
+            |_| false,
+            0.5,
+        );
+        let other = session.handle(
+            MidiMessage::Control {
+                channel: 0,
+                number: 34,
+                value: 65,
+            },
+            |_| true,
+            |_| 1.0,
+            |_| 1.0,
+            |_| false,
+            0.5,
+        );
+        assert_eq!(
+            other,
+            vec![Output::Deck {
+                deck: 0,
+                command: plain
+            }],
+            "the other deck's shift does not speed this platter"
+        );
+
+        let mut seeking = Session::new(
+            Map::parse(include_str!("../../../mappings/ddj-flx4.toml")).expect("flx4 map"),
+        );
+        let mut hold = |message| {
+            seeking.handle(message, |_| false, |_| 1.0, |_| 1.0, |_| false, 0.5)
+        };
+        hold(MidiMessage::Note {
+            channel: 0,
+            note: 54,
+            velocity: 127,
+        });
+        assert_eq!(
+            hold(MidiMessage::Note {
+                channel: 0,
+                note: 63,
+                velocity: 127,
+            }),
+            vec![Output::Deck {
+                deck: 0,
+                command: Command::Search
+            }],
+            "shift while the platter is held starts the silent seek"
+        );
+        hold(MidiMessage::Note {
+            channel: 0,
+            note: 63,
+            velocity: 0,
+        });
+        assert_eq!(
+            hold(MidiMessage::Control {
+                channel: 0,
+                number: 34,
+                value: 65,
+            }),
+            vec![Output::Deck {
+                deck: 0,
+                command: fast
+            }],
+            "the seek continues after shift is released"
+        );
+        assert_eq!(
+            hold(MidiMessage::Note {
+                channel: 0,
+                note: 54,
+                velocity: 0,
+            }),
+            vec![Output::Deck {
+                deck: 0,
+                command: Command::ScratchRelease
+            }]
+        );
+    }
+
+    /// Sequences recorded from the FLX4 with `dj-host listen`. Shift is note
+    /// 63, the touch is note 54 or, while shift is held, note 103. The platter
+    /// top turns on CC 34 or, while shift is held, CC 41.
+    #[test]
+    fn flx4_hardware_shift_seeks_and_always_lets_go() {
+        fn note(channel: u8, note: u8, velocity: u8) -> MidiMessage {
+            MidiMessage::Note {
+                channel,
+                note,
+                velocity,
+            }
+        }
+        fn turn(channel: u8, number: u8, value: u8) -> MidiMessage {
+            MidiMessage::Control {
+                channel,
+                number,
+                value,
+            }
+        }
+        fn replay(messages: &[MidiMessage]) -> Vec<Command> {
+            let mut session = Session::new(
+                Map::parse(include_str!("../../../mappings/ddj-flx4.toml")).expect("flx4 map"),
+            );
+            let mut commands = Vec::new();
+            for message in messages {
+                for output in session.handle(*message, |_| true, |_| 1.0, |_| 1.0, |_| false, 0.5) {
+                    let Output::Deck { deck, command } = output else {
+                        panic!("a platter only drives its deck, got {output:?}");
+                    };
+                    assert_eq!(deck, message.channel());
+                    commands.push(command);
+                }
+            }
+            commands
+        }
+        let seek = Command::Scan(0.16 * 10.0);
+
+        for channel in [0, 1] {
+            assert_eq!(
+                replay(&[
+                    note(channel, 63, 127),
+                    note(channel, 103, 127),
+                    turn(channel, 41, 65),
+                    note(channel, 103, 0),
+                    note(channel, 63, 0),
+                ]),
+                vec![Command::Search, seek, Command::ScratchRelease],
+                "shift, then touch and turn"
+            );
+        }
+
+        assert_eq!(
+            replay(&[
+                note(0, 54, 127),
+                turn(0, 34, 65),
+                note(0, 63, 127),
+                note(0, 103, 127),
+                turn(0, 41, 65),
+                note(0, 63, 0),
+                turn(0, 34, 65),
+                note(0, 54, 0),
+                note(0, 103, 0),
+                note(0, 54, 127),
+                turn(0, 34, 65),
+            ]),
+            vec![
+                Command::Scratch(0.0),
+                Command::Scratch(0.16),
+                Command::Search,
+                Command::Search,
+                seek,
+                seek,
+                Command::ScratchRelease,
+                Command::Scratch(0.0),
+                Command::Scratch(0.16),
+            ],
+            "touch, then shift; the late 103 release does not drop the next touch"
+        );
+
+        assert_eq!(
+            replay(&[
+                note(0, 63, 127),
+                note(0, 103, 127),
+                turn(0, 41, 65),
+                note(0, 63, 0),
+                note(0, 54, 127),
+                turn(0, 34, 65),
+                note(0, 54, 0),
+                note(0, 54, 127),
+                turn(0, 34, 65),
+            ]),
+            vec![
+                Command::Search,
+                seek,
+                seek,
+                Command::ScratchRelease,
+                Command::Scratch(0.0),
+                Command::Scratch(0.16),
+            ],
+            "shift released mid-seek hands the touch to 54 without a 103 release"
+        );
+    }
+
+    #[test]
+    fn a_playing_cue_returns_and_a_paused_cue_stores() {
+        let mut session = Session::new(
+            Map::parse(include_str!("../../../mappings/ddj-flx4.toml")).expect("flx4 map"),
+        );
+        let playing = session.handle(
+            MidiMessage::Note {
+                channel: 0,
+                note: 12,
+                velocity: 127,
+            },
+            |_| true,
+            |_| 1.0,
+            |_| 1.0,
+            |_| false,
+            0.5,
+        );
+        assert_eq!(
+            playing,
+            vec![Output::Deck {
+                deck: 0,
+                command: Command::ReturnToCue
+            }]
+        );
+        let paused = session.handle(
+            MidiMessage::Note {
+                channel: 0,
+                note: 12,
+                velocity: 127,
+            },
+            |_| false,
+            |_| 1.0,
+            |_| 1.0,
+            |_| false,
+            0.5,
+        );
+        assert_eq!(
+            paused,
+            vec![Output::Deck {
+                deck: 0,
+                command: Command::SetCue(CueSlot::Main)
+            }]
+        );
+    }
+
+    /// One clockwise step. Channel 0 is the left deck. Controller 34 is the
+    /// platter top and 33 is the outer ring, the bindings already in the map.
+    fn flx4_tick(channel: u8, number: u8, touched: bool, shift: bool) -> Command {
+        let mut session = Session::new(
+            Map::parse(include_str!("../../../mappings/ddj-flx4.toml")).expect("flx4 map"),
+        );
+        if shift {
+            let held = session.handle(
+                MidiMessage::Note {
+                    channel,
+                    note: 63,
+                    velocity: 127,
+                },
+                |_| true,
+                |_| 1.0,
+                |_| 1.0,
+                |_| false,
+                0.5,
+            );
+            assert!(held.is_empty(), "shift is a modifier, got {held:?}");
+        }
         if touched {
             let down = session.handle(
                 MidiMessage::Note {
@@ -975,11 +1348,16 @@ range = 0.08
                 |_| false,
                 0.5,
             );
+            let command = if shift {
+                Command::Search
+            } else {
+                Command::Scratch(0.0)
+            };
             assert_eq!(
                 down,
                 vec![Output::Deck {
                     deck: channel,
-                    command: Command::Scratch(0.0)
+                    command
                 }]
             );
         }

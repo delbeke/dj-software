@@ -680,6 +680,110 @@ fn scratch_plays_the_record_at_the_platter_speed() {
 }
 
 #[test]
+fn a_shifted_platter_seeks_in_silence_and_plays_on_release() {
+    let rate = 48_000;
+    let mut fading = Deck::new();
+    fading.load(sine(440.0, rate, rate * 30));
+    fading.apply(Command::Scratch(0.16));
+    let mut faded = 0.0;
+    for _ in 0..100 {
+        let _ = render(&mut fading, rate / 100, rate);
+        faded = fading.position_frames();
+    }
+
+    let mut parked = Deck::new();
+    parked.load(sine(440.0, rate, rate * 30));
+    parked.apply(Command::Scratch(0.0));
+    parked.apply(Command::ScratchRelease);
+    assert!(
+        !parked.is_playing(),
+        "lifting a normal scratch leaves a paused deck paused"
+    );
+
+    let mut deck = Deck::new();
+    deck.load(sine(440.0, rate, rate * 30));
+    deck.apply(Command::Play);
+    deck.apply(Command::Search);
+    let held = render(&mut deck, 256, rate);
+    assert!(
+        held.iter().all(|sample| *sample == [0.0, 0.0]),
+        "a silent seek should not play"
+    );
+    assert!(
+        (deck.position_frames()).abs() < 1.0,
+        "holding the platter should not move the playhead"
+    );
+
+    deck.apply(Command::Scan(1.6));
+    let once = deck.position_frames();
+    assert!(
+        once > faded * 8.0 && once < faded * 12.0,
+        "one fast tick should be about ten times one fading tick: seek {once}, fade {faded}"
+    );
+    deck.apply(Command::Scan(1.6));
+    let twice = deck.position_frames();
+    assert!(
+        (twice - once * 2.0).abs() < 1.0,
+        "a second tick should continue the seek: {once} then {twice}"
+    );
+    deck.apply(Command::Scan(-0.8));
+    let landed = deck.position_frames();
+    assert!(
+        (landed - (twice - once * 0.5)).abs() < 1.0,
+        "a backward tick should seek back: {twice} then {landed}"
+    );
+
+    let during = render(&mut deck, rate / 10, rate);
+    assert!(
+        during.iter().all(|sample| *sample == [0.0, 0.0]),
+        "turning the platter should stay silent"
+    );
+    assert!(
+        (deck.position_frames() - landed).abs() < 1.0,
+        "silence should not move the playhead, at {}",
+        deck.position_frames()
+    );
+
+    deck.apply(Command::ScratchRelease);
+    assert!(
+        deck.is_playing(),
+        "lifting the platter should keep a playing deck playing"
+    );
+    let heard = render(&mut deck, rate / 10, rate);
+    assert!(
+        heard.iter().any(|sample| sample[0].abs() > 0.1),
+        "playback should be audible"
+    );
+    assert!(
+        deck.position_frames() > landed + 100.0,
+        "playback should leave the seek, at {}",
+        deck.position_frames()
+    );
+
+    let mut paused = Deck::new();
+    paused.load(sine(440.0, rate, rate * 30));
+    paused.apply(Command::Search);
+    paused.apply(Command::Scan(1.6));
+    let sought = paused.position_frames();
+    assert!(sought > 0.0, "the seek should move a paused deck");
+    paused.apply(Command::ScratchRelease);
+    assert!(
+        !paused.is_playing(),
+        "a seek on a paused deck leaves it paused"
+    );
+    let after = render(&mut paused, rate / 10, rate);
+    assert!(
+        after.iter().all(|sample| *sample == [0.0, 0.0]),
+        "a paused deck stays silent after the seek"
+    );
+    assert!(
+        (paused.position_frames() - sought).abs() < 1.0,
+        "a paused deck stays where the seek landed, at {}",
+        paused.position_frames()
+    );
+}
+
+#[test]
 fn a_jog_tick_fades_back_to_the_fader() {
     let rate = 48_000;
     let mut deck = Deck::new();

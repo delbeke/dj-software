@@ -20,7 +20,7 @@ A commit message is one or two sentences about why the change exists. `cargo tes
 
 The project is MIT. Dependencies must stay on the allow list in [docs/stack.md](docs/stack.md) and `deny.toml`: MIT, Apache-2.0, BSD, zlib, MPL-2.0. No GPL or AGPL dependency, including Rubber Band, Essentia, and JUCE's AGPL edition.
 
-`vendor/mixxx` and `vendor/opendj` are GPL research clones. They are gitignored. Paraphrase mechanisms and cite paths. Do not copy their source, shaders, controller XML, or JavaScript mappings into this tree.
+`vendor/mixxx` and `vendor/opendj` are GPL research clones. They are gitignored. Paraphrase mechanisms and cite paths. Do not copy their source, shaders, controller XML, or JavaScript mappings into this tree. Reading a MIDI message number from their mapping files is fine.
 
 ## Engine
 
@@ -48,4 +48,8 @@ When a file under a library root is played, the host copies the stored grid and 
 
 ## What is not built yet
 
-[docs/roadmap.md](docs/roadmap.md) is the order of work. Tick an item when its commit is on `master`, and add an item there when new work comes up. Do not start the next block unless asked. The DDJ-FLX4 map is in. The SQLite library is in. The screen is in. The next block is the mixer and the FLX4 outputs, starting with the master cue so the headphones play the master sum. The lighting OSC feed is last. The screen does not open the database or the sound card: the host serves the catalogue on localhost, loads a chosen file onto a deck, and publishes that deck's position and speed. The screen does not draw a play button or a fake mixer. Mappings are written from the hardware, not from the vendor trees.
+[docs/roadmap.md](docs/roadmap.md) is the order of work. Tick an item when its commit is on `master`, and add an item there when new work comes up. Do not start the next block unless asked. The DDJ-FLX4 map is in. The SQLite library is in. The screen is in. The next block is the mixer and the FLX4 outputs, starting with the master cue so the headphones play the master sum. The lighting OSC feed is last. The screen does not open the database or the sound card: the host serves the catalogue on localhost, loads a chosen file onto a deck, and publishes that deck's position and speed. The screen does not draw a play button or a fake mixer.
+
+## Controller mappings
+
+MIDI message numbers come from the hardware vendor, so they can be looked up in vendor MIDI documentation, public references, or another project's mapping file, including GPL ones. Take the numbers only. Write our own rows and comments, and respect the licence of whatever you read. Then confirm the behaviour with `dj-host listen`, because documentation lists numbers and not the order of messages. Before binding anything that uses shift, read the FLX4 shift section in [docs/research/08-controllers.md](docs/research/08-controllers.md#shift-on-the-ddj-flx4). The FLX4 shifts in hardware: a shifted control sends a different number, which needs its own row.

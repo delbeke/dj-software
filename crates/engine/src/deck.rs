@@ -18,6 +18,11 @@ const LOOP_FADE_SECONDS: f64 = 0.006;
 const STRETCH_MIN: f64 = 0.25;
 const STRETCH_MAX: f64 = 4.0;
 
+/// Scratch and jog speeds fall off with this time constant, in seconds.
+/// A fast platter seek moves by the distance one such fade would cover,
+/// so one tick is that far and the playhead then stays put.
+const GESTURE_TAU: f64 = 0.05;
+
 const HOT_CUES: usize = 8;
 
 /// The out point a loop join is already blending from.
@@ -42,6 +47,8 @@ struct Scheduled {
 #[derive(Debug, Clone, Copy)]
 enum ScheduledAction {
     Jump(f64),
+    /// Seek to the cue, then stop. The wait is the same as [`ScheduledAction::Jump`].
+    JumpThenPause(f64),
     StoreCue(CueSlot),
     BeatJump(f64),
 }
@@ -64,6 +71,9 @@ pub struct Deck {
     jog: f64,
     /// Platter scratch. Replaces the fader while the hand is down.
     scratch: Option<f64>,
+    /// Shift plus the platter. The playhead moves by seeks and the deck stays
+    /// silent until the platter is released. Playing or paused is untouched.
+    searching: bool,
     playing: bool,
     key_lock: bool,
     key: KeyLock,
@@ -110,6 +120,7 @@ impl Deck {
             nudge: None,
             jog: 0.0,
             scratch: None,
+            searching: false,
             playing: false,
             key_lock: false,
             key: KeyLock::new(),
@@ -197,6 +208,7 @@ impl Deck {
             Command::SetKeyLock(enabled) => self.set_key_lock(enabled),
             Command::SetCue(slot) => self.set_cue(slot),
             Command::JumpCue(slot) => self.jump_cue(slot),
+            Command::ReturnToCue => self.return_to_cue(),
             Command::ClearCue(slot) => self.clear_cue(slot),
             Command::LoopIn => self.loop_in(),
             Command::LoopOut => self.loop_out(),
@@ -215,19 +227,34 @@ impl Deck {
             Command::Nudge(amount) => {
                 if amount.is_finite() {
                     self.nudge = Some(amount);
+                    self.drop_sync_for_bend(amount);
                 }
             }
             Command::NudgeRelease => self.nudge = None,
             Command::Jog(amount) => {
                 if amount.is_finite() {
                     self.jog = amount;
+                    self.drop_sync_for_bend(amount);
                 }
             }
             Command::Scratch(rate) => {
                 self.scratch = Some(if rate.is_finite() { rate } else { 0.0 });
                 self.key.reset();
             }
-            Command::ScratchRelease => self.scratch = None,
+            Command::ScratchRelease => {
+                // A silent seek never changes `playing`, so the deck goes
+                // back to what it was doing before the platter was held.
+                self.scratch = None;
+                self.searching = false;
+                self.jog = 0.0;
+            }
+            Command::Search => {
+                self.searching = true;
+                self.scratch = Some(0.0);
+                self.jog = 0.0;
+                self.key.reset();
+            }
+            Command::Scan(rate) => self.scan(rate),
             Command::SetEq(band, gain) => self.set_eq(band, gain),
             Command::SetFilter(position) => self.set_filter(position),
             Command::SetMaster
@@ -327,6 +354,16 @@ impl Deck {
         }
     }
 
+    /// A pitch bend on a playing deck is the DJ taking the phase by hand.
+    /// Sync would pull it back after the release, so the bend turns sync off
+    /// and the fader keeps the matched tempo. A scrub on a paused deck leaves
+    /// sync on.
+    fn drop_sync_for_bend(&mut self, amount: f64) {
+        if self.playing && amount != 0.0 {
+            self.set_following(false);
+        }
+    }
+
     /// A hand is changing the rate: a held nudge, a jog still fading, or a
     /// touched platter. Sync does not bend while this is true.
     pub fn is_nudging(&self) -> bool {
@@ -385,6 +422,19 @@ impl Deck {
 
     pub fn quantize(&self) -> Quantize {
         self.quantize
+    }
+
+    /// One tick of a silent platter seek. `rate` is the scratch speed that
+    /// same tick would have set. The playhead moves by the distance that
+    /// speed would cover before it faded, and the deck stays silent until
+    /// the platter is released.
+    fn scan(&mut self, rate: f64) {
+        let rate = if rate.is_finite() { rate } else { 0.0 };
+        let frames = rate * GESTURE_TAU * f64::from(self.sample_rate().unwrap_or(0));
+        self.searching = true;
+        self.scratch = Some(0.0);
+        self.jog = 0.0;
+        self.seek_frames(self.position + frames);
     }
 
     /// A seek that lands outside the active loop clears it. The loop should
@@ -527,6 +577,14 @@ impl Deck {
     /// Fill `output` with the next chunk of stereo audio at `output_rate`.
     /// One frame is one `[left, right]` pair.
     pub fn process(&mut self, output: &mut [[f32; 2]], output_rate: u32) {
+        if self.searching {
+            output.fill([0.0, 0.0]);
+            self.stretching = false;
+            if output_rate != 0 {
+                self.tone.drain(output.len(), output_rate);
+            }
+            return;
+        }
         let playable = self.audio.as_ref().is_some_and(Audio::is_playable);
         if !playable {
             self.playing = false;
@@ -562,7 +620,7 @@ impl Deck {
             return;
         }
         let dt = frames as f64 / output_rate as f64;
-        let keep = (-dt / 0.05).exp();
+        let keep = (-dt / GESTURE_TAU).exp();
         self.jog *= keep;
         if self.jog.abs() < 1e-4 {
             self.jog = 0.0;
@@ -743,6 +801,10 @@ impl Deck {
     fn run(&mut self, action: ScheduledAction) {
         match action {
             ScheduledAction::Jump(target) => self.seek_frames(target),
+            ScheduledAction::JumpThenPause(target) => {
+                self.seek_frames(target);
+                self.pause();
+            }
             ScheduledAction::StoreCue(slot) => self.store_cue(slot, self.position),
             ScheduledAction::BeatJump(beats) => self.jump_beats_now(beats),
         }
@@ -843,6 +905,19 @@ impl Deck {
             return;
         };
         self.jump_to(target, self.quantize.cue_jump);
+    }
+
+    /// The cue button while the deck is playing. The landing is the main cue,
+    /// and the deck is paused once it is there. A late press still waits.
+    fn return_to_cue(&mut self) {
+        let Some(target) = self.cue(CueSlot::Main) else {
+            return;
+        };
+        self.jump_then_pause(target, self.quantize.cue_jump);
+    }
+
+    pub(crate) fn jump_then_pause(&mut self, target: f64, snap: bool) {
+        self.run_quantized(snap, ScheduledAction::JumpThenPause(target));
     }
 
     /// Jump to `target`. When `snap` is on and the press is in the second half

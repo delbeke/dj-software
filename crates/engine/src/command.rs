@@ -47,8 +47,11 @@ pub enum Command {
     /// Quantize decides *when* a late press is accepted, not a later rewrite.
     SetCue(CueSlot),
     /// Jump to the cue in `slot`. A press in the second half of the division
-    /// waits for that boundary.
+    /// waits for that boundary. The deck keeps playing.
     JumpCue(CueSlot),
+    /// Jump to the main cue and pause when that jump happens. A press in the
+    /// second half of the division still finishes the current audio first.
+    ReturnToCue,
     /// Empty `slot`. Takes effect at once, whatever the quantize setting.
     ClearCue(CueSlot),
     /// Remember a loop start at the playhead, snapped when loop-in quantize is on.
@@ -81,18 +84,32 @@ pub enum Command {
     Sync,
     SyncOff,
     /// Temporary rate offset, for example `0.02` for two percent faster.
-    /// Sync stops correcting until [`Command::NudgeRelease`].
+    /// On a playing deck this turns sync off, so the release does not bend
+    /// the phase back to the master. The fader keeps the matched tempo.
     Nudge(f64),
     NudgeRelease,
-    /// A jog tick while the platter is not held. Sync stands aside.
+    /// A jog tick while the platter is not held. On a playing deck this is a
+    /// pitch bend and turns sync off, like [`Command::Nudge`].
     /// While the deck is playing this is added to the tempo and faded out.
     /// While it is paused this is the playback rate until it fades, so the
     /// wheel scrubs and the next play uses the fader.
     Jog(f64),
     /// The platter is touched. This rate replaces the fader until
     /// [`Command::ScratchRelease`], and key lock steps out of the way.
+    /// The rate fades when the wheel stops sending ticks.
     Scratch(f64),
+    /// Lift the platter. A scratch returns to the fader and a silent seek
+    /// ([`Command::Search`]) ends. Either way a deck that was playing plays
+    /// on from the playhead, and a deck that was paused stays paused.
     ScratchRelease,
+    /// Hold the platter for a silent seek. The deck outputs nothing, and
+    /// [`Command::Scan`] moves the playhead, until [`Command::ScratchRelease`].
+    /// A playing deck then plays on from where the seek landed.
+    Search,
+    /// Move the playhead by the distance a fading scratch of this rate would
+    /// cover. Used while a silent seek is held, so the wheel can keep turning
+    /// through the track without playing the audio. Further ticks add.
+    Scan(f64),
     /// Mixer crossfader. `0` is deck 0, `1` is deck 1. The deck index is ignored.
     SetCrossfader(f32),
     /// Choose this deck as the sync leader. An index past the last deck clears

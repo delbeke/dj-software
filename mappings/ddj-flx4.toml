@@ -1,5 +1,9 @@
-# Pioneer DDJ-FLX4. Bindings are filled by reading the device with
-# `dj-host listen --port FLX4`. They are not copied from another project.
+# Pioneer DDJ-FLX4. Message numbers come from the vendor, so they may be looked
+# up in Pioneer's documentation or another mapping. Each row is confirmed on the
+# device with `dj-host listen --port FLX4`, and the rows are written here, not
+# copied. Shift is done in hardware: while it is held, most controls send a
+# different number, and that number needs its own row (see
+# docs/research/08-controllers.md, "Shift on the DDJ-FLX4").
 #
 # A row looks like this. Channel and deck are numbered from 1.
 #
@@ -9,11 +13,14 @@
 # number = 11
 # deck = 1             # omit for the crossfader
 # action = "play"      # play, cue, headphone-cue, sync, sync-off, loop-in,
-#                      # loop-out, loop-exit, tempo, crossfader, jog-touch, jog-ticks
+#                      # loop-out, loop-exit, tempo, crossfader, jog-touch,
+#                      # jog-ticks, shift
 # edge = "press"       # press, release, or change
 # invert = true        # Pioneer tempo: up on the fader is slower
 # range = 0.08         # tempo throw, ±8% around 1.0
 # scale = 0.16         # one jog tick, as a fraction of recorded speed
+# fast = 10.0          # shift: the platter top seeks this many times further
+# search = true        # jog-touch or jog-ticks sent only while shift is held
 
 name = "DDJ-FLX4"
 match = "FLX4"
@@ -34,7 +41,8 @@ number = 11
 deck = 2
 action = "play"
 
-# Right deck. Press stores the playhead while paused, and jumps back to it while playing.
+# Right deck. Press stores the playhead while paused. While playing it jumps
+# back to that cue and pauses there.
 [[input]]
 message = "note"
 channel = 2
@@ -75,7 +83,15 @@ deck = 2
 action = "loop-out"
 
 # Right deck 4 BEAT is channel 2, note 77. Not bound, same as the left deck.
-# Shift is channel 2, note 63. Shift plus 4 BEAT sends note 80.
+# Shift is channel 2, note 63, and it stays down until the release. Shift
+# plus 4 BEAT sends note 80. While shift is down the platter top seeks in
+# silence. Lifting it plays.
+[[input]]
+message = "note"
+channel = 2
+number = 63
+deck = 2
+action = "shift"
 [[input]]
 message = "note"
 channel = 2
@@ -91,8 +107,22 @@ number = 54
 deck = 2
 action = "jog-touch"
 
+# Right deck, the same touch while shift is held. The controller shifts in
+# hardware: shift plus a touch sends note 103 instead of 54, and pressing
+# shift during a touch sends 103 on without a 54 release. The 103 release can
+# come after the 54 release. The touch starts the silent seek.
+[[input]]
+message = "note"
+channel = 2
+number = 103
+deck = 2
+action = "jog-touch"
+search = true
+
 # Right deck, top of the platter. 65 is one step clockwise, 63 is one step back.
 # One step is 0.16 of recorded speed, so a few steps reach the record.
+# While a seek runs, each step moves ten times as far. Lifting the platter
+# lets a playing deck play on from there. A paused deck stays paused.
 [[input]]
 message = "cc"
 channel = 2
@@ -101,6 +131,21 @@ deck = 2
 action = "jog-ticks"
 ticks = "center"
 scale = 0.16
+fast = 10.0
+
+# Right deck, top of the platter while shift is held. The controller sends
+# CC 41 instead of 34 until shift is released. Each step seeks ten times as
+# far as a scratch step.
+[[input]]
+message = "cc"
+channel = 2
+number = 41
+deck = 2
+action = "jog-ticks"
+ticks = "center"
+scale = 0.16
+fast = 10.0
+search = true
 
 # Right deck, outer ring. Same step size as the platter top. While the deck
 # is playing, the ring bends by a quarter of this, which is a pitch change
@@ -124,7 +169,8 @@ action = "tempo"
 fine = 32
 range = 0.08
 
-# Left deck. Press stores the playhead while paused, and jumps back to it while playing.
+# Left deck. Press stores the playhead while paused. While playing it jumps
+# back to that cue and pauses there.
 [[input]]
 message = "note"
 channel = 1
@@ -166,8 +212,15 @@ deck = 1
 action = "loop-out"
 
 # Left deck 4 BEAT is channel 1, note 77. Not bound: the engine has no
-# latched beat-loop command yet. Shift is channel 1, note 63, and the
-# controller sends note 80 for shift plus 4 BEAT.
+# latched beat-loop command yet. Shift is channel 1, note 63, and it stays
+# down until the release. The controller sends note 80 for shift plus 4 BEAT.
+# While shift is down the platter top seeks in silence. Lifting it plays.
+[[input]]
+message = "note"
+channel = 1
+number = 63
+deck = 1
+action = "shift"
 [[input]]
 message = "note"
 channel = 1
@@ -183,8 +236,19 @@ number = 54
 deck = 1
 action = "jog-touch"
 
+# Left deck, the same touch while shift is held: note 103, as on the right deck.
+[[input]]
+message = "note"
+channel = 1
+number = 103
+deck = 1
+action = "jog-touch"
+search = true
+
 # Left deck, top of the platter. 65 is one step clockwise, 63 is one step back.
 # One step is 0.16 of recorded speed, the same as the right deck.
+# While a seek runs, each step moves ten times as far. Lifting the platter
+# lets a playing deck play on from there. A paused deck stays paused.
 [[input]]
 message = "cc"
 channel = 1
@@ -193,6 +257,19 @@ deck = 1
 action = "jog-ticks"
 ticks = "center"
 scale = 0.16
+fast = 10.0
+
+# Left deck, top of the platter while shift is held: CC 41, as on the right deck.
+[[input]]
+message = "cc"
+channel = 1
+number = 41
+deck = 1
+action = "jog-ticks"
+ticks = "center"
+scale = 0.16
+fast = 10.0
+search = true
 
 # Left deck, outer ring. Same step size as the platter top. A free wheel nudges.
 [[input]]
