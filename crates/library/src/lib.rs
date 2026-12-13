@@ -573,8 +573,33 @@ impl Library {
     }
 
     /// Replace whatever grid the track had. A fixed grid stores one tempo.
-    /// A flexible grid stores every beat, in order.
+    /// A flexible grid stores every beat, in order. This grid did not come
+    /// from the analyser, so a newer analyser leaves it alone.
     pub fn set_grid(&mut self, track_id: i64, grid: &Grid) -> Result<()> {
+        self.write_grid(track_id, grid, None)
+    }
+
+    /// A grid the analyser measured, with the version of its estimator. A
+    /// later version can measure it again.
+    pub fn set_analysed_grid(&mut self, track_id: i64, grid: &Grid, analyser: i64) -> Result<()> {
+        self.write_grid(track_id, grid, Some(analyser))
+    }
+
+    /// The estimator version that measured the stored grid. Nothing when
+    /// there is no grid or it did not come from the analyser.
+    pub fn grid_analyser(&self, track_id: i64) -> Result<Option<i64>> {
+        let version: Option<Option<i64>> = self
+            .conn
+            .query_row(
+                "SELECT analyser FROM grids WHERE track_id = ?1",
+                [track_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(version.flatten())
+    }
+
+    fn write_grid(&mut self, track_id: i64, grid: &Grid, analyser: Option<i64>) -> Result<()> {
         self.require_track(track_id)?;
         let (mode, bpm, origin, beats) = match grid {
             Grid::Fixed { bpm, origin_frame } => ("fixed", Some(*bpm), Some(*origin_frame), None),
@@ -594,8 +619,9 @@ impl Library {
         tx.execute("DELETE FROM beats WHERE track_id = ?1", [track_id])?;
         tx.execute("DELETE FROM grids WHERE track_id = ?1", [track_id])?;
         tx.execute(
-            "INSERT INTO grids (track_id, mode, bpm, origin_frame) VALUES (?1, ?2, ?3, ?4)",
-            params![track_id, mode, bpm, origin],
+            "INSERT INTO grids (track_id, mode, bpm, origin_frame, analyser)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![track_id, mode, bpm, origin, analyser],
         )?;
         if let Some(beats) = beats {
             for (index, frame) in beats.iter().enumerate() {
@@ -1205,13 +1231,23 @@ mod tests {
     #[test]
     fn a_version_1_catalogue_gains_the_peak() {
         let conn = Connection::open_in_memory().unwrap();
-        let v1 = schema::CREATE.replace("waveform BLOB,\n    peak REAL", "waveform BLOB");
-        assert_ne!(v1, schema::CREATE);
+        let v1 = schema::CREATE
+            .replace("waveform BLOB,\n    peak REAL", "waveform BLOB")
+            .replace(
+                "origin_frame REAL,\n    analyser INTEGER",
+                "origin_frame REAL",
+            );
+        assert!(!v1.contains("peak") && !v1.contains("analyser"));
         conn.execute_batch(&v1).unwrap();
         conn.execute("INSERT INTO schema_version (version) VALUES (1)", [])
             .unwrap();
         conn.execute(
             "INSERT INTO tracks (audio_hash, title, loudness_lufs) VALUES (zeroblob(32), 'Old', -9.5)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO grids (track_id, mode, bpm, origin_frame) VALUES (1, 'fixed', 127.66, 0)",
             [],
         )
         .unwrap();
@@ -1233,6 +1269,24 @@ mod tests {
         );
         library.set_loudness(id, Some(-9.5), Some(1.0)).unwrap();
         assert_eq!(library.loudness(id).unwrap(), Some((-9.5, 1.0)));
+        assert_eq!(
+            library.grid_analyser(id).unwrap(),
+            Some(1),
+            "the old estimator"
+        );
+        let grid = Grid::Fixed {
+            bpm: 128.0,
+            origin_frame: 10.0,
+        };
+        library.set_analysed_grid(id, &grid, 2).unwrap();
+        assert_eq!(library.grid_analyser(id).unwrap(), Some(2));
+        assert_eq!(library.grid(id).unwrap(), Some(grid.clone()));
+        library.set_grid(id, &grid).unwrap();
+        assert_eq!(
+            library.grid_analyser(id).unwrap(),
+            None,
+            "an edit is not the analyser's"
+        );
     }
 
     #[test]

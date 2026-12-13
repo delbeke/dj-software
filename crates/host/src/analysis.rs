@@ -22,7 +22,7 @@ use std::thread::JoinHandle;
 
 use dj_analyser::{
     encode_waveform, estimate_grid, estimate_key, measure_loudness, measure_waveform,
-    EstimatedGrid, Key, Loudness, WAVEFORM_MAGIC,
+    EstimatedGrid, Key, Loudness, GRID_VERSION, WAVEFORM_MAGIC,
 };
 use dj_engine::decode;
 use dj_library::{Grid, Library};
@@ -84,7 +84,9 @@ pub(crate) fn needs_work(library: &Library, id: i64) -> Result<bool, HostError> 
     Ok(!Stored::read(library, id)?.complete())
 }
 
-/// What the catalogue already holds for a track.
+/// What the catalogue already holds for a track. A grid from an older
+/// estimator does not count, so it is measured again; a grid that did not
+/// come from the analyser does.
 struct Stored {
     grid: bool,
     wave: bool,
@@ -95,7 +97,11 @@ struct Stored {
 impl Stored {
     fn read(library: &Library, id: i64) -> Result<Self, HostError> {
         Ok(Self {
-            grid: library.grid(id).map_err(library_error)?.is_some(),
+            grid: library.grid(id).map_err(library_error)?.is_some()
+                && library
+                    .grid_analyser(id)
+                    .map_err(library_error)?
+                    .is_none_or(|version| version >= GRID_VERSION),
             wave: library
                 .waveform_starts_with(id, WAVEFORM_MAGIC)
                 .map_err(library_error)?,
@@ -469,12 +475,13 @@ fn write_job(
     match grid {
         Some(grid) => {
             library
-                .set_grid(
+                .set_analysed_grid(
                     id,
                     &Grid::Fixed {
                         bpm: grid.bpm,
                         origin_frame: grid.origin_frame,
                     },
+                    GRID_VERSION,
                 )
                 .map_err(library_error)?;
             Ok(Outcome::Grid)

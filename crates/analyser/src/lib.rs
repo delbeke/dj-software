@@ -21,6 +21,13 @@ pub use waveform::{
     decode_waveform, encode_waveform, measure_waveform, Waveform, SLICES_PER_SECOND, WAVEFORM_MAGIC,
 };
 
+/// Which estimator measured a stored grid. The library keeps it with the
+/// grid, and a grid from an older one is measured again.
+///
+/// 1 was a tempo of whole 5 ms hops with the grid on the first loud sound.
+/// 2 refines the tempo against the whole file and fits the beat phase.
+pub const GRID_VERSION: i64 = 2;
+
 /// A fixed grid. `origin_frame` is the first beat that has an onset under
 /// it, on the phase that fits the onsets of the whole track.
 #[derive(Debug, Clone, Copy, PartialEq)]

@@ -551,6 +551,40 @@ mod tests {
         );
         let library = Library::open(&db).unwrap();
         assert_eq!(library.loudness(id).unwrap(), Some((lufs, peak)));
+        drop(library);
+        {
+            // A grid from the first estimator: whole hops, off by a third of a BPM.
+            let mut library = Library::open(&db).unwrap();
+            let old = Grid::Fixed {
+                bpm: 119.66,
+                origin_frame: 0.0,
+            };
+            library.set_analysed_grid(id, &old, 1).unwrap();
+        }
+        let regrid = analyse(&db).unwrap();
+        assert_eq!(regrid.grids, 1, "an old estimator's grid is measured again");
+        let library = Library::open(&db).unwrap();
+        let Grid::Fixed { bpm, .. } = library.grid(id).unwrap().unwrap() else {
+            panic!("expected a fixed grid");
+        };
+        assert!((bpm - 120.0).abs() < 0.01, "bpm {bpm}");
+        drop(library);
+        {
+            // A grid that did not come from the analyser stays.
+            let mut library = Library::open(&db).unwrap();
+            let edited = Grid::Fixed {
+                bpm: 60.0,
+                origin_frame: 0.0,
+            };
+            library.set_grid(id, &edited).unwrap();
+        }
+        let kept = analyse(&db).unwrap();
+        assert_eq!(kept.unchanged, 1);
+        let library = Library::open(&db).unwrap();
+        assert!(matches!(
+            library.grid(id).unwrap(),
+            Some(Grid::Fixed { bpm, .. }) if bpm == 60.0
+        ));
         let again = analyse(&db).unwrap();
         assert_eq!(again.unchanged, 1);
         assert_eq!(again.grids, 0);
