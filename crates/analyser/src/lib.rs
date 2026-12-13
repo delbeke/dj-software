@@ -72,7 +72,8 @@ pub fn estimate_grid(samples: &[f32], sample_rate: u32) -> Option<EstimatedGrid>
     if best <= 0.0 {
         return None;
     }
-    let bpm = 60.0 * sample_rate as f64 / (best_lag as f64 * hop as f64);
+    let period = refine_period(&flux, best_lag as f64);
+    let bpm = 60.0 * sample_rate as f64 / (period * hop as f64);
 
     let first = flux
         .iter()
@@ -82,6 +83,88 @@ pub fn estimate_grid(samples: &[f32], sample_rate: u32) -> Option<EstimatedGrid>
         bpm,
         origin_frame: (first * hop) as f64,
     })
+}
+
+/// Hops summed into one block before the period search. The beat is a few
+/// hertz and a block is 40 ms, so the sum keeps the beat and costs an eighth.
+const REFINE_BLOCK: usize = 8;
+
+/// The lag walk only knows whole hops: at 128 BPM a 5 ms hop is a third of
+/// a BPM, and that error is most of a second by the end of a five-minute
+/// track. This finds the period, in fractional hops, whose beat frequency is
+/// strongest across the whole envelope.
+///
+/// The score is the magnitude of the envelope's Fourier component at one
+/// beat per period. Its peak narrows as the file gets longer, so a long
+/// track pins the tempo closer, which is what keeps its end on the grid.
+fn refine_period(flux: &[f64], lag: f64) -> f64 {
+    // A Hann taper over the file. Without it the edges of a short file
+    // leak the envelope's own average into the beat's peak and lean it
+    // sideways; the taper costs a lobe twice as wide.
+    let count = flux.len().div_ceil(REFINE_BLOCK);
+    let blocks: Vec<f64> = flux
+        .chunks(REFINE_BLOCK)
+        .enumerate()
+        .map(|(index, block)| {
+            let turn = (index as f64 + 0.5) / count as f64;
+            let taper = 0.5 - 0.5 * (std::f64::consts::TAU * turn).cos();
+            taper * block.iter().sum::<f64>()
+        })
+        .collect();
+    // Block `j` is centred on hop `j * REFINE_BLOCK` plus half a block.
+    let centre = |index: usize| (index * REFINE_BLOCK) as f64 + REFINE_BLOCK as f64 * 0.5;
+    let score = |period: f64| {
+        let (mut re, mut im) = (0.0, 0.0);
+        for (index, value) in blocks.iter().enumerate() {
+            if *value == 0.0 {
+                continue;
+            }
+            let turn = (centre(index) / period).fract();
+            let (sin, cos) = (std::f64::consts::TAU * turn).sin_cos();
+            re += value * cos;
+            im += value * sin;
+        }
+        re * re + im * im
+    };
+
+    // The tapered main lobe is about twice period² / length hops wide. Step
+    // a quarter of that so the walk cannot step over it, then close in.
+    let length = flux.len().max(1) as f64;
+    let lobe = 2.0 * lag * lag / length;
+    let mut step = (lobe / 4.0).clamp(1e-4, 0.05);
+    let (mut low, mut high) = (lag - 1.0, lag + 1.0);
+    let mut best = lag;
+    for _ in 0..3 {
+        let count = ((high - low) / step).ceil() as usize;
+        let mut best_score = f64::MIN;
+        let mut scores = Vec::with_capacity(count + 1);
+        for index in 0..=count {
+            let period = low + index as f64 * step;
+            let value = score(period);
+            scores.push(value);
+            if value > best_score {
+                best_score = value;
+                best = period;
+            }
+        }
+        let at = ((best - low) / step).round() as usize;
+        if at > 0 && at < scores.len() - 1 {
+            best += step * parabola(scores[at - 1], scores[at], scores[at + 1]);
+        }
+        low = best - step;
+        high = best + step;
+        step /= 8.0;
+    }
+    best
+}
+
+/// Offset of a peak between three equally spaced samples, in samples.
+fn parabola(left: f64, middle: f64, right: f64) -> f64 {
+    let denominator = left - 2.0 * middle + right;
+    if denominator >= 0.0 {
+        return 0.0;
+    }
+    (0.5 * (left - right) / denominator).clamp(-0.5, 0.5)
 }
 
 fn worker_budget() -> usize {
@@ -280,6 +363,83 @@ mod tests {
             "origin {}",
             grid.origin_frame
         );
+    }
+
+    /// A fractional tempo over a whole track. The grid's beat count from the
+    /// first click to the last has to land on the last click, not a few
+    /// hundred milliseconds beside it.
+    #[test]
+    fn a_fractional_tempo_stays_on_the_beat_for_six_minutes() {
+        let rate = 44_100;
+        for bpm in [123.37, 127.9, 90.25, 174.6] {
+            let (samples, beats) = bursts(rate, bpm, 0.731, 360.0);
+            let grid = estimate_grid(&samples, rate).expect("grid");
+            let period = 60.0 * rate as f64 / grid.bpm;
+            let first = beats[0];
+            let last = *beats.last().unwrap();
+            let count = ((last - first) / (60.0 * rate as f64 / bpm)).round();
+            let drift = (count * period - (last - first)).abs() / rate as f64;
+            assert!(
+                drift < 0.005,
+                "{bpm} BPM measured {} drifts {:.1} ms over {count} beats",
+                grid.bpm,
+                drift * 1_000.0
+            );
+        }
+    }
+
+    /// A short file has few beats to pin the tempo, and its edges must not
+    /// lean the estimate: hops that land exactly on every click at 120, and
+    /// a fractional tempo over twenty seconds.
+    #[test]
+    fn a_short_file_is_not_pulled_off_its_tempo() {
+        let rate = 48_000;
+        let grid = estimate_grid(&clicks(rate, 120.0, 0, 8), rate).expect("grid");
+        assert!(
+            (grid.bpm - 120.0).abs() < 0.01,
+            "8 s at 120 read {}",
+            grid.bpm
+        );
+        for bpm in [123.37, 97.5] {
+            let (samples, _) = bursts(44_100, bpm, 0.2, 20.0);
+            let grid = estimate_grid(&samples, 44_100).expect("grid");
+            assert!(
+                (grid.bpm - bpm).abs() < 0.02,
+                "20 s at {bpm} read {}",
+                grid.bpm
+            );
+        }
+    }
+
+    /// A short decaying tone at every beat, placed on the exact fractional
+    /// frame, with a quiet bed of noise under it. Returns the beat frames.
+    fn bursts(rate: u32, bpm: f64, start: f64, seconds: f64) -> (Vec<f32>, Vec<f64>) {
+        let frames = (seconds * rate as f64) as usize;
+        let mut samples: Vec<f32> = (0..frames)
+            .map(|index| ((index.wrapping_mul(2_654_435_761) >> 7) % 1_000) as f32 * 2e-5 - 0.01)
+            .collect();
+        let period = 60.0 * rate as f64 / bpm;
+        let mut beats = Vec::new();
+        let mut beat = start * rate as f64;
+        while beat < frames as f64 {
+            add_burst(&mut samples, rate, beat, 0.8);
+            beats.push(beat);
+            beat += period;
+        }
+        (samples, beats)
+    }
+
+    fn add_burst(samples: &mut [f32], rate: u32, at: f64, amp: f32) {
+        let begin = at.ceil() as usize;
+        let length = rate as usize / 25;
+        for offset in 0..length {
+            let Some(slot) = samples.get_mut(begin + offset) else {
+                break;
+            };
+            let t = (begin + offset) as f64 - at;
+            let decay = (-t / (rate as f64 * 0.008)).exp();
+            *slot += amp * (decay * (t / rate as f64 * 900.0 * std::f64::consts::TAU).sin()) as f32;
+        }
     }
 
     #[test]
