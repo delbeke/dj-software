@@ -21,16 +21,16 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 
 use dj_analyser::{
-    encode_waveform, estimate_grid, estimate_key, measure_waveform, EstimatedGrid, Key,
-    WAVEFORM_MAGIC,
+    encode_waveform, estimate_grid, estimate_key, measure_loudness, measure_waveform,
+    EstimatedGrid, Key, Loudness, WAVEFORM_MAGIC,
 };
 use dj_engine::decode;
 use dj_library::{Grid, Library};
 
 use crate::HostError;
 
-/// Decode every track that is missing a grid, a current picture, or a key,
-/// and store what was missing. A file that is too short or has no onsets is
+/// Decode every track that is missing a grid, a current picture, a key, or
+/// its loudness and peak, and store what was missing. A file that is too short or has no onsets is
 /// left without a grid. `updated` counts tracks that kept their grid and had
 /// the rest filled in.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -78,7 +78,8 @@ pub fn analyse(db: &Path) -> Result<Analysis, HostError> {
 }
 
 /// Whether this track still wants a pass through the analyser.
-/// A stored grid, a picture this build can read, and a key are enough.
+/// A stored grid, a picture this build can read, a key, and a loudness with
+/// its peak are enough.
 pub(crate) fn needs_work(library: &Library, id: i64) -> Result<bool, HostError> {
     Ok(!Stored::read(library, id)?.complete())
 }
@@ -88,6 +89,7 @@ struct Stored {
     grid: bool,
     wave: bool,
     key: bool,
+    loudness: bool,
 }
 
 impl Stored {
@@ -98,11 +100,12 @@ impl Stored {
                 .waveform_starts_with(id, WAVEFORM_MAGIC)
                 .map_err(library_error)?,
             key: library.musical_key(id).map_err(library_error)?.is_some(),
+            loudness: library.loudness(id).map_err(library_error)?.is_some(),
         })
     }
 
     fn complete(&self) -> bool {
-        self.grid && self.wave && self.key
+        self.grid && self.wave && self.key && self.loudness
     }
 }
 
@@ -319,9 +322,14 @@ fn apply(library: &mut Library, id: i64, verbose: bool) -> Result<Outcome, HostE
 }
 
 fn verbose_line(ready: &Ready, measured: &Measured) -> Option<String> {
-    let (grid, key) = match measured {
+    let (grid, key, loudness) = match measured {
         Measured::Failed(message) => return Some(message.clone()),
-        Measured::Audio { grid, key, .. } => (grid, key),
+        Measured::Audio {
+            grid,
+            key,
+            loudness,
+            ..
+        } => (grid, key, loudness),
     };
     let mut parts = Vec::new();
     if !ready.stored.grid {
@@ -332,6 +340,9 @@ fn verbose_line(ready: &Ready, measured: &Measured) -> Option<String> {
     }
     if let Some(key) = key {
         parts.push(key.name().into());
+    }
+    if let Some(loudness) = loudness {
+        parts.push(format!("{:.1} LUFS", loudness.integrated_lufs));
     }
     if !ready.stored.wave {
         parts.push("wave".into());
@@ -366,6 +377,7 @@ enum Measured {
         waveform: Option<Vec<u8>>,
         grid: Option<EstimatedGrid>,
         key: Option<Key>,
+        loudness: Option<Loudness>,
     },
 }
 
@@ -406,10 +418,16 @@ fn measure(ready: &Ready) -> Result<Measured, HostError> {
     } else {
         estimate_key(mono, audio.sample_rate)
     };
+    let loudness = if stored.loudness {
+        None
+    } else {
+        measure_loudness(&audio.frames, audio.sample_rate)
+    };
     Ok(Measured::Audio {
         waveform,
         grid,
         key,
+        loudness,
     })
 }
 
@@ -423,6 +441,7 @@ fn write_job(
         waveform,
         grid,
         key,
+        loudness,
     } = measured
     else {
         return Ok(Outcome::Unmeasured);
@@ -433,6 +452,15 @@ fn write_job(
     if let Some(key) = key {
         library
             .set_key(id, Some(key.name()))
+            .map_err(library_error)?;
+    }
+    if let Some(loudness) = loudness {
+        library
+            .set_loudness(
+                id,
+                Some(loudness.integrated_lufs),
+                Some(loudness.peak as f64),
+            )
             .map_err(library_error)?;
     }
     if ready.stored.grid {

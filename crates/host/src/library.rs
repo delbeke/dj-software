@@ -536,6 +536,21 @@ mod tests {
         assert_eq!(keyed.grids, 0);
         let library = Library::open(&db).unwrap();
         assert_eq!(library.musical_key(id).unwrap(), key);
+        let (lufs, peak) = library.loudness(id).unwrap().expect("loudness and peak");
+        assert!((peak - 1.0).abs() < 1e-3, "click peak {peak}");
+        assert!(lufs < -10.0 && lufs > -40.0, "clicks read {lufs} LUFS");
+        drop(library);
+        {
+            let mut library = Library::open(&db).unwrap();
+            library.set_loudness(id, None, None).unwrap();
+        }
+        let measured = analyse(&db).unwrap();
+        assert_eq!(
+            measured.updated, 1,
+            "a missing loudness is measured on its own"
+        );
+        let library = Library::open(&db).unwrap();
+        assert_eq!(library.loudness(id).unwrap(), Some((lufs, peak)));
         let again = analyse(&db).unwrap();
         assert_eq!(again.unchanged, 1);
         assert_eq!(again.grids, 0);

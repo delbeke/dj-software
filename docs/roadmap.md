@@ -192,7 +192,7 @@ Decode on a worker. The callback reads published chunks. Analysis stays off that
 - [x] The loaded track is analysed before the batch queue
 - [ ] Batch analysis yields to a playing deck
 - [x] Musical key
-- [ ] Loudness (EBU R128) and peak, stored for replay gain
+- [x] Loudness (EBU R128) and peak, stored for replay gain
 - [ ] A partial waveform while a track is still being read
 - [ ] The analyser can store a flexible grid
 - [ ] A grid edit writes back. The deck still holds one tempo and a first beat
