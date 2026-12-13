@@ -514,7 +514,7 @@ mod tests {
             library.set_waveform(id, &[9; 400]).unwrap();
         }
         let replaced = analyse(&db).unwrap();
-        assert_eq!(replaced.waves, 1);
+        assert_eq!(replaced.updated, 1);
         assert_eq!(replaced.grids, 0);
         let library = Library::open(&db).unwrap();
         let Grid::Fixed { bpm, .. } = library.grid(id).unwrap().unwrap() else {
@@ -524,10 +524,22 @@ mod tests {
         assert!(
             dj_analyser::decode_waveform(&library.track(id).unwrap().unwrap().waveform).is_some()
         );
+        let key = library.musical_key(id).unwrap();
+        assert!(key.is_some(), "the pass stores a key");
+        drop(library);
+        {
+            let mut library = Library::open(&db).unwrap();
+            library.set_key(id, None).unwrap();
+        }
+        let keyed = analyse(&db).unwrap();
+        assert_eq!(keyed.updated, 1, "a missing key is measured on its own");
+        assert_eq!(keyed.grids, 0);
+        let library = Library::open(&db).unwrap();
+        assert_eq!(library.musical_key(id).unwrap(), key);
         let again = analyse(&db).unwrap();
         assert_eq!(again.unchanged, 1);
         assert_eq!(again.grids, 0);
-        assert_eq!(again.waves, 0);
+        assert_eq!(again.updated, 0);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -3,15 +3,18 @@
 //! This is the grid sync can lock to before a heavier model exists. It does
 //! not open the sound card and it does not write the library. A caller copies
 //! [`EstimatedGrid`] onto a deck. The picture of the track is [`waveform`],
-//! measured separately from this tempo estimate.
+//! measured separately from this tempo estimate, and the key is
+//! [`estimate_key`].
 //!
 //! The envelope is the whole file, so a downbeat or a tempo that shows up
 //! late still decides the grid. A long file sums that envelope a hop at a
 //! time on more than one worker, and a sparse onset train does not multiply
 //! the zeros.
 
+mod key;
 mod waveform;
 
+pub use key::{estimate_key, Key};
 pub use waveform::{
     decode_waveform, encode_waveform, measure_waveform, Waveform, SLICES_PER_SECOND, WAVEFORM_MAGIC,
 };

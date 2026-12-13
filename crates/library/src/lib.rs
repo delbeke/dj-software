@@ -495,6 +495,19 @@ impl Library {
         Ok(())
     }
 
+    /// The stored key, without reading the rest of the row.
+    pub fn musical_key(&self, track_id: i64) -> Result<Option<String>> {
+        let key: Option<Option<String>> = self
+            .conn
+            .query_row(
+                "SELECT musical_key FROM tracks WHERE id = ?1",
+                [track_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(key.flatten())
+    }
+
     pub fn set_loudness(&mut self, track_id: i64, lufs: Option<f64>) -> Result<()> {
         self.require_track(track_id)?;
         self.conn.execute(
@@ -1174,6 +1187,7 @@ mod tests {
         let track = library.track(id).unwrap().unwrap();
         assert_eq!(track.title, "One (edit)");
         assert_eq!(track.musical_key.as_deref(), Some("Am"));
+        assert_eq!(library.musical_key(id).unwrap().as_deref(), Some("Am"));
         assert_eq!(track.loudness_lufs, Some(-8.5));
         assert_eq!(track.waveform, vec![0, 255, 10]);
         assert_eq!(library.add_root(&music.dir).unwrap(), root);

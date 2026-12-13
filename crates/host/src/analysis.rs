@@ -21,19 +21,22 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 
 use dj_analyser::{
-    encode_waveform, estimate_grid, measure_waveform, EstimatedGrid, WAVEFORM_MAGIC,
+    encode_waveform, estimate_grid, estimate_key, measure_waveform, EstimatedGrid, Key,
+    WAVEFORM_MAGIC,
 };
 use dj_engine::decode;
 use dj_library::{Grid, Library};
 
 use crate::HostError;
 
-/// Decode every track that has no grid yet and store the fixed tempo.
-/// A file that is too short or has no onsets is left without a grid.
+/// Decode every track that is missing a grid, a current picture, or a key,
+/// and store what was missing. A file that is too short or has no onsets is
+/// left without a grid. `updated` counts tracks that kept their grid and had
+/// the rest filled in.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Analysis {
     pub grids: u64,
-    pub waves: u64,
+    pub updated: u64,
     pub unchanged: u64,
     pub unmeasured: u64,
     pub missing: u64,
@@ -43,7 +46,7 @@ impl Analysis {
     fn add(&mut self, outcome: Outcome) {
         match outcome {
             Outcome::Grid => self.grids += 1,
-            Outcome::Wave => self.waves += 1,
+            Outcome::Updated => self.updated += 1,
             Outcome::Unchanged => self.unchanged += 1,
             Outcome::Unmeasured => self.unmeasured += 1,
             Outcome::Missing => self.missing += 1,
@@ -68,20 +71,39 @@ pub fn analyse(db: &Path) -> Result<Analysis, HostError> {
         queue.finish(id);
     }
     println!(
-        "grids {}, waves {}, unchanged {}, unmeasured {}, missing {}",
-        report.grids, report.waves, report.unchanged, report.unmeasured, report.missing
+        "grids {}, updated {}, unchanged {}, unmeasured {}, missing {}",
+        report.grids, report.updated, report.unchanged, report.unmeasured, report.missing
     );
     Ok(report)
 }
 
 /// Whether this track still wants a pass through the analyser.
-/// A stored grid and a picture this build can read is enough.
+/// A stored grid, a picture this build can read, and a key are enough.
 pub(crate) fn needs_work(library: &Library, id: i64) -> Result<bool, HostError> {
-    let has_grid = library.grid(id).map_err(library_error)?.is_some();
-    let current_wave = library
-        .waveform_starts_with(id, WAVEFORM_MAGIC)
-        .map_err(library_error)?;
-    Ok(!(has_grid && current_wave))
+    Ok(!Stored::read(library, id)?.complete())
+}
+
+/// What the catalogue already holds for a track.
+struct Stored {
+    grid: bool,
+    wave: bool,
+    key: bool,
+}
+
+impl Stored {
+    fn read(library: &Library, id: i64) -> Result<Self, HostError> {
+        Ok(Self {
+            grid: library.grid(id).map_err(library_error)?.is_some(),
+            wave: library
+                .waveform_starts_with(id, WAVEFORM_MAGIC)
+                .map_err(library_error)?,
+            key: library.musical_key(id).map_err(library_error)?.is_some(),
+        })
+    }
+
+    fn complete(&self) -> bool {
+        self.grid && self.wave && self.key
+    }
 }
 
 /// The front of the list is the next track. Loads sit in front of the batch,
@@ -297,19 +319,29 @@ fn apply(library: &mut Library, id: i64, verbose: bool) -> Result<Outcome, HostE
 }
 
 fn verbose_line(ready: &Ready, measured: &Measured) -> Option<String> {
-    match measured {
-        Measured::Failed(message) => Some(message.clone()),
-        Measured::Audio { .. } if ready.wave_only => Some("wave".into()),
-        Measured::Audio {
-            grid: Some(grid), ..
-        } => Some(format!("{:.1}", grid.bpm)),
-        Measured::Audio { grid: None, .. } => Some("no tempo".into()),
+    let (grid, key) = match measured {
+        Measured::Failed(message) => return Some(message.clone()),
+        Measured::Audio { grid, key, .. } => (grid, key),
+    };
+    let mut parts = Vec::new();
+    if !ready.stored.grid {
+        parts.push(match grid {
+            Some(grid) => format!("{:.2}", grid.bpm),
+            None => "no tempo".into(),
+        });
     }
+    if let Some(key) = key {
+        parts.push(key.name().into());
+    }
+    if !ready.stored.wave {
+        parts.push("wave".into());
+    }
+    Some(parts.join(" "))
 }
 
 enum Outcome {
     Grid,
-    Wave,
+    Updated,
     Unchanged,
     Unmeasured,
     Missing,
@@ -323,24 +355,23 @@ enum Job {
 struct Ready {
     path: PathBuf,
     relative_path: String,
-    /// The grid is already stored. Only the waveform picture is rewritten.
-    wave_only: bool,
+    /// What is already stored is not measured again. A stored grid in
+    /// particular stays, so an old picture is rewritten without the tempo.
+    stored: Stored,
 }
 
 enum Measured {
     Failed(String),
     Audio {
-        waveform: Vec<u8>,
+        waveform: Option<Vec<u8>>,
         grid: Option<EstimatedGrid>,
+        key: Option<Key>,
     },
 }
 
 fn read_job(library: &Library, id: i64) -> Result<Job, HostError> {
-    let has_grid = library.grid(id).map_err(library_error)?.is_some();
-    let current_wave = library
-        .waveform_starts_with(id, WAVEFORM_MAGIC)
-        .map_err(library_error)?;
-    if has_grid && current_wave {
+    let stored = Stored::read(library, id)?;
+    if stored.complete() {
         return Ok(Job::Skip(Outcome::Unchanged));
     }
     let placements = library.placements(id).map_err(library_error)?;
@@ -350,7 +381,7 @@ fn read_job(library: &Library, id: i64) -> Result<Job, HostError> {
     Ok(Job::Ready(Ready {
         path: place.path,
         relative_path: place.relative_path,
-        wave_only: has_grid,
+        stored,
     }))
 }
 
@@ -360,13 +391,26 @@ fn measure(ready: &Ready) -> Result<Measured, HostError> {
         Ok(audio) => audio,
         Err(err) => return Ok(Measured::Failed(err.to_string())),
     };
-    let waveform = encode_waveform(&measure_waveform(&audio.frames, audio.sample_rate));
-    let grid = if ready.wave_only {
+    let stored = &ready.stored;
+    let waveform = (!stored.wave)
+        .then(|| encode_waveform(&measure_waveform(&audio.frames, audio.sample_rate)));
+    let mono = (!stored.grid || !stored.key).then(|| downmix(&audio.frames));
+    let mono = mono.as_deref().unwrap_or_default();
+    let grid = if stored.grid {
         None
     } else {
-        estimate_grid(&downmix(&audio.frames), audio.sample_rate)
+        estimate_grid(mono, audio.sample_rate)
     };
-    Ok(Measured::Audio { waveform, grid })
+    let key = if stored.key {
+        None
+    } else {
+        estimate_key(mono, audio.sample_rate)
+    };
+    Ok(Measured::Audio {
+        waveform,
+        grid,
+        key,
+    })
 }
 
 fn write_job(
@@ -375,12 +419,24 @@ fn write_job(
     ready: &Ready,
     measured: Measured,
 ) -> Result<Outcome, HostError> {
-    let Measured::Audio { waveform, grid } = measured else {
+    let Measured::Audio {
+        waveform,
+        grid,
+        key,
+    } = measured
+    else {
         return Ok(Outcome::Unmeasured);
     };
-    library.set_waveform(id, &waveform).map_err(library_error)?;
-    if ready.wave_only {
-        return Ok(Outcome::Wave);
+    if let Some(waveform) = waveform {
+        library.set_waveform(id, &waveform).map_err(library_error)?;
+    }
+    if let Some(key) = key {
+        library
+            .set_key(id, Some(key.name()))
+            .map_err(library_error)?;
+    }
+    if ready.stored.grid {
+        return Ok(Outcome::Updated);
     }
     match grid {
         Some(grid) => {
