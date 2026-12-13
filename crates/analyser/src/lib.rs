@@ -28,9 +28,11 @@ pub use waveform::{
 ///
 /// 1 was a tempo of whole 5 ms hops with the grid on the first loud sound.
 /// 2 refines the tempo against the whole file and fits the beat phase.
-pub const GRID_VERSION: i64 = 2;
+/// 3 puts the beat on the start of its attack, and lets a quiet intro's
+/// beats start the grid.
+pub const GRID_VERSION: i64 = 3;
 
-/// A fixed grid. `origin_frame` is the first beat that has an onset under
+/// A fixed grid. `origin_frame` is the first beat that has an attack under
 /// it, on the phase that fits the onsets of the whole track.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct EstimatedGrid {
@@ -79,12 +81,41 @@ pub fn estimate_grid(samples: &[f32], sample_rate: u32) -> Option<EstimatedGrid>
     let coarse = strongest_period(&flux, shortest, longest)?;
     let period = refine_period(&flux, coarse);
     let bpm = 60.0 * sample_rate as f64 / (period * hop as f64);
-    let phase = beat_phase(&flux, period);
-    let first = first_beat(&flux, period, phase);
+    let attacks = log_flux(&energy);
+    let phase = attack_phase(&attacks, period, beat_phase(&flux, period));
+    let first = first_beat(&attacks, period, phase);
     Some(EstimatedGrid {
         bpm,
         origin_frame: first * hop as f64,
     })
+}
+
+/// How much louder each hop is than the one before, in log energy.
+///
+/// The tempo comes from the plain energy difference, where a loud bar counts
+/// for more. Where the beat starts needs the ratio instead (Bello et al.
+/// 2005, Dixon 2006): a kick whose bass swells for 80 ms after its click has
+/// the largest energy step at the top of the swell, while the largest ratio
+/// is the click, out of the quiet before it. The ratio also keeps a quiet
+/// intro's beats in proportion to the loud drop. The floor, 30 dB under the
+/// track's mean, keeps the noise in a silence from counting as attacks. The
+/// file starts from that floor, so a beat on the first hop is an attack.
+fn log_flux(energy: &[f64]) -> Vec<f64> {
+    let mean = energy.iter().sum::<f64>() / energy.len().max(1) as f64;
+    if mean <= 0.0 {
+        return vec![0.0; energy.len()];
+    }
+    let floor = mean * 1e-3;
+    let mut previous = floor.ln();
+    energy
+        .iter()
+        .map(|value| {
+            let level = (value + floor).ln();
+            let rise = (level - previous).max(0.0);
+            previous = level;
+            rise
+        })
+        .collect()
 }
 
 /// Where in the period the beats fall, in hops from the start of the file.
@@ -95,7 +126,46 @@ pub fn estimate_grid(samples: &[f32], sample_rate: u32) -> Option<EstimatedGrid>
 /// so the centre would put the grid after the transient; the start puts it
 /// on the transient or just before.
 fn beat_phase(flux: &[f64], period: f64) -> f64 {
-    // Half-hop bins, each onset split between its two nearest bins.
+    let fold = fold_onsets(flux, period);
+    let bins = fold.len();
+    let best = (0..bins).fold(
+        0,
+        |best, bin| if fold[bin] > fold[best] { bin } else { best },
+    );
+    fold_peak(&fold, best) / bins as f64 * period
+}
+
+/// Where the attack of the beat at `beat` starts, in hops.
+///
+/// The energy envelope is right about which onset is the beat: the kick
+/// carries the most energy, and an off-beat hi-hat does not. It is late
+/// about where that beat starts, so the attack envelope, folded the same
+/// way, is searched from a quarter beat before to a sixteenth after.
+/// A quarter beat is a 16th note, so the hit before the beat in a busy
+/// pattern is outside the search.
+fn attack_phase(attacks: &[f64], period: f64, beat: f64) -> f64 {
+    let fold = fold_onsets(attacks, period);
+    let bins = fold.len();
+    let at = beat / period * bins as f64;
+    let from = (at - bins as f64 / 4.0).ceil() as i64;
+    let to = (at + bins as f64 / 16.0).floor() as i64;
+    let wrap = |bin: i64| bin.rem_euclid(bins as i64) as usize;
+    let mut best = wrap(at.round() as i64);
+    for bin in from..=to {
+        if fold[wrap(bin)] > fold[best] {
+            best = wrap(bin);
+        }
+    }
+    if fold[best] <= 0.0 {
+        return beat;
+    }
+    (fold_peak(&fold, best) / bins as f64).rem_euclid(1.0) * period
+}
+
+/// Every onset folded onto one period, in half-hop bins, each onset split
+/// between its two nearest bins, then smoothed over about a hop around the
+/// circle, so an onset on either side of a hop boundary counts as one beat.
+fn fold_onsets(flux: &[f64], period: f64) -> Vec<f64> {
     let bins = (period * 2.0).ceil().max(4.0) as usize;
     let mut fold = vec![0.0; bins];
     for (index, value) in flux.iter().enumerate() {
@@ -109,10 +179,8 @@ fn beat_phase(flux: &[f64], period: f64) -> f64 {
         fold[low] += value * (1.0 - weight);
         fold[(low + 1) % bins] += value * weight;
     }
-    // Smooth over about a hop, around the circle, so an onset that lands on
-    // either side of a hop boundary still counts as one beat.
     let kernel = [0.06, 0.24, 0.4, 0.24, 0.06];
-    let smooth: Vec<f64> = (0..bins)
+    (0..bins)
         .map(|bin| {
             kernel
                 .iter()
@@ -120,32 +188,47 @@ fn beat_phase(flux: &[f64], period: f64) -> f64 {
                 .map(|(offset, weight)| weight * fold[(bin + bins + offset - 2) % bins])
                 .sum()
         })
-        .collect();
-    let mut best = 0;
-    for bin in 1..bins {
-        if smooth[bin] > smooth[best] {
-            best = bin;
-        }
-    }
-    let shift = parabola(
-        smooth[(best + bins - 1) % bins],
-        smooth[best],
-        smooth[(best + 1) % bins],
-    );
-    ((best as f64 + shift) / bins as f64).rem_euclid(1.0) * period
+        .collect()
 }
 
-/// The first beat of that phase that has an onset under it, in hops.
+/// The peak bin, moved by a parabola through it and its neighbours.
+fn fold_peak(fold: &[f64], best: usize) -> f64 {
+    let bins = fold.len();
+    let shift = parabola(
+        fold[(best + bins - 1) % bins],
+        fold[best],
+        fold[(best + 1) % bins],
+    );
+    (best as f64 + shift).rem_euclid(bins as f64)
+}
+
+/// The first beat of that phase that has an attack under it, in hops.
 ///
 /// An intro of silence or a sound that is off the beat does not start the
-/// grid. A beat counts when the onset nearest it is at least a third of a
-/// typical beat in this track, so one loud hit later does not raise the bar.
+/// grid, and a quiet intro whose beats are beats does. A beat counts when
+/// the attack nearest it is four times the median attack between it and the
+/// next beat, so it stands out from its own surroundings however loud the
+/// rest of the track is, and when the three beats after it count too, so
+/// one stray hit on the phase does not start the grid early. A track where
+/// no run of four stands out falls back to the first beat with a third of
+/// a typical beat's attack.
 fn first_beat(flux: &[f64], period: f64, phase: f64) -> f64 {
+    const RUN: usize = 4;
     let reach = (period / 16.0).max(2.0);
+    let last = flux.len() - 1;
     let strength = |beat: f64| {
         let low = (beat - reach).floor().max(0.0) as usize;
-        let high = ((beat + reach).ceil() as usize).min(flux.len() - 1);
+        let high = ((beat + reach).ceil() as usize).min(last);
         flux[low..=high].iter().copied().fold(0.0, f64::max)
+    };
+    let mut between = Vec::new();
+    let mut background = |beat: f64| {
+        let low = ((beat + reach).ceil().max(0.0) as usize).min(last);
+        let high = ((beat + period - reach).floor().max(0.0) as usize).min(last);
+        between.clear();
+        between.extend_from_slice(&flux[low..=high.max(low)]);
+        let middle = between.len() / 2;
+        *between.select_nth_unstable_by(middle, f64::total_cmp).1
     };
     // A phase a hair under one period is a beat on the first frame.
     let start = if phase - period >= -reach {
@@ -154,9 +237,12 @@ fn first_beat(flux: &[f64], period: f64, phase: f64) -> f64 {
         phase
     };
     let mut strengths = Vec::new();
+    let mut stands_out = Vec::new();
     let mut beat = start;
     while beat < flux.len() as f64 {
-        strengths.push(strength(beat));
+        let value = strength(beat);
+        strengths.push(value);
+        stands_out.push(value > 0.0 && value >= 4.0 * background(beat));
         beat += period;
     }
     if strengths.is_empty() {
@@ -168,9 +254,11 @@ fn first_beat(flux: &[f64], period: f64, phase: f64) -> f64 {
         value if value > 0.0 => value,
         _ => sorted[sorted.len() - 1],
     };
-    let index = strengths
-        .iter()
-        .position(|value| *value >= typical / 3.0)
+    let index = (0..strengths.len().saturating_sub(RUN - 1))
+        .find(|&index| {
+            (index..index + RUN).all(|beat| stands_out[beat] && strengths[beat] >= typical / 6.0)
+        })
+        .or_else(|| strengths.iter().position(|value| *value >= typical / 3.0))
         .unwrap_or(0);
     (start + index as f64 * period).max(0.0)
 }
@@ -603,6 +691,125 @@ mod tests {
             offset < 0.003,
             "grid is {:.1} ms off the beat",
             offset * 1_000.0
+        );
+    }
+
+    /// A house kick: a 2 ms click, then a 55 Hz bass that swells for 80 ms
+    /// and dies away over 150 ms. Most of its energy arrives at the top of
+    /// the swell, but the beat is where the click is.
+    fn add_kick(samples: &mut [f32], rate: u32, at: f64, amp: f32) {
+        let rate_f = rate as f64;
+        let begin = at.ceil() as usize;
+        let length = (0.25 * rate_f) as usize;
+        for offset in 0..length {
+            let Some(slot) = samples.get_mut(begin + offset) else {
+                break;
+            };
+            let t = ((begin + offset) as f64 - at) / rate_f;
+            let click = if t < 0.002 {
+                (t * 3_000.0 * std::f64::consts::TAU).sin() * 0.3
+            } else {
+                0.0
+            };
+            let swell = if t < 0.08 {
+                t / 0.08
+            } else {
+                (-(t - 0.08) / 0.05).exp()
+            };
+            let bass = swell * (t * 55.0 * std::f64::consts::TAU).sin();
+            *slot += amp * (click + bass) as f32;
+        }
+    }
+
+    /// Kicks from `start` for `seconds`, on a quiet noise bed, as frames of
+    /// each kick's click.
+    fn kicks(rate: u32, bpm: f64, start: f64, seconds: f64) -> (Vec<f32>, Vec<f64>) {
+        let (mut samples, _) = bursts(rate, bpm, seconds, seconds);
+        let period = 60.0 * rate as f64 / bpm;
+        let mut beats = Vec::new();
+        let mut beat = start * rate as f64;
+        while beat < samples.len() as f64 {
+            add_kick(&mut samples, rate, beat, 0.8);
+            beats.push(beat);
+            beat += period;
+        }
+        (samples, beats)
+    }
+
+    fn offset_ms(grid: EstimatedGrid, beat: f64, rate: u32) -> f64 {
+        let period = 60.0 * rate as f64 / grid.bpm;
+        let offset = ((grid.origin_frame - beat) / period + 0.5).rem_euclid(1.0) - 0.5;
+        offset * period / rate as f64 * 1_000.0
+    }
+
+    /// The energy of a swelling kick peaks 80 ms after its click. Version 2
+    /// put the grid there; the beat is the click.
+    #[test]
+    fn a_swelling_kick_puts_the_grid_on_its_click() {
+        let rate = 44_100;
+        for (bpm, start) in [(124.0, 0.5), (128.0, 0.0213), (120.0, 1.9)] {
+            let (samples, beats) = kicks(rate, bpm, start, 120.0);
+            let grid = estimate_grid(&samples, rate).expect("grid");
+            assert!(
+                (grid.bpm - bpm).abs() < 0.01,
+                "{bpm} BPM read as {}",
+                grid.bpm
+            );
+            let error = (grid.origin_frame - beats[0]) / rate as f64 * 1_000.0;
+            assert!(
+                error.abs() < 4.0,
+                "{bpm} BPM: first beat {error:.1} ms from the first click"
+            );
+        }
+    }
+
+    /// Hi-hats between the kicks start more sharply than the kick does, out
+    /// of a quieter moment. The grid stays on the kick.
+    #[test]
+    fn sharp_hats_between_the_kicks_do_not_move_the_grid() {
+        let rate = 44_100;
+        let bpm = 126.0;
+        let period = 60.0 * rate as f64 / bpm;
+        let (mut samples, beats) = kicks(rate, bpm, 0.3, 120.0);
+        for beat in &beats {
+            for eighth in [0.5, 0.25, 0.75] {
+                let at = beat + eighth * period;
+                let begin = at.ceil() as usize;
+                for offset in 0..(rate as usize / 100) {
+                    if let Some(slot) = samples.get_mut(begin + offset) {
+                        let noise = ((begin + offset).wrapping_mul(2_654_435_761) >> 9) % 1_000;
+                        let decay = (-(offset as f64) / (rate as f64 * 0.002)).exp();
+                        *slot += (noise as f64 / 1_000.0 - 0.5) as f32 * 0.6 * decay as f32;
+                    }
+                }
+            }
+        }
+        let grid = estimate_grid(&samples, rate).expect("grid");
+        let offset = offset_ms(grid, beats[0], rate);
+        assert!(offset.abs() < 4.0, "grid is {offset:.1} ms off the kick");
+    }
+
+    /// An intro 20 dB under the drop. Its beats are beats, so the grid
+    /// starts at the first of them and not at the drop.
+    #[test]
+    fn a_quiet_intro_starts_the_grid() {
+        let rate = 44_100;
+        let bpm = 124.0;
+        let period = 60.0 * rate as f64 / bpm;
+        let (mut samples, _) = bursts(rate, bpm, 200.0, 200.0);
+        let start = 0.4 * rate as f64;
+        let drop = 30.0 * rate as f64;
+        let mut beat = start;
+        while beat < samples.len() as f64 {
+            let amp = if beat < drop { 0.08 } else { 0.8 };
+            add_kick(&mut samples, rate, beat, amp);
+            beat += period;
+        }
+        let grid = estimate_grid(&samples, rate).expect("grid");
+        let error = (grid.origin_frame - start) / rate as f64 * 1_000.0;
+        assert!(
+            error.abs() < 4.0,
+            "first beat {error:.1} ms from the intro's first kick"
         );
     }
 
