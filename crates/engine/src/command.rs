@@ -61,6 +61,10 @@ pub enum Command {
     /// goes back to it and pauses. Play or pause pressed during the hold
     /// keeps the deck playing instead. Otherwise nothing happens.
     CueRelease,
+    /// Store the playhead in `slot` when it is empty, as [`Command::SetCue`],
+    /// and empty it when it holds a cue, as [`Command::ClearCue`]. This is
+    /// shift and a pad: the pad alone only jumps.
+    ToggleCue(CueSlot),
     /// Empty `slot`. Takes effect at once, whatever the quantize setting.
     ClearCue(CueSlot),
     /// Remember a loop start at the playhead, snapped when loop-in quantize is on.

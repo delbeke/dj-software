@@ -338,7 +338,7 @@ action = "headphone-cue"
 # Browse knob is channel 7, CC 64. One clockwise click sends 1.
 # Not bound: there is no library yet.
 
-# Left deck, top-left pad. Press stores the cue while paused and jumps to it while playing.
+# Left deck, top-left pad. A press jumps to the hot cue, playing or paused. An empty pad does nothing.
 [[input]]
 message = "note"
 channel = 8
@@ -470,6 +470,138 @@ channel = 10
 number = 7
 deck = 2
 action = "hot-cue"
+slot = 8
+
+# Shift and a pad sets an empty hot cue and clears a set one. The FLX4 shifts
+# pads in hardware: the same note numbers arrive one channel up, 9 for the
+# left deck and 11 for the right.
+
+[[input]]
+message = "note"
+channel = 9
+number = 0
+deck = 1
+action = "hot-cue-edit"
+slot = 1
+
+[[input]]
+message = "note"
+channel = 9
+number = 1
+deck = 1
+action = "hot-cue-edit"
+slot = 2
+
+[[input]]
+message = "note"
+channel = 9
+number = 2
+deck = 1
+action = "hot-cue-edit"
+slot = 3
+
+[[input]]
+message = "note"
+channel = 9
+number = 3
+deck = 1
+action = "hot-cue-edit"
+slot = 4
+
+[[input]]
+message = "note"
+channel = 9
+number = 4
+deck = 1
+action = "hot-cue-edit"
+slot = 5
+
+[[input]]
+message = "note"
+channel = 9
+number = 5
+deck = 1
+action = "hot-cue-edit"
+slot = 6
+
+[[input]]
+message = "note"
+channel = 9
+number = 6
+deck = 1
+action = "hot-cue-edit"
+slot = 7
+
+[[input]]
+message = "note"
+channel = 9
+number = 7
+deck = 1
+action = "hot-cue-edit"
+slot = 8
+
+[[input]]
+message = "note"
+channel = 11
+number = 0
+deck = 2
+action = "hot-cue-edit"
+slot = 1
+
+[[input]]
+message = "note"
+channel = 11
+number = 1
+deck = 2
+action = "hot-cue-edit"
+slot = 2
+
+[[input]]
+message = "note"
+channel = 11
+number = 2
+deck = 2
+action = "hot-cue-edit"
+slot = 3
+
+[[input]]
+message = "note"
+channel = 11
+number = 3
+deck = 2
+action = "hot-cue-edit"
+slot = 4
+
+[[input]]
+message = "note"
+channel = 11
+number = 4
+deck = 2
+action = "hot-cue-edit"
+slot = 5
+
+[[input]]
+message = "note"
+channel = 11
+number = 5
+deck = 2
+action = "hot-cue-edit"
+slot = 6
+
+[[input]]
+message = "note"
+channel = 11
+number = 6
+deck = 2
+action = "hot-cue-edit"
+slot = 7
+
+[[input]]
+message = "note"
+channel = 11
+number = 7
+deck = 2
+action = "hot-cue-edit"
 slot = 8
 
 # Crossfader. CC 31 is the coarse position, CC 63 the fine one.

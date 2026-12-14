@@ -219,6 +219,8 @@ impl Deck {
             Command::CuePress => self.cue_press(),
             Command::CueRelease => self.cue_release(),
             Command::ClearCue(slot) => self.clear_cue(slot),
+            Command::ToggleCue(slot) if self.cue(slot).is_some() => self.clear_cue(slot),
+            Command::ToggleCue(slot) => self.set_cue(slot),
             Command::LoopIn => self.loop_in(),
             Command::LoopOut => self.loop_out(),
             Command::ClearLoop => self.clear_loop(),

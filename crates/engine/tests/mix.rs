@@ -1142,3 +1142,35 @@ fn a_playing_cue_press_returns_to_the_cue_and_the_release_does_nothing() {
     assert!(!deck.is_playing());
     assert_eq!(deck.position_frames(), 1_200.0);
 }
+
+#[test]
+fn a_pad_only_jumps_and_the_toggle_sets_or_clears() {
+    let rate = 48_000;
+    let mut engine = cue_engine(rate);
+    let pad = CueSlot::Hot(2);
+
+    engine.deck_mut(0).unwrap().seek_frames(3_000.0);
+    engine.apply(0, Command::JumpCue(pad));
+    assert_eq!(engine.deck(0).unwrap().cue(pad), None, "an empty pad does not set");
+    assert_eq!(engine.deck(0).unwrap().position_frames(), 3_000.0);
+
+    engine.apply(0, Command::ToggleCue(pad));
+    assert_eq!(engine.deck(0).unwrap().cue(pad), Some(3_000.0), "shift sets an empty pad");
+
+    engine.deck_mut(0).unwrap().seek_frames(9_000.0);
+    engine.apply(0, Command::JumpCue(pad));
+    let deck = engine.deck(0).unwrap();
+    assert_eq!(deck.position_frames(), 3_000.0, "a paused pad jumps");
+    assert!(!deck.is_playing(), "and stays paused");
+    assert_eq!(deck.cue(pad), Some(3_000.0), "the jump leaves the cue where it was");
+
+    engine.apply(0, Command::Play);
+    heard(&mut engine, 2_000);
+    engine.apply(0, Command::JumpCue(pad));
+    let deck = engine.deck(0).unwrap();
+    assert!(deck.is_playing(), "a playing pad keeps playing");
+    assert_eq!(deck.cue(pad), Some(3_000.0));
+
+    engine.apply(0, Command::ToggleCue(pad));
+    assert_eq!(engine.deck(0).unwrap().cue(pad), None, "shift clears a set pad");
+}
