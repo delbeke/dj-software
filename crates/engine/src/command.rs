@@ -155,10 +155,10 @@ pub enum Command {
     /// closed high-pass. The cutoff moves with the position. A value that is
     /// not a number is ignored. Values outside 0 to 1 stop at the ends.
     SetFilter(f32),
-    /// How close to a beat a newly set hot cue has to be, in seconds, to be
+    /// How close to a beat a newly set main or hot cue has to be, in seconds, to be
     /// stored on that beat. `0` stores the exact playhead. A value that is not
     /// a number, or below 0, is 0. Through the engine this applies to every
-    /// deck. Restored cues are never moved.
+    /// deck. Memory cues and restored cues are never moved.
     SetCueSnap(f64),
     /// Snap settings. Through the engine this applies to every deck.
     SetQuantize(crate::Quantize),

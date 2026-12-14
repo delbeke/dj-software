@@ -16,7 +16,7 @@
 //! # The level, in dB below full scale, that counts as sound. Pioneer's
 //! # players offer -36 to -78 in steps of 6, and ship at -60.
 //! auto_cue_db = -60
-//! # A hot cue set this close to a beat, and an auto cue this close, go on
+//! # A main or hot cue set this close to a beat, and an auto cue this close, go on
 //! # the beat. 0 keeps the exact playhead.
 //! cue_snap_ms = 50
 //! ```
@@ -59,7 +59,7 @@ pub struct DeckConfig {
     pub auto_cue: bool,
     /// A sample at or above this level, in dBFS, is the first sound.
     pub auto_cue_db: f64,
-    /// Milliseconds. A hot cue set, or a first sound found, this close to a
+    /// Milliseconds. A main or hot cue set, or a first sound found, this close to a
     /// beat of the grid is stored on that beat. 0 turns the snap off.
     pub cue_snap_ms: f64,
 }

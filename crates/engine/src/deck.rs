@@ -104,7 +104,7 @@ pub struct Deck {
     /// plays until the release takes it back there.
     cue_preview: bool,
     hot_cues: [Option<f64>; HOT_CUES],
-    /// A hot cue set this many seconds or less from a beat is stored on it.
+    /// A main or hot cue set this many seconds or less from a beat is stored on it.
     cue_snap: f64,
     /// Exact frames, packed from index 0. Empty slots stay empty.
     memory_cues: [Option<f64>; MEMORY_CUES],
@@ -824,8 +824,8 @@ impl Deck {
             }
             ScheduledAction::StoreCue(slot) => {
                 let at = match slot {
-                    CueSlot::Hot(_) => self.onto_beat(self.position),
-                    CueSlot::Main | CueSlot::Memory(_) => self.position,
+                    CueSlot::Main | CueSlot::Hot(_) => self.onto_beat(self.position),
+                    CueSlot::Memory(_) => self.position,
                 };
                 self.store_cue(slot, at);
             }
@@ -969,6 +969,13 @@ impl Deck {
             return;
         }
         self.set_cue(CueSlot::Main);
+        // A snapped cue moves the paused playhead onto it, so the next press
+        // is on the cue and holds instead of setting it again.
+        if let Some(cue) = self.main_cue {
+            if !self.playing && cue != self.position {
+                self.seek_frames(cue);
+            }
+        }
     }
 
     /// The CUE button coming up. Only a preview hold has anything to undo.

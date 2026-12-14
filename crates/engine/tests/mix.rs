@@ -1176,7 +1176,7 @@ fn a_pad_only_jumps_and_the_toggle_sets_or_clears() {
 }
 
 #[test]
-fn a_hot_cue_set_near_a_beat_is_stored_on_it_and_nothing_else_moves() {
+fn a_main_or_hot_cue_set_near_a_beat_is_stored_on_it_and_nothing_else_moves() {
     let rate = 48_000;
     let mut engine = cue_engine(rate);
     // 120 BPM is 24 000 frames a beat. 50 ms is 2 400 frames.
@@ -1197,7 +1197,15 @@ fn a_hot_cue_set_near_a_beat_is_stored_on_it_and_nothing_else_moves() {
 
     engine.deck_mut(0).unwrap().seek_frames(25_500.0);
     engine.apply(0, Command::CuePress);
-    assert_eq!(engine.deck(0).unwrap().cue(CueSlot::Main), Some(25_500.0), "the CUE button is exact");
+    assert_eq!(engine.deck(0).unwrap().cue(CueSlot::Main), Some(24_000.0), "the CUE button snaps");
+    assert_eq!(engine.deck(0).unwrap().position_frames(), 24_000.0, "the paused playhead follows");
+    engine.apply(0, Command::CuePress);
+    assert!(engine.deck(0).unwrap().is_previewing_cue(), "the next press holds");
+    engine.apply(0, Command::CueRelease);
+
+    engine.deck_mut(0).unwrap().seek_frames(25_500.0);
+    engine.apply(0, Command::SetCue(CueSlot::Memory(0)));
+    assert_eq!(engine.deck(0).unwrap().cue(CueSlot::Memory(0)), Some(25_500.0), "a memory cue is exact");
 
     engine.deck_mut(0).unwrap().restore_cue(CueSlot::Hot(3), 25_500.0);
     assert_eq!(engine.deck(0).unwrap().cue(CueSlot::Hot(3)), Some(25_500.0), "a stored cue is not moved");
