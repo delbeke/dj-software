@@ -22,6 +22,10 @@ pub const PROTOCOL_VERSION: u32 = 1;
 /// `firing_cue` is the stored cue on this deck that will start the armed
 /// deck, in the same frames. It is absent unless this deck is the leader and
 /// a cue is still ahead. The screen marks that frame.
+///
+/// `cues` is every cue the deck holds right now, so a cue set on the
+/// controller is marked before it reaches the catalogue. The main cue comes
+/// first, then the pads, then the memory cues.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DeckState {
@@ -35,6 +39,18 @@ pub struct DeckState {
     pub loop_end: Option<f64>,
     pub slip_position: Option<f64>,
     pub firing_cue: Option<f64>,
+    pub cues: Vec<CuePoint>,
+}
+
+/// One cue on a deck. `kind` is `main`, `hot`, or `memory`. `slot` is the
+/// pad or memory slot from 0, and absent on the main cue. `frame` is the
+/// exact source frame.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CuePoint {
+    pub kind: &'static str,
+    pub slot: Option<u8>,
+    pub frame: f64,
 }
 
 /// Both decks, plus a counter that moves only when a deck takes a new file.

@@ -9,6 +9,13 @@
 //! [library]
 //! # Seconds a track has to be heard on the main output before it counts as played.
 //! played_after_seconds = 30
+//!
+//! [deck]
+//! # A track with no stored main cue waits on its first sound.
+//! auto_cue = true
+//! # The level, in dB below full scale, that counts as sound. Pioneer's
+//! # players offer -36 to -78 in steps of 6, and ship at -60.
+//! auto_cue_db = -60
 //! ```
 
 use std::path::{Path, PathBuf};
@@ -23,6 +30,7 @@ pub const DEFAULT_PATH: &str = "dj.toml";
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
     pub library: LibraryConfig,
+    pub deck: DeckConfig,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -41,6 +49,32 @@ impl Default for LibraryConfig {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct DeckConfig {
+    /// Put the main cue on the first sound of a track that has none stored.
+    pub auto_cue: bool,
+    /// A sample at or above this level, in dBFS, is the first sound.
+    pub auto_cue_db: f64,
+}
+
+impl Default for DeckConfig {
+    fn default() -> Self {
+        Self {
+            auto_cue: true,
+            auto_cue_db: -60.0,
+        }
+    }
+}
+
+impl DeckConfig {
+    /// The auto-cue level as a linear sample value, or `None` when auto cue is off.
+    pub fn auto_cue_level(&self) -> Option<f32> {
+        self.auto_cue
+            .then(|| 10f64.powf(self.auto_cue_db / 20.0) as f32)
+    }
+}
+
 impl Config {
     pub fn parse(text: &str) -> Result<Self, HostError> {
         let config: Config =
@@ -49,6 +83,12 @@ impl Config {
         if !seconds.is_finite() || seconds < 0.0 {
             return Err(HostError::Usage(format!(
                 "config: library.played_after_seconds has to be 0 or more, got {seconds}"
+            )));
+        }
+        let level = config.deck.auto_cue_db;
+        if !level.is_finite() || !(-120.0..=0.0).contains(&level) {
+            return Err(HostError::Usage(format!(
+                "config: deck.auto_cue_db has to be between -120 and 0, got {level}"
             )));
         }
         Ok(config)
@@ -84,6 +124,17 @@ mod tests {
         assert_eq!(config.library.played_after_seconds, 45.0);
         assert!(Config::parse("[library]\nplayed_after_seconds = -1\n").is_err());
         assert!(Config::parse("[library]\nplayed_after = 4\n").is_err());
+    }
+
+    #[test]
+    fn auto_cue_is_on_at_minus_60_and_can_be_moved_or_turned_off() {
+        let level = Config::default().deck.auto_cue_level().unwrap();
+        assert!((level - 0.001).abs() < 1e-7);
+        let config = Config::parse("[deck]\nauto_cue_db = -36\n").unwrap();
+        assert!((config.deck.auto_cue_level().unwrap() - 0.015_848_932).abs() < 1e-6);
+        let off = Config::parse("[deck]\nauto_cue = false\n").unwrap();
+        assert_eq!(off.deck.auto_cue_level(), None);
+        assert!(Config::parse("[deck]\nauto_cue_db = 6\n").is_err());
     }
 
     #[test]

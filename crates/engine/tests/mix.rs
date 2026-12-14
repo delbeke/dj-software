@@ -1054,3 +1054,91 @@ fn phase_between(engine: &Engine) -> f64 {
         },
     )
 }
+
+fn cue_engine(rate: u32) -> Engine {
+    let mut engine = Engine::new(rate);
+    engine.deck_mut(0).unwrap().load(tone(440.0, rate, rate * 2));
+    engine.set_crossfader(0.0);
+    engine
+}
+
+fn heard(engine: &mut Engine, frames: usize) -> Vec<[f32; 2]> {
+    let mut output = vec![[0.0; 2]; frames];
+    engine.process(&mut output);
+    output
+}
+
+#[test]
+fn a_paused_cue_press_away_from_the_cue_stores_the_playhead_and_stays_silent() {
+    let rate = 48_000;
+    let mut engine = cue_engine(rate);
+    engine.deck_mut(0).unwrap().seek_frames(2_500.0);
+    engine.apply(0, Command::CuePress);
+    let out = heard(&mut engine, 256);
+    let deck = engine.deck(0).unwrap();
+    assert_eq!(deck.cue(CueSlot::Main), Some(2_500.0));
+    assert!(!deck.is_playing());
+    assert!(out.iter().all(|frame| *frame == [0.0, 0.0]));
+    engine.apply(0, Command::CueRelease);
+    assert_eq!(engine.deck(0).unwrap().position_frames(), 2_500.0);
+}
+
+#[test]
+fn holding_cue_on_the_cue_plays_and_the_release_returns_and_pauses() {
+    let rate = 48_000;
+    let mut engine = cue_engine(rate);
+    engine.deck_mut(0).unwrap().seek_frames(2_500.0);
+    engine.apply(0, Command::CuePress);
+    engine.apply(0, Command::CueRelease);
+
+    engine.apply(0, Command::CuePress);
+    let out = heard(&mut engine, 4_800);
+    assert!(engine.deck(0).unwrap().is_playing(), "the hold plays");
+    assert!(out.iter().any(|frame| frame[0].abs() > 0.1), "the hold is heard");
+    assert!((engine.deck(0).unwrap().position_frames() - 7_300.0).abs() < 1.0);
+
+    engine.apply(0, Command::CueRelease);
+    let deck = engine.deck(0).unwrap();
+    assert!(!deck.is_playing(), "the release pauses");
+    assert_eq!(deck.position_frames(), 2_500.0, "the release lands on the cue");
+    assert_eq!(deck.cue(CueSlot::Main), Some(2_500.0), "the hold does not move the cue");
+    let after = heard(&mut engine, 256);
+    assert!(after.iter().all(|frame| *frame == [0.0, 0.0]));
+}
+
+#[test]
+fn play_during_a_cue_hold_keeps_the_deck_playing_after_the_release() {
+    let rate = 48_000;
+    let mut engine = cue_engine(rate);
+    engine.deck_mut(0).unwrap().restore_cue(CueSlot::Main, 0.0);
+    engine.apply(0, Command::CuePress);
+    heard(&mut engine, 1_000);
+    // The FLX4's play button sends pause while the deck is moving.
+    engine.apply(0, Command::Pause);
+    assert!(engine.deck(0).unwrap().is_playing());
+    engine.apply(0, Command::CueRelease);
+    heard(&mut engine, 1_000);
+    let deck = engine.deck(0).unwrap();
+    assert!(deck.is_playing(), "the release leaves a latched deck playing");
+    assert!((deck.position_frames() - 2_000.0).abs() < 1.0);
+
+    engine.apply(0, Command::Pause);
+    assert!(!engine.deck(0).unwrap().is_playing(), "the next pause is a pause");
+}
+
+#[test]
+fn a_playing_cue_press_returns_to_the_cue_and_the_release_does_nothing() {
+    let rate = 48_000;
+    let mut engine = cue_engine(rate);
+    engine.deck_mut(0).unwrap().restore_cue(CueSlot::Main, 1_200.0);
+    engine.apply(0, Command::Play);
+    heard(&mut engine, 3_000);
+    engine.apply(0, Command::CuePress);
+    let deck = engine.deck(0).unwrap();
+    assert!(!deck.is_playing());
+    assert_eq!(deck.position_frames(), 1_200.0);
+    engine.apply(0, Command::CueRelease);
+    let deck = engine.deck(0).unwrap();
+    assert!(!deck.is_playing());
+    assert_eq!(deck.position_frames(), 1_200.0);
+}

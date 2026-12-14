@@ -374,7 +374,7 @@ impl Session {
             Edge::Release => !pressed,
             Edge::Change => true,
         };
-        if !edge_ok && !matches!(bind.action, Action::JogTouch | Action::Shift) {
+        if !edge_ok && !matches!(bind.action, Action::JogTouch | Action::Shift | Action::Cue) {
             return None;
         }
 
@@ -383,8 +383,10 @@ impl Session {
             Action::Play if (now.playing)(deck) => Command::Pause,
             Action::Play => Command::Play,
             Action::HeadphoneCue => Command::SetHeadphoneCue(!(now.headphone_cue)(deck)),
-            Action::Cue if (now.playing)(deck) => Command::ReturnToCue,
-            Action::Cue => Command::SetCue(CueSlot::Main),
+            // The deck decides what a press means: it knows whether the
+            // playhead sits on the main cue. The release ends a preview hold.
+            Action::Cue if pressed => Command::CuePress,
+            Action::Cue => Command::CueRelease,
             Action::HotCue if (now.playing)(deck) => Command::JumpCue(CueSlot::Hot(bind.slot)),
             Action::HotCue => Command::SetCue(CueSlot::Hot(bind.slot)),
             Action::Sync => Command::Sync,
@@ -634,7 +636,7 @@ scale = 0.02
     }
 
     #[test]
-    fn play_toggles_and_a_paused_cue_stores_the_playhead() {
+    fn play_toggles_and_cue_goes_to_the_deck() {
         let mut session = session();
         let outputs = session.handle(
             MidiMessage::Note {
@@ -671,7 +673,7 @@ scale = 0.02
             outputs,
             vec![Output::Deck {
                 deck: 0,
-                command: Command::SetCue(CueSlot::Main)
+                command: Command::CuePress
             }]
         );
     }
@@ -1270,48 +1272,29 @@ range = 0.08
     }
 
     #[test]
-    fn a_playing_cue_returns_and_a_paused_cue_stores() {
+    fn the_flx4_cue_sends_its_press_and_its_release_whatever_the_deck_is_doing() {
         let mut session = Session::new(
             Map::parse(include_str!("../../../mappings/ddj-flx4.toml")).expect("flx4 map"),
         );
-        let playing = session.handle(
-            MidiMessage::Note {
-                channel: 0,
-                note: 12,
-                velocity: 127,
-            },
-            |_| true,
-            |_| 1.0,
-            |_| 1.0,
-            |_| false,
-            0.5,
-        );
-        assert_eq!(
-            playing,
-            vec![Output::Deck {
-                deck: 0,
-                command: Command::ReturnToCue
-            }]
-        );
-        let paused = session.handle(
-            MidiMessage::Note {
-                channel: 0,
-                note: 12,
-                velocity: 127,
-            },
-            |_| false,
-            |_| 1.0,
-            |_| 1.0,
-            |_| false,
-            0.5,
-        );
-        assert_eq!(
-            paused,
-            vec![Output::Deck {
-                deck: 0,
-                command: Command::SetCue(CueSlot::Main)
-            }]
-        );
+        let mut cue = |velocity: u8, playing: bool| {
+            session.handle(
+                MidiMessage::Note {
+                    channel: 0,
+                    note: 12,
+                    velocity,
+                },
+                move |_| playing,
+                |_| 1.0,
+                |_| 1.0,
+                |_| false,
+                0.5,
+            )
+        };
+        let deck = |command| vec![Output::Deck { deck: 0, command }];
+        assert_eq!(cue(127, true), deck(Command::CuePress));
+        assert_eq!(cue(0, true), deck(Command::CueRelease));
+        assert_eq!(cue(127, false), deck(Command::CuePress));
+        assert_eq!(cue(0, false), deck(Command::CueRelease));
     }
 
     /// One clockwise step. Channel 0 is the left deck. Controller 34 is the

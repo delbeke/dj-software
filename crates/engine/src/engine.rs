@@ -261,6 +261,20 @@ impl Engine {
         }
         match command {
             Command::Sync => self.engage_sync(deck),
+            // Play during a cue hold keeps the deck going when CUE comes up.
+            // The deck is already moving, so there is no start to delay.
+            Command::Play | Command::Pause if self.decks[deck].is_previewing_cue() => {
+                self.decks[deck].apply(command);
+            }
+            Command::CuePress
+                if self.decks[deck].is_playing() && !self.decks[deck].is_previewing_cue() =>
+            {
+                self.apply(deck, Command::ReturnToCue);
+            }
+            Command::CuePress => {
+                self.pending_plays[deck] = None;
+                self.decks[deck].apply(command);
+            }
             Command::Play => {
                 if let Some(at) = self.delayed_play_at(deck) {
                     self.pending_plays[deck] = Some(at);

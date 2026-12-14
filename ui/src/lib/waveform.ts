@@ -1,4 +1,5 @@
 import type { CueMark, LoopMark } from "./api";
+import { FLAG_FONT, glsl, layered, layoutTags, MARK, paintTags } from "./marks.ts";
 
 export type Wave = {
   peaks: Uint8Array;
@@ -21,6 +22,7 @@ void main() {
   gl_Position = vec4(position, 0.0, 1.0);
 }`;
 
+// Cue kinds in the shader: 0 main, 1 pad, 2 memory.
 const FRAG = `#version 300 es
 precision highp float;
 in vec2 uv;
@@ -64,14 +66,14 @@ void main() {
   float bodyAmt = smoothstep(body + aa, body - aa, dist) * onTrack;
   vec3 shade = mix(bg, peakColor, peakAmt);
   shade = mix(shade, bodyColor, bodyAmt);
+  float px = max(fwidth(uv.x), 1.0e-5);
   for (int i = 0; i < 4; i++) {
     if (i >= loopCount) break;
     if (uv.x >= loopStart[i] && uv.x <= loopEnd[i]) {
-      shade += vec3(0.05, 0.06, 0.03) * onTrack * (1.0 - inMargin);
+      shade += vec3(0.03, 0.07, 0.02) * onTrack * (1.0 - inMargin);
     }
   }
   if (beatEvery > 0.0) {
-    float px = max(fwidth(uv.x), 1.0e-5);
     float along = (uv.x - beatOrigin) / beatEvery;
     vec3 beatColor = vec3(0.62, 0.68, 0.76);
     vec3 barColor = vec3(0.18, 0.78, 0.70);
@@ -95,14 +97,22 @@ void main() {
     float strength = mix(mix(0.18, 0.72, inMargin), mix(0.7, 1.0, inMargin), barLine);
     shade = mix(shade, grid, mark * onTrack * strength);
   }
+  for (int i = 0; i < 4; i++) {
+    if (i >= loopCount) break;
+    float edge = min(abs(uv.x - loopStart[i]), abs(uv.x - loopEnd[i]));
+    shade = mix(shade, ${glsl(MARK.loop)}, smoothstep(px * 1.2, 0.0, edge) * 0.85);
+  }
+  // Uploaded memory first and main last, so the main cue is on top.
   for (int i = 0; i < 24; i++) {
     if (i >= cueCount) break;
     float cueDist = abs(uv.x - cueAt[i]);
-    float line = smoothstep(0.0014, 0.0, cueDist) * onTrack;
-    vec3 mark = vec3(0.95, 0.76, 0.32);
-    if (cueKind[i] > 1.5) mark = vec3(0.55, 0.58, 0.64);
-    else if (cueKind[i] > 0.5) mark = vec3(0.49, 0.71, 1.0);
-    shade = mix(shade, mark, line);
+    vec3 mark = ${glsl(MARK.main)};
+    float wide = 1.0;
+    if (cueKind[i] > 1.5) mark = ${glsl(MARK.memory)};
+    else if (cueKind[i] > 0.5) mark = ${glsl(MARK.hot)};
+    else wide = 1.4;
+    float line = smoothstep(px * wide, px * (wide - 1.0), cueDist) * onTrack;
+    shade = mix(shade, mark, line * mix(0.8, 1.0, inMargin));
   }
   if (firing >= 0.0) {
     float x = clamp(firing, 0.002, 0.998);
@@ -129,11 +139,21 @@ void main() {
 const DETAIL_BEATS = 8;
 const DETAIL_SECONDS = 8;
 
-export function attachWaveform(canvas: HTMLCanvasElement, detail = false) {
+export function attachWaveform(
+  canvas: HTMLCanvasElement,
+  detail = false,
+  overlay: HTMLCanvasElement | null = null,
+) {
   const context = canvas.getContext("webgl2", { alpha: false, antialias: false });
   if (!context) {
-    return { draw(_wave: Wave) {}, head(_fraction: number, _ghost = -1, _firing = -1) {}, drop() {} };
+    return {
+      draw(_wave: Wave) {},
+      marks(_cues: CueMark[]) {},
+      head(_fraction: number, _ghost = -1, _firing = -1) {},
+      drop() {},
+    };
   }
+  const tags = overlay?.getContext("2d") ?? null;
   const gl: WebGL2RenderingContext = context;
   const program = programOf(gl, VERT, FRAG);
   const buffer = gl.createBuffer();
@@ -221,7 +241,7 @@ export function attachWaveform(canvas: HTMLCanvasElement, detail = false) {
     const cueKind = new Float32Array(MAX_CUES);
     let cueCount = 0;
     if (duration > 0) {
-      for (const cue of current.cues) {
+      for (const cue of layered(current.cues)) {
         if (cueCount >= MAX_CUES) break;
         cueAt[cueCount] = intoView(cue.frame / duration);
         cueKind[cueCount] = cue.kind === "main" ? 0 : cue.kind === "hot" ? 1 : 2;
@@ -252,6 +272,30 @@ export function attachWaveform(canvas: HTMLCanvasElement, detail = false) {
     gl.uniform1f(gl.getUniformLocation(program, "ghost"), ghostNeedle());
     gl.uniform1f(gl.getUniformLocation(program, "firing"), firingNeedle());
     gl.drawArrays(gl.TRIANGLES, 0, 3);
+    paintOverlay();
+  }
+
+  /** The heads and numbered flags. The lines under them are the shader's. */
+  function paintOverlay() {
+    if (!overlay || !tags) return;
+    const cssWidth = overlay.clientWidth;
+    const cssHeight = overlay.clientHeight;
+    const width = Math.max(1, Math.floor(cssWidth * devicePixelRatio));
+    const height = Math.max(1, Math.floor(cssHeight * devicePixelRatio));
+    if (overlay.width !== width || overlay.height !== height) {
+      overlay.width = width;
+      overlay.height = height;
+    }
+    tags.font = FLAG_FONT;
+    const placed = layoutTags(
+      current.cues,
+      current.durationFrames ?? 0,
+      viewOrigin,
+      viewSpan,
+      cssWidth,
+      (label) => tags.measureText(label).width,
+    );
+    paintTags(tags, placed, cssWidth, cssHeight, devicePixelRatio);
   }
 
   function frameView(width: number): Projected {
@@ -308,6 +352,11 @@ export function attachWaveform(canvas: HTMLCanvasElement, detail = false) {
       current = wave;
       parsed = readWaveform(wave.peaks);
       drawnKey = "";
+      paint();
+    },
+    /** New cues for the same file: the picture stays, the marks move. */
+    marks(cues: CueMark[]) {
+      current = { ...current, cues };
       paint();
     },
     head(fraction: number, ghostFraction = -1, firingFraction = -1) {

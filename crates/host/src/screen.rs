@@ -51,9 +51,23 @@ pub struct ScreenOptions {
 struct Gate {
     stage: Arc<Stage>,
     clients: Arc<Mutex<Vec<Client>>>,
-    paths: Arc<Mutex<[Option<PathBuf>; 2]>>,
+    loaded: Arc<Mutex<[Option<OnDeck>; 2]>>,
     batch: Batch,
+    /// Linear level of the first sound, or `None` when auto cue is off.
+    auto_cue: Option<f32>,
 }
+
+/// The file on a deck, for the write-back when the host stops.
+struct OnDeck {
+    path: PathBuf,
+    /// The main cue auto cue placed. A main cue still on that frame is not
+    /// written back, so a later change of level still applies to the track.
+    auto_cue: Option<f64>,
+}
+
+/// How far into a track auto cue looks for the first sound. A quieter intro
+/// than that waits at the start.
+const AUTO_CUE_SECONDS: u64 = 60;
 
 pub fn serve(options: &ScreenOptions) -> Result<(), HostError> {
     let config = Config::load(&options.config)?;
@@ -77,7 +91,7 @@ pub fn serve(options: &ScreenOptions) -> Result<(), HostError> {
         None
     };
     let clients = Arc::new(Mutex::new(Vec::new()));
-    let paths = Arc::new(Mutex::new([None, None]));
+    let loaded = Arc::new(Mutex::new([None, None]));
     let batch = Batch::start(Arc::clone(&library));
     let publishing = {
         let stage = Arc::clone(&stage);
@@ -104,8 +118,9 @@ pub fn serve(options: &ScreenOptions) -> Result<(), HostError> {
                 let gate = Gate {
                     stage: Arc::clone(&stage),
                     clients: Arc::clone(&clients),
-                    paths: Arc::clone(&paths),
+                    loaded: Arc::clone(&loaded),
                     batch: batch.clone(),
+                    auto_cue: config.deck.auto_cue_level(),
                 };
                 thread::spawn(move || session(stream, library, Some(gate)));
             }
@@ -125,7 +140,7 @@ pub fn serve(options: &ScreenOptions) -> Result<(), HostError> {
     drop(decks);
     let _ = publishing.join();
     batch.shutdown();
-    remember(&mirrors, &paths, &options.db);
+    remember(&mirrors, &loaded, &options.db);
     if xruns > 0 {
         eprintln!("{xruns} audio callback error(s)");
     }
@@ -430,6 +445,14 @@ fn load_deck(library: &Mutex<Library>, gate: &Gate, request: &str, body: &[u8]) 
     if !ticket.current() {
         return cors(replaced(), origin);
     }
+    // A stored main cue wins. Without one, the deck waits on the first sound.
+    let auto_cue = match (looked.main, gate.auto_cue) {
+        (None, Some(level)) => first_sound(&audio, &ticket, level),
+        _ => None,
+    };
+    if !ticket.current() {
+        return cors(replaced(), origin);
+    }
     let path = looked.path.clone();
     gate.stage.offer(
         deck,
@@ -437,7 +460,7 @@ fn load_deck(library: &Mutex<Library>, gate: &Gate, request: &str, body: &[u8]) 
             track_id: asked.track_id,
             audio,
             grid: looked.grid,
-            main: looked.main,
+            main: looked.main.or(auto_cue),
             hot: looked.hot,
             memory: looked.memory,
             ticket: ticket.clone(),
@@ -451,8 +474,8 @@ fn load_deck(library: &Mutex<Library>, gate: &Gate, request: &str, body: &[u8]) 
         if gate.stage.track(deck) == asked.track_id {
             let revision = gate.stage.revision();
             if gate.stage.track(deck) == asked.track_id {
-                if let Ok(mut paths) = gate.paths.lock() {
-                    paths[deck] = Some(path);
+                if let Ok(mut loaded) = gate.loaded.lock() {
+                    loaded[deck] = Some(OnDeck { path, auto_cue });
                 }
                 let body = serde_json::json!({
                     "deck": deck,
@@ -473,6 +496,34 @@ fn load_deck(library: &Mutex<Library>, gate: &Gate, request: &str, body: &[u8]) 
                 ),
                 origin,
             );
+        }
+        thread::sleep(Duration::from_millis(1));
+    }
+}
+
+/// The first frame at `level` in the first [`AUTO_CUE_SECONDS`] of `audio`.
+///
+/// The worker is still decoding, so this reads what is published and waits
+/// a millisecond for more. A silent opening is a few chunks, read far faster
+/// than it plays. A newer load, the end of the file, the end of the window,
+/// or two seconds of waiting give up and leave the deck at the start.
+fn first_sound(audio: &dj_engine::Audio, ticket: &LoadTicket, level: f32) -> Option<f64> {
+    let limit = AUTO_CUE_SECONDS * u64::from(audio.sample_rate);
+    let started = Instant::now();
+    let mut from = 0;
+    loop {
+        let (found, reached) = audio.first_above(level, from, limit);
+        if let Some(frame) = found {
+            return Some(frame as f64);
+        }
+        from = reached;
+        let length = audio.duration_frames();
+        let read_all = length > 0.0 && from as f64 >= length;
+        if from >= limit || read_all || !ticket.current() {
+            return None;
+        }
+        if started.elapsed() > Duration::from_secs(2) {
+            return None;
         }
         thread::sleep(Duration::from_millis(1));
     }
@@ -733,20 +784,23 @@ fn attach_midi(
 
 fn remember(
     cues: &[Arc<crate::library::CueMirror>; 2],
-    paths: &Mutex<[Option<PathBuf>; 2]>,
+    loaded: &Mutex<[Option<OnDeck>; 2]>,
     db: &Path,
 ) {
-    let Ok(paths) = paths.lock() else {
+    let Ok(loaded) = loaded.lock() else {
         return;
     };
     for (index, mirror) in cues.iter().enumerate() {
-        let Some(path) = paths[index].as_ref() else {
+        let Some(on_deck) = loaded[index].as_ref() else {
             continue;
         };
-        let Some(stored) = mirror.load() else {
+        let Some(mut stored) = mirror.load() else {
             continue;
         };
-        crate::library::remember(&stored, db, path);
+        if stored.main.is_some() && stored.main == on_deck.auto_cue {
+            stored.main = None;
+        }
+        crate::library::remember(&stored, db, &on_deck.path);
     }
 }
 
@@ -1381,6 +1435,80 @@ mod tests {
     }
 
     #[test]
+    fn auto_cue_finds_the_first_sound_past_the_first_chunk() {
+        let dir = std::env::temp_dir().join(format!("dj-auto-cue-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let file = dir.join("intro.wav");
+        // 40 000 silent frames span more than two chunks. 1 000 of 32 768
+        // is about -30 dBFS, well above -60.
+        let mut samples = vec![0i16; 40_000];
+        samples.extend(std::iter::repeat_n(1_000i16, 8_000));
+        std::fs::write(&file, wav(&samples)).unwrap();
+        let ticket = dj_engine::LoadEpoch::new().accept();
+        let audio = match stream_file(&file, ticket.clone()) {
+            Ok(audio) => audio,
+            Err(reply) => panic!("load failed: {}", reply.status),
+        };
+        assert_eq!(first_sound(&audio, &ticket, 0.001), Some(40_000.0));
+        assert_eq!(first_sound(&audio, &ticket, 0.5), None, "nothing that loud");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_untouched_auto_cue_is_not_written_back_and_a_moved_one_is() {
+        use dj_engine::{CueSlot, Deck};
+
+        use crate::library::CueMirror;
+
+        let dir = std::env::temp_dir().join(format!("dj-auto-keep-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let file = dir.join("intro.wav");
+        std::fs::write(&file, wav(&[0; 64])).unwrap();
+        let db = dir.join("library.sqlite");
+        let id = {
+            let mut library = Library::open(&db).unwrap();
+            let root = library.add_root(&dir).unwrap();
+            library
+                .import(
+                    root,
+                    "intro.wav",
+                    TrackDraft {
+                        title: "Intro",
+                        artist: "Ada",
+                        album: "",
+                        duration_frames: Some(64),
+                        sample_rate: Some(48_000),
+                    },
+                )
+                .unwrap()
+        };
+        let main = |deck_main: f64| {
+            let mut deck = Deck::new();
+            deck.load(dj_engine::Audio::from_frames(48_000, vec![[0.0, 0.0]; 64]));
+            deck.restore_cue(CueSlot::Main, deck_main);
+            let mirror = Arc::new(CueMirror::new());
+            mirror.publish(&deck);
+            let mirrors = [mirror, Arc::new(CueMirror::new())];
+            let loaded = Mutex::new([
+                Some(OnDeck {
+                    path: file.clone(),
+                    auto_cue: Some(12.0),
+                }),
+                None,
+            ]);
+            remember(&mirrors, &loaded, &db);
+            let library = Library::open(&db).unwrap();
+            let cues = library.cues(id).unwrap();
+            cues.iter()
+                .find(|cue| cue.kind == CueKind::Main)
+                .map(|cue| cue.position_frame)
+        };
+        assert_eq!(main(12.0), None, "the auto cue stays a guess");
+        assert_eq!(main(20.0), Some(20.0), "a cue the DJ set is kept");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn the_screen_reads_a_track_and_refuses_another_origin() {
         let dir = std::env::temp_dir().join(format!("dj-screen-{}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
@@ -1953,7 +2081,7 @@ mod tests {
             })
         };
         let clients = Arc::new(Mutex::new(Vec::new()));
-        let paths = Arc::new(Mutex::new([None, None]));
+        let loaded = Arc::new(Mutex::new([None, None]));
         let library = Arc::new(Mutex::new(Library::open(&db).unwrap()));
         let publishing = {
             let stage = Arc::clone(&stage);
@@ -1969,8 +2097,9 @@ mod tests {
             let gate = Gate {
                 stage: Arc::clone(&stage),
                 clients: Arc::clone(&clients),
-                paths,
+                loaded,
                 batch: Batch::idle(),
+                auto_cue: None,
             };
             let stop = Arc::clone(&stop);
             thread::spawn(move || {

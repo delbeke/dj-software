@@ -174,6 +174,13 @@ The catalogue and the waveform already know a memory cue and a saved loop. The d
 - [x] Halve and double the active loop. A change ahead of the playhead does not click
 - [x] Memory cues on the deck: set, clear, and jump, restored on load, and start-on-next-cue can count them
 - [x] The deck's loop is written back when playback stops. Loading leaves the loop stored
+- [x] The CUE button, CDJ style: paused away from the main cue it stores the playhead, paused on it a hold plays and the release returns and pauses, play during the hold keeps playing, and while playing it returns and pauses
+- [ ] The CUE hold checked on a plugged-in FLX4
+- [x] A loaded deck waits on its main cue
+- [x] Auto cue: a track with no stored main cue gets one on its first sound, -60 dBFS by default. An untouched auto cue is not written back
+- [x] The live state carries the deck's cues, so the screen marks a cue as soon as it is set
+- [x] Each mark kind has its own colour: the main cue is amber with a head at both edges, pads are blue flags along the top, memory cues are red flags along the bottom, and a loop is green. Pads and memory cues show their number
+- [ ] Loading another track on a deck writes back the cues of the track it replaces
 
 ## 15. Catalogue follow-ups
 
@@ -229,6 +236,7 @@ Read from the device, then bind. Master cue is block 12. Loop roll and beat jump
 Many options, one file, a default for every key. Live controls win after launch. Restart stays limited to the sound card, the sample rate, the buffer size, and whether a port is bound.
 
 - [x] `dj.toml` beside the host, or `--config`, sets how long a track plays before it counts as played, 30 s by default
+- [x] `deck.auto_cue` turns auto cue off, and `deck.auto_cue_db` sets its level
 - [ ] One config file with a default for every key
 - [ ] Live controls win over the file for the rest of the session
 - [ ] The file chooses which cue kinds start-on-next-cue counts

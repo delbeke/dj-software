@@ -100,6 +100,9 @@ pub struct Deck {
     grid: Option<BeatGrid>,
     quantize: Quantize,
     main_cue: Option<f64>,
+    /// CUE is held on a paused deck that sat on its main cue, so the deck
+    /// plays until the release takes it back there.
+    cue_preview: bool,
     hot_cues: [Option<f64>; HOT_CUES],
     /// Exact frames, packed from index 0. Empty slots stay empty.
     memory_cues: [Option<f64>; MEMORY_CUES],
@@ -135,6 +138,7 @@ impl Deck {
             grid: None,
             quantize: Quantize::default(),
             main_cue: None,
+            cue_preview: false,
             hot_cues: [None; HOT_CUES],
             memory_cues: [None; MEMORY_CUES],
             scheduled: None,
@@ -158,6 +162,7 @@ impl Deck {
         self.roll_previous = None;
         self.slip = None;
         self.scheduled = None;
+        self.cue_preview = false;
         self.following = false;
         self.rate_bend = 1.0;
         self.gap_gain = 1.0;
@@ -197,6 +202,8 @@ impl Deck {
     /// enqueue the command instead of calling this.
     pub fn apply(&mut self, command: Command) {
         match command {
+            Command::Play if self.cue_preview => self.cue_preview = false,
+            Command::Pause if self.cue_preview => self.cue_preview = false,
             Command::Play => self.play(),
             Command::Pause => self.pause(),
             Command::SeekFrames(frames) => {
@@ -209,6 +216,8 @@ impl Deck {
             Command::SetCue(slot) => self.set_cue(slot),
             Command::JumpCue(slot) => self.jump_cue(slot),
             Command::ReturnToCue => self.return_to_cue(),
+            Command::CuePress => self.cue_press(),
+            Command::CueRelease => self.cue_release(),
             Command::ClearCue(slot) => self.clear_cue(slot),
             Command::LoopIn => self.loop_in(),
             Command::LoopOut => self.loop_out(),
@@ -907,6 +916,50 @@ impl Deck {
         self.jump_to(target, self.quantize.cue_jump);
     }
 
+    /// True while CUE is held on the main cue and the deck plays from it.
+    pub fn is_previewing_cue(&self) -> bool {
+        self.cue_preview
+    }
+
+    /// True when the playhead is on the main cue, within half a source frame.
+    pub fn at_main_cue(&self) -> bool {
+        self.main_cue
+            .is_some_and(|cue| (self.position - cue).abs() < 0.5)
+    }
+
+    /// The CUE button going down, CDJ style.
+    fn cue_press(&mut self) {
+        if self.playing && !self.cue_preview {
+            self.return_to_cue();
+            return;
+        }
+        if self.playing {
+            return;
+        }
+        if self.at_main_cue() {
+            self.play();
+            self.cue_preview = self.playing;
+            return;
+        }
+        self.set_cue(CueSlot::Main);
+    }
+
+    /// The CUE button coming up. Only a preview hold has anything to undo.
+    fn cue_release(&mut self) {
+        if !self.cue_preview {
+            return;
+        }
+        self.cue_preview = false;
+        let Some(cue) = self.main_cue else {
+            self.pause();
+            return;
+        };
+        self.slip = None;
+        self.rolling = false;
+        self.seek_frames(cue);
+        self.pause();
+    }
+
     /// The cue button while the deck is playing. The landing is the main cue,
     /// and the deck is paused once it is there. A late press still waits.
     fn return_to_cue(&mut self) {
@@ -1200,6 +1253,7 @@ struct DeckSnapshot {
     roll_previous: Option<Option<(f64, f64)>>,
     slip: Option<f64>,
     scheduled: Option<Scheduled>,
+    cue_preview: bool,
     following: bool,
     rate_bend: f64,
     key: KeyLock,
@@ -1219,6 +1273,7 @@ impl DeckSnapshot {
             roll_previous: deck.roll_previous,
             slip: deck.slip,
             scheduled: deck.scheduled,
+            cue_preview: deck.cue_preview,
             following: deck.following,
             rate_bend: deck.rate_bend,
             key: deck.key.clone(),
@@ -1237,6 +1292,7 @@ impl DeckSnapshot {
         deck.roll_previous = self.roll_previous;
         deck.slip = self.slip;
         deck.scheduled = self.scheduled;
+        deck.cue_preview = self.cue_preview;
         deck.following = self.following;
         deck.rate_bend = self.rate_bend;
         deck.key = self.key;

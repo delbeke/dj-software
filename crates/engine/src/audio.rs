@@ -113,6 +113,27 @@ impl Audio {
         }
     }
 
+    /// Look for the first frame in `from..upto` where either channel reaches
+    /// `level`, linear with full scale at 1. Only published frames are read.
+    /// The second value is where the search stopped, so a caller can come
+    /// back for the rest once a worker has published more. Auto cue uses
+    /// this to find the first sound.
+    pub fn first_above(&self, level: f32, from: u64, upto: u64) -> (Option<u64>, u64) {
+        let end = upto.min(self.published_frames());
+        let mut index = from;
+        while index < end {
+            let frame = match &self.live {
+                Some(live) => live.sample_at(index as f64),
+                None => self.frames[index as usize],
+            };
+            if frame[0].abs() >= level || frame[1].abs() >= level {
+                return (Some(index), index);
+            }
+            index += 1;
+        }
+        (None, index.max(from))
+    }
+
     pub(crate) fn is_playable(&self) -> bool {
         if self.sample_rate == 0 {
             return false;
@@ -1256,6 +1277,32 @@ mod tests {
     use std::sync::{Condvar, Mutex};
 
     use super::*;
+
+    #[test]
+    fn the_first_sound_is_the_first_frame_at_the_level_on_either_channel() {
+        let mut frames = vec![[0.0005, -0.0005]; 1_000];
+        frames[700] = [0.0, -0.002];
+        let audio = Audio::from_frames(48_000, frames);
+        assert_eq!(audio.first_above(0.001, 0, 1_000), (Some(700), 700));
+        assert_eq!(audio.first_above(0.001, 0, 500), (None, 500));
+        assert_eq!(audio.first_above(0.01, 0, 5_000), (None, 1_000));
+    }
+
+    #[test]
+    fn the_first_sound_search_stops_at_the_published_frames_and_resumes() {
+        let chunk = CHUNK_FRAMES as u64;
+        let live = LiveAudio::new(48_000, Some(chunk * 2), None);
+        live.publish(0, vec![[0.0, 0.0]; CHUNK_FRAMES]);
+        let audio = live.handle(48_000);
+        assert_eq!(audio.first_above(0.001, 0, chunk * 2), (None, chunk));
+        let mut rest = vec![[0.0, 0.0]; CHUNK_FRAMES];
+        rest[30] = [0.5, 0.5];
+        live.publish(chunk, rest);
+        assert_eq!(
+            audio.first_above(0.001, chunk, chunk * 2),
+            (Some(chunk + 30), chunk + 30)
+        );
+    }
 
     #[test]
     fn a_frame_past_the_published_chunk_is_silence() {

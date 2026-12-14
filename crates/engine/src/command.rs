@@ -52,6 +52,15 @@ pub enum Command {
     /// Jump to the main cue and pause when that jump happens. A press in the
     /// second half of the division still finishes the current audio first.
     ReturnToCue,
+    /// The CUE button going down. A playing deck returns to the main cue and
+    /// pauses, as [`Command::ReturnToCue`]. A paused deck sitting on its main
+    /// cue plays from it for as long as the button is held. A paused deck
+    /// anywhere else stores the playhead as the main cue.
+    CuePress,
+    /// The CUE button coming up. A hold that was playing from the main cue
+    /// goes back to it and pauses. Play or pause pressed during the hold
+    /// keeps the deck playing instead. Otherwise nothing happens.
+    CueRelease,
     /// Empty `slot`. Takes effect at once, whatever the quantize setting.
     ClearCue(CueSlot),
     /// Remember a loop start at the playhead, snapped when loop-in quantize is on.
