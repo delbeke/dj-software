@@ -45,9 +45,12 @@ pub enum Command {
     SetKeyLock(bool),
     /// Store the playhead in `slot`. The sample saved is the playhead itself.
     /// Quantize decides *when* a late press is accepted, not a later rewrite.
+    /// A pad set while a loop is on stores the loop, and calling the pad
+    /// turns it back on. A roll is a hold, so a pad set during one is a cue.
     SetCue(CueSlot),
     /// Jump to the cue in `slot`. A press in the second half of the division
-    /// waits for that boundary. The deck keeps playing.
+    /// waits for that boundary. The deck keeps playing. A pad that holds a
+    /// loop jumps to its in point and turns the loop on.
     JumpCue(CueSlot),
     /// Jump to the main cue and pause when that jump happens. A press in the
     /// second half of the division still finishes the current audio first.
@@ -63,7 +66,8 @@ pub enum Command {
     CueRelease,
     /// Store the playhead in `slot` when it is empty, as [`Command::SetCue`],
     /// and empty it when it holds a cue, as [`Command::ClearCue`]. This is
-    /// shift and a pad: the pad alone only jumps.
+    /// shift and a pad: the pad alone only jumps. A pad set while a loop is
+    /// on stores that loop instead, at once and exact.
     ToggleCue(CueSlot),
     /// Empty `slot`. Takes effect at once, whatever the quantize setting.
     ClearCue(CueSlot),

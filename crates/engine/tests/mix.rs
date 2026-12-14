@@ -283,6 +283,85 @@ fn a_loop_in_waits_for_its_loop_out_then_becomes_the_loop_start() {
 }
 
 #[test]
+fn a_pad_set_during_a_loop_holds_the_loop_and_calls_it_back() {
+    let rate = 48_000;
+    let mut deck = Deck::new();
+    deck.load(tone(440.0, rate, rate * 8));
+    deck.set_grid(Some(grid(120.0)));
+    deck.seek_frames(24_000.0);
+    deck.apply(Command::LoopIn);
+    deck.seek_frames(72_000.0);
+    deck.apply(Command::LoopOut);
+    deck.apply(Command::ToggleCue(CueSlot::Hot(2)));
+    assert_eq!(deck.cue(CueSlot::Hot(2)), Some(24_000.0));
+    assert_eq!(deck.hot_loop_end(2), Some(72_000.0));
+
+    deck.apply(Command::ClearLoop);
+    deck.seek_frames(150_000.0);
+    deck.play();
+    deck.apply(Command::JumpCue(CueSlot::Hot(2)));
+    assert_eq!(deck.loop_region(), Some((24_000.0, 72_000.0)));
+    assert!((deck.position_frames() - 24_000.0).abs() < 1e-6);
+
+    // Played past the out point, the read wraps inside the called loop.
+    let mut out = vec![[0.0; 2]; 60_000];
+    deck.process(&mut out, rate);
+    let position = deck.position_frames();
+    assert!(
+        (24_000.0..72_000.0).contains(&position),
+        "position {position}"
+    );
+}
+
+#[test]
+fn a_hot_loop_called_inside_another_loop_replaces_it() {
+    let rate = 48_000;
+    let mut deck = Deck::new();
+    deck.load(tone(440.0, rate, rate * 8));
+    deck.restore_hot_loop(0, 96_000.0, 120_000.0);
+    assert!(deck.set_loop(0.0, 48_000.0));
+    deck.seek_frames(10_000.0);
+    deck.apply(Command::JumpCue(CueSlot::Hot(0)));
+    assert_eq!(deck.loop_region(), Some((96_000.0, 120_000.0)));
+    assert_eq!(deck.position_frames(), 96_000.0);
+}
+
+#[test]
+fn a_pad_set_with_no_loop_is_a_plain_cue_and_clearing_drops_the_loop_end() {
+    let rate = 48_000;
+    let mut deck = Deck::new();
+    deck.load(tone(440.0, rate, rate * 4));
+    deck.restore_hot_loop(1, 1_000.0, 2_000.0);
+    deck.restore_hot_loop(1, 3_000.0, 3_000.0);
+    assert_eq!(deck.hot_loop_end(1), Some(2_000.0), "a backward range is refused");
+    deck.apply(Command::ToggleCue(CueSlot::Hot(1)));
+    assert_eq!(deck.cue(CueSlot::Hot(1)), None);
+    assert_eq!(deck.hot_loop_end(1), None);
+
+    deck.seek_frames(5_000.0);
+    deck.apply(Command::ToggleCue(CueSlot::Hot(1)));
+    assert_eq!(deck.cue(CueSlot::Hot(1)), Some(5_000.0));
+    assert_eq!(deck.hot_loop_end(1), None);
+    deck.apply(Command::JumpCue(CueSlot::Hot(1)));
+    assert_eq!(deck.loop_region(), None);
+}
+
+#[test]
+fn a_pad_set_during_a_roll_is_a_plain_cue() {
+    let rate = 48_000;
+    let mut deck = Deck::new();
+    deck.load(tone(440.0, rate, rate * 4));
+    deck.set_grid(Some(grid(120.0)));
+    deck.seek_frames(48_000.0);
+    deck.play();
+    deck.apply(Command::LoopRoll(1.0));
+    assert!(deck.is_rolling());
+    deck.apply(Command::ToggleCue(CueSlot::Hot(4)));
+    assert_eq!(deck.hot_loop_end(4), None);
+    assert!(deck.cue(CueSlot::Hot(4)).is_some());
+}
+
+#[test]
 fn playback_stops_at_the_end_of_the_track() {
     let rate = 48_000;
     let mut deck = Deck::new();

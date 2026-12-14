@@ -30,7 +30,9 @@
   const tempo = $derived(live?.tempo ?? 1);
   const bpm = $derived(heardBpm(view?.bpm ?? null, tempo));
   const percent = $derived(tempoPercent(tempo));
-  const cueKey = $derived(cues.map((cue) => `${cue.kind}${cue.slot}:${cue.frame}`).join(","));
+  const cueKey = $derived(
+    cues.map((cue) => `${cue.kind}${cue.slot}:${cue.frame}-${cue.endFrame ?? ""}`).join(","),
+  );
   const dropHere = $derived(drag.active && drag.target?.kind === "deck" && drag.target.deck === index);
   let shown = $state(0);
   let head: Glide | null = null;

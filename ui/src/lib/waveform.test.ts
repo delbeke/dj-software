@@ -1,5 +1,5 @@
 import type { DeckLive } from "./api.ts";
-import { liveLoop, loopKey, NO_LOOP, sliceWindow } from "./waveform.ts";
+import { isHotLoop, liveLoop, loopKey, NO_LOOP, sliceWindow } from "./waveform.ts";
 
 function check(name: string, ok: boolean) {
   if (!ok) throw new Error(name);
@@ -90,4 +90,15 @@ check(
   loopKey(looping) === loopKey(liveLoop(deckWith({ loopStart: 24_000, loopEnd: 48_000 }), 7)) &&
     loopKey(looping) !== loopKey(liveLoop(deckWith({ loopStart: 24_000, loopEnd: 36_000 }), 7)) &&
     loopKey(waiting) !== loopKey(NO_LOOP),
+);
+
+check("a pad with an out point holds a loop", isHotLoop({ kind: "hot", slot: 0, frame: 10, endFrame: 20 }));
+check("a plain pad is not a loop", !isHotLoop({ kind: "hot", slot: 0, frame: 10 }));
+check(
+  "a backward out point draws a plain pad",
+  !isHotLoop({ kind: "hot", slot: 0, frame: 10, endFrame: 10 }),
+);
+check(
+  "only a pad holds a loop",
+  !isHotLoop({ kind: "memory", slot: 0, frame: 10, endFrame: 20 }),
 );

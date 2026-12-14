@@ -237,6 +237,9 @@ pub struct Cue {
     pub id: i64,
     pub kind: CueKind,
     pub position_frame: f64,
+    /// The out point of a hot loop. `position_frame` is its in point. Only a
+    /// pad holds one.
+    pub end_frame: Option<f64>,
 }
 
 /// A saved loop. Inclusive start, exclusive end, in source frames.
@@ -320,6 +323,7 @@ impl Library {
             match version {
                 1 => tx.execute_batch(schema::TO_2)?,
                 2 => tx.execute_batch(&schema::to_3())?,
+                3 => tx.execute_batch(schema::TO_4)?,
                 other => return Err(Error::Schema(other)),
             }
             version += 1;
@@ -794,6 +798,35 @@ impl Library {
         Ok(id)
     }
 
+    /// Store a loop on a pad, replacing whatever the pad held. Calling the
+    /// pad turns the loop on. A range that does not run forward is refused.
+    pub fn set_hot_loop(
+        &mut self,
+        track_id: i64,
+        slot: u8,
+        start_frame: f64,
+        end_frame: f64,
+    ) -> Result<i64> {
+        self.require_track(track_id)?;
+        let (kind_name, slot) = cue_columns(CueKind::Hot(slot))?;
+        if !(start_frame.is_finite() && end_frame.is_finite() && end_frame > start_frame) {
+            return Err(Error::LoopOrder);
+        }
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute(
+            "DELETE FROM cues WHERE track_id = ?1 AND kind = ?2 AND slot IS ?3",
+            params![track_id, kind_name, slot],
+        )?;
+        let id = tx.query_row(
+            "INSERT INTO cues (track_id, kind, slot, position_frame, end_frame)
+             VALUES (?1, ?2, ?3, ?4, ?5) RETURNING id",
+            params![track_id, kind_name, slot, start_frame, end_frame],
+            |row| row.get(0),
+        )?;
+        tx.commit()?;
+        Ok(id)
+    }
+
     pub fn clear_cue(&mut self, track_id: i64, cue_id: i64) -> Result<()> {
         self.conn.execute(
             "DELETE FROM cues WHERE track_id = ?1 AND id = ?2",
@@ -804,7 +837,7 @@ impl Library {
 
     pub fn cues(&self, track_id: i64) -> Result<Vec<Cue>> {
         let mut statement = self.conn.prepare(
-            "SELECT id, kind, slot, position_frame FROM cues
+            "SELECT id, kind, slot, position_frame, end_frame FROM cues
              WHERE track_id = ?1
              ORDER BY CASE kind WHEN 'main' THEN 0 WHEN 'hot' THEN 1 ELSE 2 END, slot, id",
         )?;
@@ -821,6 +854,10 @@ impl Library {
                     id: row.get(0)?,
                     kind,
                     position_frame: row.get(3)?,
+                    end_frame: match kind {
+                        CueKind::Hot(_) => row.get(4)?,
+                        _ => None,
+                    },
                 })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -1523,6 +1560,16 @@ mod tests {
         assert!(library.set_cue(id, CueKind::Hot(8), 1.0).is_err());
         library.clear_cue(id, memory).unwrap();
         assert_eq!(library.cues(id).unwrap().len(), 3);
+        assert!(library.cues(id).unwrap().iter().all(|cue| cue.end_frame.is_none()));
+        library.set_hot_loop(id, 7, 250.0, 750.5).unwrap();
+        assert!(library.set_hot_loop(id, 6, 10.0, 10.0).is_err());
+        assert!(library.set_hot_loop(id, 8, 10.0, 20.0).is_err());
+        let pad = library.cues(id).unwrap()[2];
+        assert_eq!(pad.kind, CueKind::Hot(7));
+        assert_eq!((pad.position_frame, pad.end_frame), (250.0, Some(750.5)));
+        assert_eq!(library.cues(id).unwrap().len(), 3, "the loop replaced the pad");
+        library.set_cue(id, CueKind::Hot(7), 200.0).unwrap();
+        assert_eq!(library.cues(id).unwrap()[2].end_frame, None);
         library.save_loop(id, 1000.0, 2000.0).unwrap();
         assert!(library.save_loop(id, 5.0, 5.0).is_err());
         assert_eq!(
@@ -2382,6 +2429,25 @@ mod tests {
     }
 
     /// A version 2 file keeps its playlists, their order, and their entries.
+    #[test]
+    fn a_version_3_catalogue_keeps_its_pads_as_plain_cues() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(&schema::version_3()).unwrap();
+        conn.execute("INSERT INTO schema_version (version) VALUES (3)", []).unwrap();
+        conn.execute_batch(
+            "INSERT INTO tracks (id, audio_hash, title) VALUES (1, zeroblob(32), 'One');
+             INSERT INTO cues (track_id, kind, slot, position_frame) VALUES (1, 'hot', 2, 480.5);",
+        )
+        .unwrap();
+        let mut library = Library::from_connection(conn).unwrap();
+        let cues = library.cues(1).unwrap();
+        assert_eq!(cues.len(), 1);
+        assert_eq!(cues[0].kind, CueKind::Hot(2));
+        assert_eq!((cues[0].position_frame, cues[0].end_frame), (480.5, None));
+        library.set_hot_loop(1, 2, 480.5, 960.0).unwrap();
+        assert_eq!(library.cues(1).unwrap()[0].end_frame, Some(960.0));
+    }
+
     #[test]
     fn a_version_2_catalogue_becomes_a_tree() {
         let conn = Connection::open_in_memory().unwrap();

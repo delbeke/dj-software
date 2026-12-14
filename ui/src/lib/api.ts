@@ -27,6 +27,8 @@ export type CueMark = {
   kind: "main" | "hot" | "memory";
   slot: number | null;
   frame: number;
+  /** A pad that holds a loop: `frame` is the in point and this the out point. */
+  endFrame?: number | null;
 };
 
 export type LoopMark = {

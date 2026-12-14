@@ -51,6 +51,8 @@ enum ScheduledAction {
     JumpThenPause(f64),
     StoreCue(CueSlot),
     BeatJump(f64),
+    /// Seek to the start of a hot loop and turn that loop on.
+    HotLoop(f64, f64),
 }
 
 /// A playing deck. `process` fills an output buffer and is the only way audio
@@ -104,6 +106,8 @@ pub struct Deck {
     /// plays until the release takes it back there.
     cue_preview: bool,
     hot_cues: [Option<f64>; HOT_CUES],
+    /// The out point of a pad that holds a loop. The pad's cue is the in point.
+    hot_loop_ends: [Option<f64>; HOT_CUES],
     /// A main or hot cue set this many seconds or less from a beat is stored on it.
     cue_snap: f64,
     /// Exact frames, packed from index 0. Empty slots stay empty.
@@ -142,6 +146,7 @@ impl Deck {
             main_cue: None,
             cue_preview: false,
             hot_cues: [None; HOT_CUES],
+            hot_loop_ends: [None; HOT_CUES],
             cue_snap: 0.0,
             memory_cues: [None; MEMORY_CUES],
             scheduled: None,
@@ -568,6 +573,25 @@ impl Deck {
         }
     }
 
+    /// The out point of the loop a pad holds. A pad that holds a plain cue,
+    /// or no cue, answers nothing. Its in point is [`Self::cue`].
+    pub fn hot_loop_end(&self, index: u8) -> Option<f64> {
+        self.hot_loop_ends.get(index as usize).copied().flatten()
+    }
+
+    /// Put a stored hot loop on a pad, exact. A range that does not run
+    /// forward leaves the pad as it was.
+    pub fn restore_hot_loop(&mut self, index: u8, start: f64, end: f64) {
+        if !(start.is_finite() && end.is_finite() && start >= 0.0 && end > start) {
+            return;
+        }
+        let i = index as usize;
+        if i < HOT_CUES {
+            self.hot_cues[i] = Some(start);
+            self.hot_loop_ends[i] = Some(end);
+        }
+    }
+
     /// The earliest stored cue strictly after `position`.
     ///
     /// Main, hot, and memory cues all count. Nothing ahead stays empty; the
@@ -842,6 +866,12 @@ impl Deck {
                 self.store_cue(slot, at);
             }
             ScheduledAction::BeatJump(beats) => self.jump_beats_now(beats),
+            ScheduledAction::HotLoop(start, end) => {
+                // A seek outside the old loop drops it, so the new one is
+                // set after the playhead is already on its in point.
+                self.seek_frames(start);
+                let _ = self.set_loop(start, end);
+            }
         }
     }
 
@@ -892,6 +922,14 @@ impl Deck {
     }
 
     fn set_cue(&mut self, slot: CueSlot) {
+        // A pad set while a loop is on keeps that loop. The loop is already
+        // placed, so there is no division to wait for.
+        if let (CueSlot::Hot(index), Some((start, end)), false) =
+            (slot, self.loop_region, self.rolling)
+        {
+            self.restore_hot_loop(index, start, end);
+            return;
+        }
         self.run_quantized(self.quantize.cue_set, ScheduledAction::StoreCue(slot));
     }
 
@@ -922,6 +960,7 @@ impl Deck {
             CueSlot::Hot(index) => {
                 if let Some(slot) = self.hot_cues.get_mut(index as usize) {
                     *slot = Some(position);
+                    self.hot_loop_ends[index as usize] = None;
                 }
             }
             CueSlot::Memory(index) => {
@@ -938,6 +977,7 @@ impl Deck {
             CueSlot::Hot(index) => {
                 if let Some(slot) = self.hot_cues.get_mut(index as usize) {
                     *slot = None;
+                    self.hot_loop_ends[index as usize] = None;
                 }
             }
             CueSlot::Memory(index) => {
@@ -952,6 +992,12 @@ impl Deck {
         let Some(target) = self.cue(slot) else {
             return;
         };
+        if let CueSlot::Hot(index) = slot {
+            if let Some(end) = self.hot_loop_end(index) {
+                self.run_quantized(self.quantize.cue_jump, ScheduledAction::HotLoop(target, end));
+                return;
+            }
+        }
         self.jump_to(target, self.quantize.cue_jump);
     }
 
