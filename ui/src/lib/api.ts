@@ -39,6 +39,7 @@ export type TrackView = {
   title: string;
   artist: string;
   album: string;
+  colour: string | null;
   musicalKey: string | null;
   bpm: number | null;
   originFrame: number | null;
@@ -218,6 +219,13 @@ export function watchDecks(
     if (wait != null) window.clearTimeout(wait);
     socket?.close();
   };
+}
+
+/** The facts of a track without its waveform, to follow an edit made while it is loaded. */
+export async function readTrackView(id: number): Promise<TrackView> {
+  const detail = await fetch(`${host}/api/tracks/${id}`);
+  if (!detail.ok) throw new Error(`track ${detail.status}`);
+  return (await detail.json()) as TrackView;
 }
 
 export async function loadTrack(id: number): Promise<LoadedTrack> {

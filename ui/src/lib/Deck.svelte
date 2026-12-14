@@ -97,7 +97,7 @@
 </script>
 
 <section class="deck" class:drop-deck={dropHere} aria-label="Deck {index + 1}" data-deck={index}>
-  <div class="facts">
+  <div class="facts" class:coloured={!!view?.colour} style:--track-colour={view?.colour ?? undefined}>
     {#if view}
       <div class="title">{view.title || "Untitled"}</div>
       <div class="artist">{view.artist}</div>

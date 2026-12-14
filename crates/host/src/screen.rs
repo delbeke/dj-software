@@ -1064,11 +1064,15 @@ fn track_view(library: &Library, id: i64) -> Result<TrackView, Reply> {
     let loops = library
         .loops(id)
         .map_err(|err| Reply::text(500, "Internal Server Error", &err.to_string()))?;
+    let colour = library
+        .colour(id)
+        .map_err(|err| Reply::text(500, "Internal Server Error", &err.to_string()))?;
     Ok(TrackView {
         id: track.id,
         title: track.title,
         artist: track.artist,
         album: track.album,
+        colour,
         musical_key: track.musical_key,
         bpm,
         origin_frame,
@@ -1287,6 +1291,7 @@ struct TrackView {
     title: String,
     artist: String,
     album: String,
+    colour: Option<String>,
     musical_key: Option<String>,
     bpm: Option<f64>,
     origin_frame: Option<f64>,

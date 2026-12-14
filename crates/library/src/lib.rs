@@ -2321,6 +2321,7 @@ mod tests {
                     genre: Some("Techno".into()),
                     musical_key: Some(Some("8A".into())),
                     rating: Some(4),
+                    colour: Some(Some("#e05a5a".into())),
                     ..TrackEdit::default()
                 },
             )
@@ -2342,6 +2343,7 @@ mod tests {
         assert_eq!(hit.musical_key.as_deref(), Some("8A"));
         assert_eq!(hit.rating, 4);
         assert!(hit.added_ms.is_some());
+        assert_eq!(library.colour(id).unwrap().as_deref(), Some("#e05a5a"), "a rescan keeps the colour");
 
         library
             .edit_tracks(&[id], &TrackEdit { musical_key: Some(None), ..TrackEdit::default() })

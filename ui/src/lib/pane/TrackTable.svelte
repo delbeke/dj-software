@@ -286,6 +286,8 @@
             class:played={row.played}
             class:missing={row.missing}
             class:next={nextKey === key}
+            class:coloured={!!row.colour}
+            style:--track-colour={row.colour ?? undefined}
             class:drop-before={dropIndex === index}
             class:drop-after={dropIndex === rows.length && index === rows.length - 1}
             role="row"

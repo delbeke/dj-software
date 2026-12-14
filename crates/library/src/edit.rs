@@ -80,6 +80,17 @@ impl Library {
     }
 
     /// The fields the screen has written on this track.
+    /// The colour the DJ gave the track, as `#rrggbb`.
+    pub fn colour(&self, track_id: i64) -> Result<Option<String>> {
+        self.require_track(track_id)?;
+        let colour = self.conn.query_row(
+            "SELECT colour FROM tracks WHERE id = ?1",
+            [track_id],
+            |row| row.get(0),
+        )?;
+        Ok(colour)
+    }
+
     pub fn edited_fields(&self, track_id: i64) -> Result<Vec<String>> {
         self.require_track(track_id)?;
         let text: String =

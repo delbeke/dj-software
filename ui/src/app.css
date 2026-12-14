@@ -52,6 +52,22 @@ textarea {
   border-right: 1px solid #2a2d34;
 }
 
+/* The loaded track's colour, as a bar along the left edge of the deck. */
+.facts {
+  position: relative;
+}
+
+.facts.coloured::before {
+  content: "";
+  position: absolute;
+  top: 12px;
+  bottom: 12px;
+  left: 6px;
+  width: 4px;
+  border-radius: 2px;
+  background: var(--track-colour);
+}
+
 .facts .title,
 .facts .artist {
   overflow: hidden;
@@ -445,8 +461,24 @@ textarea {
   text-decoration: line-through;
 }
 
+/* The track's colour, as a bar along the left edge of the row. */
+.trow.coloured::before {
+  content: "";
+  position: absolute;
+  top: 3px;
+  bottom: 3px;
+  left: 2px;
+  width: 4px;
+  border-radius: 2px;
+  background: var(--track-colour);
+}
+
 .trow.next {
-  box-shadow: inset 3px 0 0 #5bc48d;
+  background: #15221b;
+}
+
+.trow.next.selected {
+  background: #1c2433;
 }
 
 .trow.drop-before {

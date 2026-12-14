@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { loadDeck, loadTrack, watchDecks, type DeckLive, type LoadedTrack } from "./lib/api";
+  import { loadDeck, loadTrack, readTrackView, watchDecks, type DeckLive, type LoadedTrack } from "./lib/api";
   import Deck from "./lib/Deck.svelte";
   import type { Row } from "./lib/pane/model";
   import LibraryPane from "./lib/pane/LibraryPane.svelte";
@@ -75,6 +75,27 @@
 
   $effect(() => {
     follow(live.map((item) => item.trackId));
+  });
+
+  // An edit in the library (title, colour) reaches a track that is already loaded.
+  let seenCatalogue = 0;
+  $effect(() => {
+    const value = catalogue;
+    if (value === seenCatalogue) return;
+    const first = seenCatalogue === 0;
+    seenCatalogue = value;
+    if (first) return;
+    for (let index = 0; index < decks.length; index += 1) {
+      const id = decks[index]?.view.id;
+      if (id == null) continue;
+      void readTrackView(id)
+        .then((view) => {
+          const current = decks[index];
+          if (!current || current.view.id !== id) return;
+          decks = decks.map((item, place) => (place === index ? { ...current, view } : item));
+        })
+        .catch(() => {});
+    }
   });
 
   onMount(() => {
