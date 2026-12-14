@@ -1,0 +1,273 @@
+//! Lights are listeners of the same state the buttons write.
+//!
+//! A `[[light]]` row in the mapping names a note and what it shows. The host
+//! asks a [`Board`] for the messages that changed since the last frame and
+//! sends only those, so an idle controller gets no traffic.
+
+use crate::state::{same_beats, State};
+
+/// What one light shows.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Show {
+    /// On while playing. Blinks while a loaded deck is paused.
+    Play,
+    /// On while paused on the main cue, or while CUE is held there. Blinks
+    /// while a loaded deck is paused anywhere else, where a press stores a
+    /// new cue. Off while playing.
+    Cue,
+    Sync,
+    HeadphoneCue,
+    /// The pad holds a hot cue. Slot from 0.
+    HotCue(u8),
+    /// A loop of this many beats is on.
+    BeatLoop(f64),
+    /// The deck's pads are in this mode, numbered as in [`crate::Map`].
+    PadMode(u8),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Light {
+    /// MIDI channel from 0.
+    pub(crate) channel: u8,
+    pub(crate) number: u8,
+    /// Deck from 0.
+    pub(crate) deck: u8,
+    pub(crate) show: Show,
+}
+
+/// Fully lit. The FLX4 lights a pad at any non-zero value.
+const ON: u8 = 127;
+
+impl Light {
+    /// The note-on message for this light at `value`.
+    pub fn message(&self, value: u8) -> [u8; 3] {
+        [
+            0x90 | (self.channel & 0x0F),
+            self.number & 0x7F,
+            value & 0x7F,
+        ]
+    }
+
+    /// `blink` is the current half of the blink cycle: lit or dark.
+    pub fn value(&self, state: &impl State, blink: bool) -> u8 {
+        let deck = self.deck;
+        let paused_with_track = state.loaded(deck) && !state.playing(deck);
+        let lit = match self.show {
+            Show::Play if state.playing(deck) => true,
+            Show::Play => paused_with_track && blink,
+            Show::Cue if state.at_main_cue(deck) => true,
+            Show::Cue => paused_with_track && blink,
+            Show::Sync => state.following(deck),
+            Show::HeadphoneCue => state.headphone_cue(deck),
+            Show::HotCue(slot) => state.hot_cue(deck, slot),
+            Show::BeatLoop(beats) => state
+                .loop_beats(deck)
+                .is_some_and(|length| same_beats(length, beats)),
+            Show::PadMode(mode) => state.pad_mode(deck) == Some(mode),
+        };
+        if lit {
+            ON
+        } else {
+            0
+        }
+    }
+}
+
+/// The last value sent to each light.
+#[derive(Debug, Default)]
+pub struct Board {
+    sent: Vec<Option<u8>>,
+}
+
+impl Board {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The messages for every light whose value changed. The first frame,
+    /// and the first after [`Board::forget`], sends every light.
+    pub fn frame(&mut self, lights: &[Light], state: &impl State, blink: bool) -> Vec<[u8; 3]> {
+        self.sent.resize(lights.len(), None);
+        let mut messages = Vec::new();
+        for (light, sent) in lights.iter().zip(self.sent.iter_mut()) {
+            let value = light.value(state, blink);
+            if *sent != Some(value) {
+                *sent = Some(value);
+                messages.push(light.message(value));
+            }
+        }
+        messages
+    }
+
+    /// Send everything again on the next frame, for a controller that was
+    /// unplugged or restarted.
+    pub fn forget(&mut self) {
+        self.sent.clear();
+    }
+
+    /// Every light off, for a clean exit.
+    pub fn dark(lights: &[Light]) -> Vec<[u8; 3]> {
+        lights.iter().map(|light| light.message(0)).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Map;
+
+    #[derive(Default)]
+    struct Deck {
+        playing: bool,
+        loaded: bool,
+        at_cue: bool,
+        pad: Option<u8>,
+        loop_beats: Option<f64>,
+        mode: Option<u8>,
+    }
+
+    impl State for Deck {
+        fn playing(&self, deck: u8) -> bool {
+            deck == 0 && self.playing
+        }
+        fn loaded(&self, deck: u8) -> bool {
+            deck == 0 && self.loaded
+        }
+        fn at_main_cue(&self, deck: u8) -> bool {
+            deck == 0 && self.at_cue
+        }
+        fn hot_cue(&self, deck: u8, slot: u8) -> bool {
+            deck == 0 && self.pad == Some(slot)
+        }
+        fn pad_mode(&self, deck: u8) -> Option<u8> {
+            if deck == 0 {
+                self.mode
+            } else {
+                None
+            }
+        }
+        fn loop_beats(&self, deck: u8) -> Option<f64> {
+            if deck == 0 {
+                self.loop_beats
+            } else {
+                None
+            }
+        }
+    }
+
+    fn flx4() -> Map {
+        Map::parse(include_str!("../../../mappings/ddj-flx4.toml")).expect("flx4 map")
+    }
+
+    fn lit(messages: &[[u8; 3]], status: u8, number: u8) -> Option<u8> {
+        messages
+            .iter()
+            .rev()
+            .find(|message| message[0] == status && message[1] == number)
+            .map(|message| message[2])
+    }
+
+    #[test]
+    fn the_first_frame_sends_every_light_and_an_idle_one_sends_none() {
+        let map = flx4();
+        let mut board = Board::new();
+        let state = Deck::default();
+        let first = board.frame(map.lights(), &state, true);
+        assert_eq!(first.len(), map.lights().len());
+        assert!(first.iter().all(|message| message[2] == 0));
+        assert!(board.frame(map.lights(), &state, true).is_empty());
+        board.forget();
+        assert_eq!(
+            board.frame(map.lights(), &state, false).len(),
+            map.lights().len()
+        );
+    }
+
+    #[test]
+    fn play_and_cue_follow_the_deck_like_a_cdj() {
+        let map = flx4();
+        let mut board = Board::new();
+        let mut state = Deck {
+            loaded: true,
+            ..Deck::default()
+        };
+        // Paused off the cue: both blink.
+        let on = board.frame(map.lights(), &state, true);
+        assert_eq!(lit(&on, 0x90, 11), Some(127));
+        assert_eq!(lit(&on, 0x90, 12), Some(127));
+        let off = board.frame(map.lights(), &state, false);
+        assert_eq!(lit(&off, 0x90, 11), Some(0));
+        assert_eq!(lit(&off, 0x90, 12), Some(0));
+        // Paused on the cue: CUE holds, PLAY still blinks.
+        state.at_cue = true;
+        let on_cue = board.frame(map.lights(), &state, false);
+        assert_eq!(lit(&on_cue, 0x90, 12), Some(127));
+        assert!(board
+            .frame(map.lights(), &state, true)
+            .iter()
+            .all(|m| m[1] != 12));
+        // Playing: PLAY lit, CUE dark.
+        state.at_cue = false;
+        state.playing = true;
+        board.forget();
+        let playing = board.frame(map.lights(), &state, false);
+        assert_eq!(lit(&playing, 0x90, 11), Some(127));
+        assert_eq!(lit(&playing, 0x90, 12), Some(0));
+        // The right deck has no track, so nothing on it lights.
+        assert!(playing
+            .iter()
+            .filter(|message| message[0] == 0x91)
+            .all(|message| message[2] == 0));
+    }
+
+    #[test]
+    fn pads_light_for_a_set_cue_and_the_loop_length() {
+        let map = flx4();
+        let mut board = Board::new();
+        let _ = board.frame(map.lights(), &Deck::default(), false);
+        let state = Deck {
+            pad: Some(2),
+            loop_beats: Some(4.0),
+            ..Deck::default()
+        };
+        let changed = board.frame(map.lights(), &state, false);
+        // Pad 3, with and without shift.
+        assert_eq!(lit(&changed, 0x97, 2), Some(127));
+        assert_eq!(lit(&changed, 0x98, 2), Some(127));
+        // The four-beat pad is the bottom-left BEAT LOOP pad, note 100.
+        assert_eq!(lit(&changed, 0x97, 100), Some(127));
+        assert_eq!(lit(&changed, 0x98, 100), Some(127));
+        assert_eq!(changed.len(), 4, "only those changed: {changed:?}");
+    }
+
+    #[test]
+    fn only_the_mode_the_pads_are_in_is_lit() {
+        let map = flx4();
+        let mut board = Board::new();
+        let mut state = Deck {
+            mode: map.pad_mode("hot-cue"),
+            ..Deck::default()
+        };
+        let first = board.frame(map.lights(), &state, false);
+        assert_eq!(lit(&first, 0x90, 27), Some(127), "HOT CUE");
+        assert_eq!(lit(&first, 0x90, 32), Some(0), "BEAT JUMP");
+        assert_eq!(
+            lit(&first, 0x91, 27),
+            Some(0),
+            "the right deck's mode is not known"
+        );
+        state.mode = map.pad_mode("beat-loop");
+        let changed = board.frame(map.lights(), &state, false);
+        assert_eq!(lit(&changed, 0x90, 27), Some(0));
+        assert_eq!(lit(&changed, 0x90, 109), Some(127), "shift + BEAT JUMP");
+        assert_eq!(changed.len(), 2, "{changed:?}");
+    }
+
+    #[test]
+    fn dark_turns_every_light_off() {
+        let map = flx4();
+        let dark = Board::dark(map.lights());
+        assert_eq!(dark.len(), map.lights().len());
+        assert!(dark.iter().all(|message| message[2] == 0));
+    }
+}

@@ -24,7 +24,9 @@ use rtrb::Consumer;
 
 use crate::library::CueMirror;
 use crate::output::{render_engine, Directed};
+use crate::panel::Panel;
 use crate::{f32_config, find_device, HostError};
+use dj_controllers::State;
 
 const DECKS: usize = 2;
 const RETIRED: usize = 8;
@@ -62,11 +64,8 @@ pub struct Stage {
     slip_position: [AtomicU64; DECKS],
     firing_on: [AtomicU8; DECKS],
     firing_cue: [AtomicU64; DECKS],
-    tempo: [AtomicU64; DECKS],
-    gain: [AtomicU64; DECKS],
-    crossfader: AtomicU64,
-    playing: AtomicU8,
-    headphone_cue: AtomicU8,
+    /// What the controller reads back, and the browse and load counts it writes.
+    panel: Arc<Panel>,
     /// The cues each deck holds now, for the screen. The write-back has its
     /// own mirrors on [`Output`].
     cues: [CueMirror; DECKS],
@@ -93,11 +92,7 @@ impl Stage {
             slip_position: std::array::from_fn(|_| AtomicU64::new(0)),
             firing_on: std::array::from_fn(|_| AtomicU8::new(0)),
             firing_cue: std::array::from_fn(|_| AtomicU64::new(0)),
-            tempo: std::array::from_fn(|_| AtomicU64::new(1.0f64.to_bits())),
-            gain: std::array::from_fn(|_| AtomicU64::new(1.0f64.to_bits())),
-            crossfader: AtomicU64::new(0.5f64.to_bits()),
-            playing: AtomicU8::new(0),
-            headphone_cue: AtomicU8::new(0),
+            panel: Arc::new(Panel::default()),
             cues: std::array::from_fn(|_| CueMirror::new()),
         })
     }
@@ -191,8 +186,7 @@ impl Stage {
     pub fn publish(&self, engine: &Engine) {
         let output_rate = self.output_rate.load(Ordering::Relaxed);
         let firing = engine.firing_cue();
-        let mut playing = 0u8;
-        let mut cued = 0u8;
+        self.panel.publish(engine);
         for index in 0..DECKS {
             let Some(deck) = engine.deck(index) else {
                 continue;
@@ -206,8 +200,6 @@ impl Stage {
             self.speed[index].store(speed.to_bits(), Ordering::Relaxed);
             self.duration[index].store(deck.duration_frames().to_bits(), Ordering::Relaxed);
             self.rate[index].store(deck.sample_rate().unwrap_or(0), Ordering::Relaxed);
-            self.tempo[index].store(deck.tempo().to_bits(), Ordering::Relaxed);
-            self.gain[index].store(f64::from(engine.gain(index)).to_bits(), Ordering::Relaxed);
             if let Some((start, end)) = deck.loop_region() {
                 self.loop_on[index].store(1, Ordering::Relaxed);
                 self.loop_start[index].store(start.to_bits(), Ordering::Relaxed);
@@ -229,17 +221,7 @@ impl Stage {
                 _ => self.firing_on[index].store(0, Ordering::Relaxed),
             }
             self.cues[index].publish(deck);
-            if deck.is_playing() {
-                playing |= 1u8 << index;
-            }
-            if engine.headphone_cue(index) {
-                cued |= 1u8 << index;
-            }
         }
-        self.crossfader
-            .store(f64::from(engine.crossfader()).to_bits(), Ordering::Relaxed);
-        self.playing.store(playing, Ordering::Relaxed);
-        self.headphone_cue.store(cued, Ordering::Relaxed);
     }
 
     pub fn snapshot(&self) -> LiveState {
@@ -255,6 +237,7 @@ impl Stage {
                 playing: self.playing(index as u8),
                 sample_rate: self.rate[index].load(Ordering::Relaxed),
                 duration: f64::from_bits(self.duration[index].load(Ordering::Relaxed)),
+                tempo: State::tempo(&*self.panel, index as u8),
                 loop_start: looped
                     .then(|| f64::from_bits(self.loop_start[index].load(Ordering::Relaxed))),
                 loop_end: looped
@@ -273,41 +256,26 @@ impl Stage {
         LiveState {
             revision: self.revision(),
             decks,
+            browse: self.panel.browsed(),
+            loads: self.panel.loads(),
         }
     }
 
-    pub fn tempo(&self, deck: u8) -> f64 {
-        self.tempo
-            .get(deck as usize)
-            .map(|tempo| f64::from_bits(tempo.load(Ordering::Relaxed)))
-            .unwrap_or(1.0)
+    /// The controller's view of the decks, shared with the controller host.
+    pub fn panel(&self) -> Arc<Panel> {
+        Arc::clone(&self.panel)
     }
 
     pub fn gain(&self, deck: u8) -> f64 {
-        self.gain
-            .get(deck as usize)
-            .map(|gain| f64::from_bits(gain.load(Ordering::Relaxed)))
-            .unwrap_or(1.0)
+        State::gain(&*self.panel, deck)
     }
 
     pub fn crossfader(&self) -> f64 {
-        f64::from_bits(self.crossfader.load(Ordering::Relaxed))
+        State::crossfader(&*self.panel)
     }
 
     pub fn playing(&self, deck: u8) -> bool {
-        let Some(bit) = 1u8.checked_shl(u32::from(deck)) else {
-            return false;
-        };
-        (self.playing.load(Ordering::Relaxed) & bit) != 0
-    }
-
-    /// Whether deck `deck` is in the channel-cue sum. The mapping reads this
-    /// so a second press turns that deck's headphone cue off.
-    pub fn headphone_cue(&self, deck: u8) -> bool {
-        let Some(bit) = 1u8.checked_shl(u32::from(deck)) else {
-            return false;
-        };
-        (self.headphone_cue.load(Ordering::Relaxed) & bit) != 0
+        State::playing(&*self.panel, deck)
     }
 
     /// Free files the callback has finished with. Never call this from the callback.
@@ -812,8 +780,8 @@ mod tests {
         let mut engine = Engine::new(48_000);
         let (mut producer, mut consumer) = RingBuffer::<Directed>::new(8);
         let mut data = vec![0.0f32; 64];
-        assert!(!stage.headphone_cue(0));
-        assert!(!stage.headphone_cue(1));
+        assert!(!stage.panel().headphone_cue(0));
+        assert!(!stage.panel().headphone_cue(1));
         producer
             .push(Directed {
                 deck: 1,
@@ -821,8 +789,8 @@ mod tests {
             })
             .unwrap();
         service(&mut engine, &stage, &mut consumer, &mut data, 2);
-        assert!(stage.headphone_cue(1));
-        assert!(!stage.headphone_cue(0));
+        assert!(stage.panel().headphone_cue(1));
+        assert!(!stage.panel().headphone_cue(0));
         assert!(engine.headphone_cue(1));
         producer
             .push(Directed {
@@ -831,7 +799,27 @@ mod tests {
             })
             .unwrap();
         service(&mut engine, &stage, &mut consumer, &mut data, 2);
-        assert!(!stage.headphone_cue(1));
+        assert!(!stage.panel().headphone_cue(1));
+    }
+
+    #[test]
+    fn the_live_state_carries_the_tempo_fader() {
+        let stage = Stage::new();
+        let mut engine = Engine::new(48_000);
+        let (mut producer, mut consumer) = RingBuffer::<Directed>::new(8);
+        let mut data = vec![0.0f32; 64];
+        service(&mut engine, &stage, &mut consumer, &mut data, 2);
+        assert_eq!(stage.snapshot().decks[1].tempo, 1.0);
+        producer
+            .push(Directed {
+                deck: 1,
+                command: Command::SetTempo(1.02),
+            })
+            .unwrap();
+        service(&mut engine, &stage, &mut consumer, &mut data, 2);
+        let shot = stage.snapshot();
+        assert_eq!(shot.decks[1].tempo, 1.02);
+        assert_eq!(shot.decks[0].tempo, 1.0);
     }
 
     #[test]

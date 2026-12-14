@@ -6,10 +6,13 @@
 
 use std::str::FromStr;
 
-use dj_engine::{Command, CueSlot};
+use dj_engine::{Command, CueSlot, EqBand};
 use serde::Deserialize;
 
+use crate::knob::{eq_gain, eq_position, filter_position};
+use crate::lights::{Light, Show};
 use crate::midi::{centered_ticks, relative_ticks, MidiMessage};
+use crate::state::{same_beats, State};
 use crate::takeover::Takeover;
 
 /// Scratch rate for one jog tick when a mapping does not set `scale`.
@@ -24,8 +27,21 @@ const DEFAULT_JOG_SCALE: f64 = 0.16;
 /// What a MIDI message asked for, already turned into an engine command.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Output {
-    Deck { deck: u8, command: Command },
+    Deck {
+        deck: u8,
+        command: Command,
+    },
     Crossfader(f32),
+    /// Headphone cue mix, `0` channel cues to `1` master.
+    CueMix(f32),
+    /// The browse knob turned this many clicks. Positive is clockwise, which
+    /// moves down the library list. The engine never sees it.
+    Browse(i32),
+    /// Load the library's current row onto this deck, from 0.
+    Load(u8),
+    /// The controller switched this deck's pads to `mode`, numbered as in
+    /// [`Map::pad_mode`]. The engine never sees it; the lights do.
+    PadMode { deck: u8, mode: u8 },
 }
 
 #[derive(Debug, Clone)]
@@ -34,6 +50,12 @@ pub struct Map {
     /// Case-insensitive substring of the MIDI port name.
     pub port: String,
     binds: Vec<Bind>,
+    lights: Vec<Light>,
+    /// Pad mode names, in the order the file first uses them. A mode's
+    /// number is its place in this list.
+    modes: Vec<String>,
+    /// The mode the controller starts in, when the file says.
+    start_mode: Option<u8>,
 }
 
 #[derive(Debug, Clone)]
@@ -65,6 +87,11 @@ struct Bind {
     fine: Option<u8>,
     /// Hot-cue index, 0..7.
     slot: u8,
+    /// Loop length or jump distance, in beats. A jump back is negative.
+    beats: f64,
+    band: EqBand,
+    /// Pad mode number, for a pad-mode button.
+    mode: u8,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -107,6 +134,24 @@ enum Action {
     /// Shift and a pad: set an empty pad, clear a set one.
     HotCueEdit,
     HeadphoneCue,
+    Eq,
+    Filter,
+    CueMix,
+    /// A latched loop of `beats`. The same pad again, while that loop is on,
+    /// turns it off. Another length replaces it.
+    BeatLoop,
+    /// 4 BEAT/EXIT: a latched loop of `beats`, or off while any loop is on.
+    BeatLoopExit,
+    /// A loop of `beats` while held. The release returns to the slip playhead.
+    LoopRoll,
+    BeatJump,
+    LoopHalve,
+    LoopDouble,
+    Browse,
+    Load,
+    /// A pad-mode button. The controller changes what its pads send; this
+    /// only remembers the mode so its button can be lit.
+    PadMode,
 }
 
 #[derive(Debug, Deserialize)]
@@ -114,8 +159,27 @@ struct FileMap {
     name: String,
     #[serde(rename = "match")]
     port: String,
+    /// The pad mode the controller is in when it powers up.
+    #[serde(default)]
+    pad_mode: Option<String>,
     #[serde(default)]
     input: Vec<FileBind>,
+    #[serde(default)]
+    light: Vec<FileLight>,
+}
+
+#[derive(Debug, Deserialize)]
+struct FileLight {
+    channel: u8,
+    number: u8,
+    deck: u8,
+    show: String,
+    #[serde(default)]
+    slot: Option<u8>,
+    #[serde(default)]
+    beats: Option<f64>,
+    #[serde(default)]
+    mode: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -152,15 +216,40 @@ struct FileBind {
     /// Hot-cue pad, numbered from 1.
     #[serde(default)]
     slot: Option<u8>,
+    /// Loop length or jump distance, in beats.
+    #[serde(default)]
+    beats: Option<f64>,
+    /// `low`, `mid`, or `high`, for an EQ knob.
+    #[serde(default)]
+    band: Option<String>,
+    /// The pad mode a pad-mode button selects. Any name; a light row uses
+    /// the same name.
+    #[serde(default)]
+    mode: Option<String>,
 }
 
 impl Map {
     pub fn parse(text: &str) -> Result<Self, String> {
         let file: FileMap = toml::from_str(text).map_err(|err| err.to_string())?;
+        let mut modes = Vec::new();
         let mut binds = Vec::with_capacity(file.input.len());
         for bind in file.input {
-            binds.push(bind.into_bind()?);
+            binds.push(bind.into_bind(&mut modes)?);
         }
+        let mut lights = Vec::with_capacity(file.light.len());
+        for light in file.light {
+            lights.push(light.into_light(&mut modes)?);
+        }
+        let start_mode = match file.pad_mode.as_deref() {
+            Some(name) => Some(
+                modes
+                    .iter()
+                    .position(|known| known == name)
+                    .ok_or_else(|| format!("pad_mode \"{name}\" has no pad-mode row"))?
+                    as u8,
+            ),
+            None => None,
+        };
         if file.name.is_empty() || file.port.is_empty() {
             return Err("a mapping needs a name and a match string".into());
         }
@@ -168,7 +257,27 @@ impl Map {
             name: file.name,
             port: file.port,
             binds,
+            lights,
+            modes,
+            start_mode,
         })
+    }
+
+    pub fn lights(&self) -> &[Light] {
+        &self.lights
+    }
+
+    /// The number the map gave pad mode `name`.
+    pub fn pad_mode(&self, name: &str) -> Option<u8> {
+        self.modes
+            .iter()
+            .position(|known| known == name)
+            .map(|at| at as u8)
+    }
+
+    /// The pad mode the controller powers up in, when the file says.
+    pub fn start_mode(&self) -> Option<u8> {
+        self.start_mode
     }
 
     pub fn matches_port(&self, port_name: &str) -> bool {
@@ -184,8 +293,20 @@ impl FromStr for Map {
     }
 }
 
+/// The number for pad mode `name`, adding it the first time it is used.
+fn mode_number(modes: &mut Vec<String>, name: &str) -> Result<u8, String> {
+    if let Some(at) = modes.iter().position(|known| known == name) {
+        return Ok(at as u8);
+    }
+    if modes.len() >= u8::MAX as usize {
+        return Err("too many pad modes".into());
+    }
+    modes.push(name.to_string());
+    Ok((modes.len() - 1) as u8)
+}
+
 impl FileBind {
-    fn into_bind(self) -> Result<Bind, String> {
+    fn into_bind(self, modes: &mut Vec<String>) -> Result<Bind, String> {
         let message = match self.message.as_str() {
             "note" => MessageKind::Note,
             "cc" => MessageKind::Control,
@@ -195,7 +316,7 @@ impl FileBind {
             return Err(format!("MIDI channel {} is not 1..=16", self.channel));
         }
         let action = Action::parse(&self.action)?;
-        let needs_deck = !matches!(action, Action::Crossfader);
+        let needs_deck = !matches!(action, Action::Crossfader | Action::CueMix | Action::Browse);
         let deck = match self.deck {
             Some(deck) if deck >= 1 => deck - 1,
             Some(deck) => return Err(format!("deck {deck} is not numbered from 1")),
@@ -233,6 +354,39 @@ impl FileBind {
             }
             _ => 0,
         };
+        let beats = match (&action, self.beats) {
+            (Action::BeatJump, Some(beats)) if beats.is_finite() && beats != 0.0 => beats,
+            (Action::BeatLoop | Action::BeatLoopExit | Action::LoopRoll, Some(beats))
+                if beats.is_finite() && beats > 0.0 =>
+            {
+                beats
+            }
+            (Action::BeatJump, _) => {
+                return Err(format!("{} needs beats, not 0", self.action));
+            }
+            (Action::BeatLoop | Action::BeatLoopExit | Action::LoopRoll, _) => {
+                return Err(format!("{} needs beats above 0", self.action));
+            }
+            _ => 0.0,
+        };
+        let band = match (&action, self.band.as_deref()) {
+            (Action::Eq, Some("low")) | (_, None) => EqBand::Low,
+            (Action::Eq, Some("mid")) => EqBand::Mid,
+            (Action::Eq, Some("high")) => EqBand::High,
+            (Action::Eq, Some(other)) => return Err(format!("unknown band \"{other}\"")),
+            (_, Some(_)) => return Err(format!("band only applies to eq, not {}", self.action)),
+        };
+        if matches!(action, Action::Eq) && self.band.is_none() {
+            return Err("eq needs a band: low, mid, or high".into());
+        }
+        let mode = match (&action, self.mode.as_deref()) {
+            (Action::PadMode, Some(name)) if !name.is_empty() => mode_number(modes, name)?,
+            (Action::PadMode, _) => return Err("pad-mode needs a mode name".into()),
+            (_, Some(_)) => {
+                return Err(format!("mode only applies to pad-mode, not {}", self.action))
+            }
+            (_, None) => 0,
+        };
         Ok(Bind {
             message,
             channel: self.channel - 1,
@@ -249,6 +403,45 @@ impl FileBind {
             ticks,
             fine: self.fine,
             slot,
+            beats,
+            band,
+            mode,
+        })
+    }
+}
+
+impl FileLight {
+    fn into_light(self, modes: &mut Vec<String>) -> Result<Light, String> {
+        if !(1..=16).contains(&self.channel) {
+            return Err(format!("MIDI channel {} is not 1..=16", self.channel));
+        }
+        if self.deck == 0 {
+            return Err("a light's deck is numbered from 1".into());
+        }
+        let show = match self.show.as_str() {
+            "play" => Show::Play,
+            "cue" => Show::Cue,
+            "sync" => Show::Sync,
+            "headphone-cue" => Show::HeadphoneCue,
+            "hot-cue" => match self.slot {
+                Some(slot) if (1..=8).contains(&slot) => Show::HotCue(slot - 1),
+                _ => return Err("a hot-cue light needs a slot from 1 to 8".into()),
+            },
+            "beat-loop" => match self.beats {
+                Some(beats) if beats.is_finite() && beats > 0.0 => Show::BeatLoop(beats),
+                _ => return Err("a beat-loop light needs beats above 0".into()),
+            },
+            "pad-mode" => match self.mode.as_deref() {
+                Some(name) if !name.is_empty() => Show::PadMode(mode_number(modes, name)?),
+                _ => return Err("a pad-mode light needs a mode name".into()),
+            },
+            other => return Err(format!("unknown light \"{other}\"")),
+        };
+        Ok(Light {
+            channel: self.channel - 1,
+            number: self.number,
+            deck: self.deck - 1,
+            show,
         })
     }
 }
@@ -272,17 +465,21 @@ impl Action {
             "hot-cue" => Self::HotCue,
             "hot-cue-edit" => Self::HotCueEdit,
             "headphone-cue" => Self::HeadphoneCue,
+            "eq" => Self::Eq,
+            "filter" => Self::Filter,
+            "cue-mix" => Self::CueMix,
+            "beat-loop" => Self::BeatLoop,
+            "beat-loop-exit" => Self::BeatLoopExit,
+            "loop-roll" => Self::LoopRoll,
+            "beat-jump" => Self::BeatJump,
+            "loop-halve" => Self::LoopHalve,
+            "loop-double" => Self::LoopDouble,
+            "browse" => Self::Browse,
+            "load" => Self::Load,
+            "pad-mode" => Self::PadMode,
             other => return Err(format!("unknown action \"{other}\"")),
         })
     }
-}
-
-struct Now<'a, P, T, G, C> {
-    playing: &'a P,
-    tempo: &'a T,
-    gain: &'a G,
-    headphone_cue: &'a C,
-    crossfader: f64,
 }
 
 /// Mapping state that lives across messages: which platters are held, which
@@ -319,32 +516,16 @@ impl Session {
         &self.map
     }
 
-    /// `playing`, `headphone_cue`, and `tempo` describe the engine right now.
-    /// `tempo` is the fader (1.0 is the recorded speed), not the scratch rate.
-    /// `headphone_cue` is whether that deck is already in the channel-cue sum.
-    pub fn handle(
-        &mut self,
-        message: MidiMessage,
-        playing: impl Fn(u8) -> bool,
-        tempo: impl Fn(u8) -> f64,
-        gain: impl Fn(u8) -> f64,
-        headphone_cue: impl Fn(u8) -> bool,
-        crossfader: f64,
-    ) -> Vec<Output> {
+    /// `now` is the engine as last published: a toggle reads it, and a fader
+    /// or knob waits until the hardware catches it.
+    pub fn handle(&mut self, message: MidiMessage, now: &impl State) -> Vec<Output> {
         let mut outputs = Vec::new();
         for index in 0..self.map.binds.len() {
             if !self.matches(index, message) {
                 continue;
             }
             let bind = self.map.binds[index].clone();
-            let now = Now {
-                playing: &playing,
-                tempo: &tempo,
-                gain: &gain,
-                headphone_cue: &headphone_cue,
-                crossfader,
-            };
-            if let Some(output) = self.fire(index, &bind, message, &now) {
+            if let Some(output) = self.fire(index, &bind, message, now) {
                 outputs.push(output);
             }
         }
@@ -370,7 +551,7 @@ impl Session {
         index: usize,
         bind: &Bind,
         message: MidiMessage,
-        now: &Now<impl Fn(u8) -> bool, impl Fn(u8) -> f64, impl Fn(u8) -> f64, impl Fn(u8) -> bool>,
+        now: &impl State,
     ) -> Option<Output> {
         let pressed = match message {
             MidiMessage::Note { velocity, .. } => velocity > 0,
@@ -381,15 +562,53 @@ impl Session {
             Edge::Release => !pressed,
             Edge::Change => true,
         };
-        if !edge_ok && !matches!(bind.action, Action::JogTouch | Action::Shift | Action::Cue) {
+        let both_edges = matches!(
+            bind.action,
+            Action::JogTouch | Action::Shift | Action::Cue | Action::LoopRoll
+        );
+        if !edge_ok && !both_edges {
             return None;
         }
 
         let deck = bind.deck;
         let command = match bind.action {
-            Action::Play if (now.playing)(deck) => Command::Pause,
+            Action::Play if now.playing(deck) => Command::Pause,
             Action::Play => Command::Play,
-            Action::HeadphoneCue => Command::SetHeadphoneCue(!(now.headphone_cue)(deck)),
+            Action::HeadphoneCue => Command::SetHeadphoneCue(!now.headphone_cue(deck)),
+            Action::BeatLoop
+                if now
+                    .loop_beats(deck)
+                    .is_some_and(|length| same_beats(length, bind.beats)) =>
+            {
+                Command::ClearLoop
+            }
+            Action::BeatLoopExit if now.looping(deck) => Command::ClearLoop,
+            Action::BeatLoop | Action::BeatLoopExit => Command::BeatLoop(bind.beats),
+            // A pad lifted during a roll returns to the slip playhead, even
+            // if the roll ended some other way first: the deck ignores a
+            // release with no roll.
+            Action::LoopRoll if pressed => Command::LoopRoll(bind.beats),
+            Action::LoopRoll => Command::LoopRollRelease,
+            Action::BeatJump => Command::BeatJump(bind.beats),
+            Action::LoopHalve => Command::LoopHalve,
+            Action::LoopDouble => Command::LoopDouble,
+            Action::Load => return Some(Output::Load(deck)),
+            Action::PadMode => {
+                return Some(Output::PadMode {
+                    deck,
+                    mode: bind.mode,
+                })
+            }
+            Action::Browse => {
+                let MidiMessage::Control { value, .. } = message else {
+                    return None;
+                };
+                let ticks = match bind.ticks {
+                    TickMode::Offset => relative_ticks(value),
+                    TickMode::Center => centered_ticks(value),
+                } * bind.sign;
+                return (ticks != 0).then_some(Output::Browse(ticks));
+            }
             // The deck decides what a press means: it knows whether the
             // playhead sits on the main cue. The release ends a preview hold.
             Action::Cue if pressed => Command::CuePress,
@@ -467,7 +686,7 @@ impl Session {
                     Command::Scan(rate)
                 } else if self.touched(deck) {
                     Command::Scratch(rate)
-                } else if (now.playing)(deck) {
+                } else if now.playing(deck) {
                     Command::Jog(rate * 0.25)
                 } else {
                     Command::Jog(rate)
@@ -479,7 +698,7 @@ impl Session {
                     return None;
                 };
                 let hardware = self.fader_position(index, bind, number, value)?;
-                let engine = tempo_throw((now.tempo)(deck), bind.range, bind.invert);
+                let engine = tempo_throw(now.tempo(deck), bind.range, bind.invert);
                 if !self.takeover[index].accept(hardware, engine) {
                     return None;
                 }
@@ -496,7 +715,7 @@ impl Session {
                 if bind.invert {
                     hardware = 1.0 - hardware;
                 }
-                if !self.takeover[index].accept(hardware, (now.gain)(deck).clamp(0.0, 1.0)) {
+                if !self.takeover[index].accept(hardware, now.gain(deck).clamp(0.0, 1.0)) {
                     return None;
                 }
                 return Some(Output::Deck {
@@ -512,10 +731,33 @@ impl Session {
                 if bind.invert {
                     hardware = 1.0 - hardware;
                 }
-                if !self.takeover[index].accept(hardware, now.crossfader.clamp(0.0, 1.0)) {
+                if !self.takeover[index].accept(hardware, now.crossfader().clamp(0.0, 1.0)) {
                     return None;
                 }
                 return Some(Output::Crossfader(hardware as f32));
+            }
+            Action::Eq | Action::Filter | Action::CueMix => {
+                let MidiMessage::Control { number, value, .. } = message else {
+                    return None;
+                };
+                let mut hardware = self.fader_position(index, bind, number, value)?;
+                if bind.invert {
+                    hardware = 1.0 - hardware;
+                }
+                let engine = match bind.action {
+                    Action::Eq => eq_position(now.eq(deck, bind.band)),
+                    Action::Filter => now.filter(deck),
+                    _ => now.cue_mix(),
+                };
+                if !self.takeover[index].accept(hardware, engine.clamp(0.0, 1.0)) {
+                    return None;
+                }
+                let command = match bind.action {
+                    Action::Eq => Command::SetEq(bind.band, eq_gain(hardware) as f32),
+                    Action::Filter => Command::SetFilter(filter_position(hardware) as f32),
+                    _ => return Some(Output::CueMix(hardware as f32)),
+                };
+                return Some(Output::Deck { deck, command });
             }
         };
         Some(Output::Deck { deck, command })
@@ -590,6 +832,62 @@ mod tests {
 
     use super::*;
 
+    /// The engine as the old closures described it: playing, tempo, gain,
+    /// headphone cue, and the crossfader.
+    struct Fake<P, T, G, H> {
+        playing: P,
+        tempo: T,
+        gain: G,
+        headphone: H,
+        crossfader: f64,
+    }
+
+    impl<P, T, G, H> State for Fake<P, T, G, H>
+    where
+        P: Fn(u8) -> bool,
+        T: Fn(u8) -> f64,
+        G: Fn(u8) -> f64,
+        H: Fn(u8) -> bool,
+    {
+        fn playing(&self, deck: u8) -> bool {
+            (self.playing)(deck)
+        }
+        fn tempo(&self, deck: u8) -> f64 {
+            (self.tempo)(deck)
+        }
+        fn gain(&self, deck: u8) -> f64 {
+            (self.gain)(deck)
+        }
+        fn headphone_cue(&self, deck: u8) -> bool {
+            (self.headphone)(deck)
+        }
+        fn crossfader(&self) -> f64 {
+            self.crossfader
+        }
+    }
+
+    fn now<P, T, G, H>(
+        playing: P,
+        tempo: T,
+        gain: G,
+        headphone: H,
+        crossfader: f64,
+    ) -> Fake<P, T, G, H>
+    where
+        P: Fn(u8) -> bool,
+        T: Fn(u8) -> f64,
+        G: Fn(u8) -> f64,
+        H: Fn(u8) -> bool,
+    {
+        Fake {
+            playing,
+            tempo,
+            gain,
+            headphone,
+            crossfader,
+        }
+    }
+
     const MAP: &str = r#"
 name = "Test deck"
 match = "TEST"
@@ -652,11 +950,7 @@ scale = 0.02
                 note: 11,
                 velocity: 127,
             },
-            |_| false,
-            |_| 1.0,
-            |_| 1.0,
-            |_| false,
-            0.5,
+            &now(|_| false, |_| 1.0, |_| 1.0, |_| false, 0.5),
         );
         assert_eq!(
             outputs,
@@ -671,11 +965,7 @@ scale = 0.02
                 note: 12,
                 velocity: 127,
             },
-            |_| false,
-            |_| 1.0,
-            |_| 1.0,
-            |_| false,
-            0.5,
+            &now(|_| false, |_| 1.0, |_| 1.0, |_| false, 0.5),
         );
         assert_eq!(
             outputs,
@@ -695,11 +985,7 @@ scale = 0.02
                 number: 1,
                 value: 127,
             },
-            |_| false,
-            |_| 1.0,
-            |_| 1.0,
-            |_| false,
-            0.5,
+            &now(|_| false, |_| 1.0, |_| 1.0, |_| false, 0.5),
         );
         assert!(quiet.is_empty(), "a fader parked at the end must not jump");
 
@@ -709,11 +995,7 @@ scale = 0.02
                 number: 1,
                 value: 64,
             },
-            |_| false,
-            |_| 1.0,
-            |_| 1.0,
-            |_| false,
-            0.5,
+            &now(|_| false, |_| 1.0, |_| 1.0, |_| false, 0.5),
         );
         let Output::Deck {
             command: Command::SetTempo(tempo),
@@ -752,11 +1034,7 @@ range = 0.08
                 number: 0,
                 value: 127,
             },
-            |_| false,
-            |_| 1.0,
-            |_| 1.0,
-            |_| false,
-            0.5,
+            &now(|_| false, |_| 1.0, |_| 1.0, |_| false, 0.5),
         );
         assert!(high.is_empty());
         // Catch the fader at the centre before the far end, or soft takeover drops it.
@@ -766,11 +1044,7 @@ range = 0.08
                 number: 0,
                 value: 64,
             },
-            |_| false,
-            |_| 1.0,
-            |_| 1.0,
-            |_| false,
-            0.5,
+            &now(|_| false, |_| 1.0, |_| 1.0, |_| false, 0.5),
         );
         let _ = session.handle(
             MidiMessage::Control {
@@ -778,11 +1052,7 @@ range = 0.08
                 number: 32,
                 value: 0,
             },
-            |_| false,
-            |_| 1.0,
-            |_| 1.0,
-            |_| false,
-            0.5,
+            &now(|_| false, |_| 1.0, |_| 1.0, |_| false, 0.5),
         );
         let _ = session.handle(
             MidiMessage::Control {
@@ -790,11 +1060,7 @@ range = 0.08
                 number: 0,
                 value: 127,
             },
-            |_| false,
-            |_| 1.0,
-            |_| 1.0,
-            |_| false,
-            0.5,
+            &now(|_| false, |_| 1.0, |_| 1.0, |_| false, 0.5),
         );
         let full = session.handle(
             MidiMessage::Control {
@@ -802,11 +1068,7 @@ range = 0.08
                 number: 32,
                 value: 127,
             },
-            |_| false,
-            |_| 1.0,
-            |_| 1.0,
-            |_| false,
-            0.5,
+            &now(|_| false, |_| 1.0, |_| 1.0, |_| false, 0.5),
         );
         let Output::Deck {
             command: Command::SetTempo(tempo),
@@ -827,11 +1089,7 @@ range = 0.08
                 note: 20,
                 velocity: 127,
             },
-            |_| true,
-            |_| 1.0,
-            |_| 1.0,
-            |_| false,
-            0.5,
+            &now(|_| true, |_| 1.0, |_| 1.0, |_| false, 0.5),
         );
         assert_eq!(
             down,
@@ -846,11 +1104,7 @@ range = 0.08
                 number: 21,
                 value: 1,
             },
-            |_| true,
-            |_| 1.0,
-            |_| 1.0,
-            |_| false,
-            0.5,
+            &now(|_| true, |_| 1.0, |_| 1.0, |_| false, 0.5),
         );
         assert_eq!(
             scratch,
@@ -865,11 +1119,7 @@ range = 0.08
                 note: 20,
                 velocity: 0,
             },
-            |_| true,
-            |_| 1.0,
-            |_| 1.0,
-            |_| false,
-            0.5,
+            &now(|_| true, |_| 1.0, |_| 1.0, |_| false, 0.5),
         );
         let nudge = session.handle(
             MidiMessage::Control {
@@ -877,11 +1127,7 @@ range = 0.08
                 number: 21,
                 value: 127,
             },
-            |_| true,
-            |_| 1.0,
-            |_| 1.0,
-            |_| false,
-            0.5,
+            &now(|_| true, |_| 1.0, |_| 1.0, |_| false, 0.5),
         );
         assert_eq!(
             nudge,
@@ -901,11 +1147,7 @@ range = 0.08
                 number: 21,
                 value: 1,
             },
-            |_| false,
-            |_| 1.0,
-            |_| 1.0,
-            |_| false,
-            0.5,
+            &now(|_| false, |_| 1.0, |_| 1.0, |_| false, 0.5),
         );
         assert_eq!(
             scrub,
@@ -934,11 +1176,7 @@ range = 0.08
                 note: 84,
                 velocity: 127,
             },
-            |_| false,
-            |_| 1.0,
-            |_| 1.0,
-            |_| false,
-            0.5,
+            &now(|_| false, |_| 1.0, |_| 1.0, |_| false, 0.5),
         );
         assert_eq!(
             on,
@@ -953,11 +1191,7 @@ range = 0.08
                 note: 84,
                 velocity: 0,
             },
-            |_| false,
-            |_| 1.0,
-            |_| 1.0,
-            |_| true,
-            0.5,
+            &now(|_| false, |_| 1.0, |_| 1.0, |_| true, 0.5),
         );
         assert!(release.is_empty());
         let off = session.handle(
@@ -966,11 +1200,7 @@ range = 0.08
                 note: 84,
                 velocity: 127,
             },
-            |_| false,
-            |_| 1.0,
-            |_| 1.0,
-            |deck| deck == 0,
-            0.5,
+            &now(|_| false, |_| 1.0, |_| 1.0, |deck| deck == 0, 0.5),
         );
         assert_eq!(
             off,
@@ -985,11 +1215,7 @@ range = 0.08
                 note: 84,
                 velocity: 127,
             },
-            |_| false,
-            |_| 1.0,
-            |_| 1.0,
-            |deck| deck == 0,
-            0.5,
+            &now(|_| false, |_| 1.0, |_| 1.0, |deck| deck == 0, 0.5),
         );
         assert_eq!(
             right,
@@ -1004,11 +1230,7 @@ range = 0.08
                 note: 84,
                 velocity: 0,
             },
-            |_| false,
-            |_| 1.0,
-            |_| 1.0,
-            |_| true,
-            0.5,
+            &now(|_| false, |_| 1.0, |_| 1.0, |_| true, 0.5),
         );
         assert!(right_release.is_empty());
     }
@@ -1084,11 +1306,7 @@ range = 0.08
                 note: 54,
                 velocity: 127,
             },
-            |_| true,
-            |_| 1.0,
-            |_| 1.0,
-            |_| false,
-            0.5,
+            &now(|_| true, |_| 1.0, |_| 1.0, |_| false, 0.5),
         );
         session.handle(
             MidiMessage::Note {
@@ -1096,11 +1314,7 @@ range = 0.08
                 note: 63,
                 velocity: 127,
             },
-            |_| true,
-            |_| 1.0,
-            |_| 1.0,
-            |_| false,
-            0.5,
+            &now(|_| true, |_| 1.0, |_| 1.0, |_| false, 0.5),
         );
         let other = session.handle(
             MidiMessage::Control {
@@ -1108,11 +1322,7 @@ range = 0.08
                 number: 34,
                 value: 65,
             },
-            |_| true,
-            |_| 1.0,
-            |_| 1.0,
-            |_| false,
-            0.5,
+            &now(|_| true, |_| 1.0, |_| 1.0, |_| false, 0.5),
         );
         assert_eq!(
             other,
@@ -1126,9 +1336,8 @@ range = 0.08
         let mut seeking = Session::new(
             Map::parse(include_str!("../../../mappings/ddj-flx4.toml")).expect("flx4 map"),
         );
-        let mut hold = |message| {
-            seeking.handle(message, |_| false, |_| 1.0, |_| 1.0, |_| false, 0.5)
-        };
+        let mut hold =
+            |message| seeking.handle(message, &now(|_| false, |_| 1.0, |_| 1.0, |_| false, 0.5));
         hold(MidiMessage::Note {
             channel: 0,
             note: 54,
@@ -1201,7 +1410,9 @@ range = 0.08
             );
             let mut commands = Vec::new();
             for message in messages {
-                for output in session.handle(*message, |_| true, |_| 1.0, |_| 1.0, |_| false, 0.5) {
+                for output in
+                    session.handle(*message, &now(|_| true, |_| 1.0, |_| 1.0, |_| false, 0.5))
+                {
                     let Output::Deck { deck, command } = output else {
                         panic!("a platter only drives its deck, got {output:?}");
                     };
@@ -1291,11 +1502,7 @@ range = 0.08
                     note: 12,
                     velocity,
                 },
-                move |_| playing,
-                |_| 1.0,
-                |_| 1.0,
-                |_| false,
-                0.5,
+                &now(move |_| playing, |_| 1.0, |_| 1.0, |_| false, 0.5),
             )
         };
         let deck = |command| vec![Output::Deck { deck: 0, command }];
@@ -1317,22 +1524,403 @@ range = 0.08
                     note,
                     velocity,
                 },
-                move |_| playing,
-                |_| 1.0,
-                |_| 1.0,
-                |_| false,
-                0.5,
+                &now(move |_| playing, |_| 1.0, |_| 1.0, |_| false, 0.5),
             )
         };
         let on = |deck, command| vec![Output::Deck { deck, command }];
         // Channels count from 0 here: 7 and 9 are the plain pads, 8 and 10 shifted.
-        assert_eq!(pad(7, 0, 127, true), on(0, Command::JumpCue(CueSlot::Hot(0))));
-        assert_eq!(pad(7, 0, 127, false), on(0, Command::JumpCue(CueSlot::Hot(0))));
-        assert_eq!(pad(9, 7, 127, false), on(1, Command::JumpCue(CueSlot::Hot(7))));
-        assert_eq!(pad(8, 0, 127, true), on(0, Command::ToggleCue(CueSlot::Hot(0))));
-        assert_eq!(pad(10, 7, 127, false), on(1, Command::ToggleCue(CueSlot::Hot(7))));
+        assert_eq!(
+            pad(7, 0, 127, true),
+            on(0, Command::JumpCue(CueSlot::Hot(0)))
+        );
+        assert_eq!(
+            pad(7, 0, 127, false),
+            on(0, Command::JumpCue(CueSlot::Hot(0)))
+        );
+        assert_eq!(
+            pad(9, 7, 127, false),
+            on(1, Command::JumpCue(CueSlot::Hot(7)))
+        );
+        assert_eq!(
+            pad(8, 0, 127, true),
+            on(0, Command::ToggleCue(CueSlot::Hot(0)))
+        );
+        assert_eq!(
+            pad(10, 7, 127, false),
+            on(1, Command::ToggleCue(CueSlot::Hot(7)))
+        );
         assert!(pad(7, 0, 0, true).is_empty(), "a pad release does nothing");
-        assert!(pad(8, 0, 0, true).is_empty(), "a shifted release does nothing");
+        assert!(
+            pad(8, 0, 0, true).is_empty(),
+            "a shifted release does nothing"
+        );
+    }
+
+    /// The engine as a plain record, for the rows that read more than the
+    /// old closures did.
+    #[derive(Default)]
+    struct Deckish {
+        eq_high: Option<f64>,
+        filter: Option<f64>,
+        cue_mix: f64,
+        looping: bool,
+        loop_beats: Option<f64>,
+    }
+
+    impl State for Deckish {
+        fn eq(&self, _deck: u8, band: EqBand) -> f64 {
+            match band {
+                EqBand::High => self.eq_high.unwrap_or(1.0),
+                _ => 1.0,
+            }
+        }
+        fn filter(&self, _deck: u8) -> f64 {
+            self.filter.unwrap_or(0.5)
+        }
+        fn cue_mix(&self) -> f64 {
+            self.cue_mix
+        }
+        fn looping(&self, _deck: u8) -> bool {
+            self.looping || self.loop_beats.is_some()
+        }
+        fn loop_beats(&self, _deck: u8) -> Option<f64> {
+            self.loop_beats
+        }
+    }
+
+    fn flx4() -> Session {
+        Session::new(Map::parse(include_str!("../../../mappings/ddj-flx4.toml")).expect("flx4 map"))
+    }
+
+    fn note(channel: u8, note: u8, velocity: u8) -> MidiMessage {
+        MidiMessage::Note {
+            channel,
+            note,
+            velocity,
+        }
+    }
+
+    fn cc(channel: u8, number: u8, value: u8) -> MidiMessage {
+        MidiMessage::Control {
+            channel,
+            number,
+            value,
+        }
+    }
+
+    /// A 14-bit knob sends its coarse byte, then its fine byte.
+    fn knob(
+        session: &mut Session,
+        state: &Deckish,
+        channel: u8,
+        coarse: u8,
+        wide: u16,
+    ) -> Vec<Output> {
+        let mut outputs = session.handle(cc(channel, coarse, (wide >> 7) as u8), state);
+        outputs.extend(session.handle(cc(channel, coarse + 32, (wide & 0x7F) as u8), state));
+        outputs
+    }
+
+    #[test]
+    fn flx4_eq_knobs_are_flat_at_twelve_and_kill_fully_left() {
+        let mut session = flx4();
+        let flat = Deckish::default();
+        // 12 o'clock is 64 and 0: flat, and already where the engine is.
+        assert_eq!(
+            knob(&mut session, &flat, 0, 7, 64 << 7),
+            vec![Output::Deck {
+                deck: 0,
+                command: Command::SetEq(EqBand::High, 1.0)
+            }]
+        );
+        assert_eq!(
+            knob(&mut session, &flat, 0, 7, 0),
+            vec![Output::Deck {
+                deck: 0,
+                command: Command::SetEq(EqBand::High, 0.0)
+            }],
+            "a sweep to fully left is taken"
+        );
+        // The right deck's LOW knob is CC 15 and 47 on channel 2.
+        let mut session = flx4();
+        let outputs = knob(&mut session, &flat, 1, 15, 16383);
+        assert!(
+            outputs.is_empty(),
+            "far from flat, the knob waits: {outputs:?}"
+        );
+        let outputs = knob(&mut session, &flat, 1, 15, 8200);
+        let [Output::Deck {
+            deck: 1,
+            command: Command::SetEq(EqBand::Low, gain),
+        }] = outputs.as_slice()
+        else {
+            panic!("crossing flat takes the knob, got {outputs:?}");
+        };
+        assert!(*gain >= 1.0 && *gain < 1.01, "{gain}");
+    }
+
+    #[test]
+    fn an_eq_knob_waits_for_a_killed_band() {
+        let mut session = flx4();
+        let killed = Deckish {
+            eq_high: Some(0.0),
+            ..Deckish::default()
+        };
+        assert!(knob(&mut session, &killed, 0, 7, 64 << 7).is_empty());
+        assert_eq!(
+            knob(&mut session, &killed, 0, 7, 3000),
+            vec![],
+            "a quarter turn above the kill has not reached it"
+        );
+        let outputs = knob(&mut session, &killed, 0, 7, 0);
+        assert_eq!(
+            outputs,
+            vec![Output::Deck {
+                deck: 0,
+                command: Command::SetEq(EqBand::High, 0.0)
+            }]
+        );
+    }
+
+    #[test]
+    fn flx4_filter_and_cue_mix_knobs() {
+        let mut session = flx4();
+        let state = Deckish::default();
+        assert_eq!(
+            knob(&mut session, &state, 6, 23, 64 << 7),
+            vec![Output::Deck {
+                deck: 0,
+                command: Command::SetFilter(0.5)
+            }]
+        );
+        let outputs = knob(&mut session, &state, 6, 24, 70 << 7);
+        assert!(
+            outputs.is_empty(),
+            "the right filter waits for bypass: {outputs:?}"
+        );
+        let outputs = knob(&mut session, &state, 6, 24, 60 << 7);
+        assert!(
+            matches!(
+                outputs.as_slice(),
+                [Output::Deck {
+                    deck: 1,
+                    command: Command::SetFilter(position)
+                }] if *position < 0.5
+            ),
+            "crossing bypass to the left is a low-pass: {outputs:?}"
+        );
+        assert_eq!(
+            knob(&mut session, &state, 6, 12, 0),
+            vec![Output::CueMix(0.0)]
+        );
+        assert_eq!(
+            knob(&mut session, &state, 6, 12, 16383),
+            vec![Output::CueMix(1.0)],
+            "a sweep across the whole knob is taken"
+        );
+    }
+
+    #[test]
+    fn flx4_browse_turns_and_load_buttons() {
+        let mut session = flx4();
+        let state = Deckish::default();
+        assert_eq!(
+            session.handle(cc(6, 64, 1), &state),
+            vec![Output::Browse(1)]
+        );
+        assert_eq!(
+            session.handle(cc(6, 64, 127), &state),
+            vec![Output::Browse(-1)]
+        );
+        assert_eq!(
+            session.handle(note(6, 70, 127), &state),
+            vec![Output::Load(0)]
+        );
+        assert_eq!(
+            session.handle(note(6, 71, 127), &state),
+            vec![Output::Load(1)]
+        );
+        assert!(session.handle(note(6, 71, 0), &state).is_empty());
+    }
+
+    #[test]
+    fn flx4_loop_buttons_and_pads() {
+        let mut session = flx4();
+        let on = |deck, command| vec![Output::Deck { deck, command }];
+        let free = Deckish::default();
+        let four = Deckish {
+            loop_beats: Some(4.0),
+            ..Deckish::default()
+        };
+        let unknown = Deckish {
+            looping: true,
+            ..Deckish::default()
+        };
+        // 4 BEAT/EXIT.
+        assert_eq!(
+            session.handle(note(0, 77, 127), &free),
+            on(0, Command::BeatLoop(4.0))
+        );
+        assert_eq!(
+            session.handle(note(1, 77, 127), &unknown),
+            on(1, Command::ClearLoop)
+        );
+        assert!(session.handle(note(0, 77, 0), &free).is_empty());
+        // CUE/LOOP CALL.
+        assert_eq!(
+            session.handle(note(0, 81, 127), &four),
+            on(0, Command::LoopHalve)
+        );
+        assert_eq!(
+            session.handle(note(1, 83, 127), &four),
+            on(1, Command::LoopDouble)
+        );
+        // BEAT LOOP pads: the bottom-left pad is four beats.
+        assert_eq!(
+            session.handle(note(7, 100, 127), &free),
+            on(0, Command::BeatLoop(4.0))
+        );
+        assert_eq!(
+            session.handle(note(7, 100, 127), &four),
+            on(0, Command::ClearLoop)
+        );
+        assert_eq!(
+            session.handle(note(9, 96, 127), &four),
+            on(1, Command::BeatLoop(0.25))
+        );
+        assert!(
+            session.handle(note(7, 100, 0), &four).is_empty(),
+            "a latched loop stays"
+        );
+        // Shift and a BEAT LOOP pad rolls while held.
+        assert_eq!(
+            session.handle(note(8, 98, 127), &free),
+            on(0, Command::LoopRoll(1.0))
+        );
+        assert_eq!(
+            session.handle(note(8, 98, 0), &free),
+            on(0, Command::LoopRollRelease)
+        );
+        // BEAT JUMP: the top row goes back, the bottom row forward.
+        assert_eq!(
+            session.handle(note(7, 32, 127), &free),
+            on(0, Command::BeatJump(-1.0))
+        );
+        assert_eq!(
+            session.handle(note(9, 39, 127), &free),
+            on(1, Command::BeatJump(8.0))
+        );
+    }
+
+    /// Pads replayed into a deck: a pad sets four beats, the same pad clears
+    /// them, and a roll leaves the latched loop as it found it.
+    #[test]
+    fn flx4_beat_loop_pads_drive_a_deck() {
+        let mut session = flx4();
+        let mut deck = Deck::new();
+        deck.load(Audio::from_frames(48_000, vec![[0.1, 0.1]; 48_000 * 30]));
+        deck.set_grid(Some(dj_engine::BeatGrid {
+            bpm: 120.0,
+            origin: 0.0,
+        }));
+        deck.apply(Command::Play);
+        let mut out = vec![[0.0f32; 2]; 4800];
+        deck.process(&mut out, 48_000);
+
+        struct Seen<'a>(&'a Deck);
+        impl State for Seen<'_> {
+            fn playing(&self, _deck: u8) -> bool {
+                self.0.is_playing()
+            }
+            fn looping(&self, _deck: u8) -> bool {
+                self.0.loop_region().is_some()
+            }
+            fn loop_beats(&self, _deck: u8) -> Option<f64> {
+                let (start, end) = self.0.loop_region()?;
+                Some((end - start) / 24_000.0)
+            }
+        }
+        let mut press = |deck: &mut Deck, message: MidiMessage| {
+            for output in session.handle(message, &Seen(deck)) {
+                let Output::Deck { command, .. } = output else {
+                    panic!("a pad drives its deck, got {output:?}");
+                };
+                deck.apply(command);
+            }
+        };
+
+        press(&mut deck, note(7, 100, 127));
+        press(&mut deck, note(7, 100, 0));
+        let (start, end) = deck.loop_region().expect("a latched loop");
+        assert!(
+            (end - start - 96_000.0).abs() < 1.0,
+            "four beats at 120 BPM"
+        );
+        deck.process(&mut out, 48_000);
+
+        press(&mut deck, note(8, 98, 127));
+        let (start, end) = deck.loop_region().expect("the roll");
+        assert!((end - start - 24_000.0).abs() < 1.0, "a one-beat roll");
+        deck.process(&mut out, 48_000);
+        press(&mut deck, note(8, 98, 0));
+        let (start, end) = deck.loop_region().expect("the latched loop is back");
+        assert!((end - start - 96_000.0).abs() < 1.0);
+
+        press(&mut deck, note(7, 100, 127));
+        assert_eq!(deck.loop_region(), None, "the same pad turns it off");
+    }
+
+    #[test]
+    fn flx4_mode_buttons_name_the_pad_mode() {
+        let map = Map::parse(include_str!("../../../mappings/ddj-flx4.toml")).unwrap();
+        let hot = map.pad_mode("hot-cue").expect("hot cue mode");
+        let jump = map.pad_mode("beat-jump").expect("beat jump mode");
+        let looped = map.pad_mode("beat-loop").expect("beat loop mode");
+        assert_eq!(map.start_mode(), Some(hot), "the FLX4 powers up in HOT CUE");
+        let mut session = Session::new(map);
+        let state = Deckish::default();
+        assert_eq!(
+            session.handle(note(0, 32, 127), &state),
+            vec![Output::PadMode { deck: 0, mode: jump }]
+        );
+        assert_eq!(
+            session.handle(note(1, 109, 127), &state),
+            vec![Output::PadMode {
+                deck: 1,
+                mode: looped
+            }]
+        );
+        assert!(session.handle(note(0, 32, 0), &state).is_empty(), "the release does nothing");
+    }
+
+    #[test]
+    fn a_bad_row_is_refused() {
+        let base = "name = \"x\"\nmatch = \"x\"\n[[input]]\nmessage = \"note\"\nchannel = 1\nnumber = 1\ndeck = 1\n";
+        for row in [
+            "action = \"eq\"",
+            "action = \"eq\"\nband = \"treble\"",
+            "action = \"play\"\nband = \"low\"",
+            "action = \"beat-loop\"",
+            "action = \"beat-loop\"\nbeats = -1.0",
+            "action = \"beat-jump\"\nbeats = 0.0",
+            "action = \"pad-mode\"",
+            "action = \"play\"\nmode = \"hot-cue\"",
+        ] {
+            assert!(Map::parse(&format!("{base}{row}\n")).is_err(), "{row}");
+        }
+        let light = "name = \"x\"\nmatch = \"x\"\n[[light]]\nchannel = 1\nnumber = 1\ndeck = 1\n";
+        for row in [
+            "show = \"hot-cue\"",
+            "show = \"beat-loop\"",
+            "show = \"pad-mode\"",
+            "show = \"fog\"",
+        ] {
+            assert!(Map::parse(&format!("{light}{row}\n")).is_err(), "{row}");
+        }
+        assert!(
+            Map::parse("name = \"x\"\nmatch = \"x\"\npad_mode = \"nowhere\"\n").is_err(),
+            "a start mode needs a pad-mode row"
+        );
     }
 
     /// One clockwise step. Channel 0 is the left deck. Controller 34 is the
@@ -1348,11 +1936,7 @@ range = 0.08
                     note: 63,
                     velocity: 127,
                 },
-                |_| true,
-                |_| 1.0,
-                |_| 1.0,
-                |_| false,
-                0.5,
+                &now(|_| true, |_| 1.0, |_| 1.0, |_| false, 0.5),
             );
             assert!(held.is_empty(), "shift is a modifier, got {held:?}");
         }
@@ -1363,11 +1947,7 @@ range = 0.08
                     note: 54,
                     velocity: 127,
                 },
-                |_| true,
-                |_| 1.0,
-                |_| 1.0,
-                |_| false,
-                0.5,
+                &now(|_| true, |_| 1.0, |_| 1.0, |_| false, 0.5),
             );
             let command = if shift {
                 Command::Search
@@ -1388,11 +1968,7 @@ range = 0.08
                 number,
                 value: 65,
             },
-            |_| true,
-            |_| 1.0,
-            |_| 1.0,
-            |_| false,
-            0.5,
+            &now(|_| true, |_| 1.0, |_| 1.0, |_| false, 0.5),
         );
         match outputs.as_slice() {
             [Output::Deck { deck, command }] if *deck == channel => *command,

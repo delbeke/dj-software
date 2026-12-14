@@ -20,7 +20,6 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use dj_controllers::{Output, Session};
 use dj_engine::{decode_streaming, Command, LoadTicket};
 use dj_library::{CueKind, Error as LibraryError, Grid, Library, Query};
 use rtrb::RingBuffer;
@@ -29,10 +28,9 @@ use serde::{Deserialize, Serialize};
 use crate::analysis::Batch;
 use crate::booth::{Output as DeckOutput, Prepared, Stage};
 use crate::config::{config_path, Config};
-use crate::played::{crossfader_gain, DeckSample, PlayWatch};
 use crate::library::{database_path, engine_grid, memory_frames};
-use crate::midi::connect_first;
 use crate::output::Directed;
+use crate::played::{crossfader_gain, DeckSample, PlayWatch};
 use crate::ws::{accept_key, Client};
 use crate::HostError;
 
@@ -746,10 +744,10 @@ fn stream_opened(file: File, ticket: LoadTicket) -> Result<dj_engine::Audio, Rep
 }
 
 fn attach_midi(
-    mut producer: rtrb::Producer<Directed>,
+    producer: rtrb::Producer<Directed>,
     stage: Arc<Stage>,
-) -> Option<midir::MidiInputConnection<()>> {
-    let path = PathBuf::from("mappings/ddj-flx4.toml");
+) -> Option<crate::controller::Controller> {
+    let path = PathBuf::from(crate::DEFAULT_MAP);
     let text = match std::fs::read_to_string(&path) {
         Ok(text) => text,
         Err(err) => {
@@ -765,33 +763,10 @@ fn attach_midi(
         }
     };
     let query = map.port.clone();
-    let mut session = Session::new(map);
-    match connect_first(&query, move |_stamp, bytes, _| {
-        let Some(message) = dj_controllers::parse_midi(bytes) else {
-            return;
-        };
-        let outputs = session.handle(
-            message,
-            |deck| stage.playing(deck),
-            |deck| stage.tempo(deck),
-            |deck| stage.gain(deck),
-            |deck| stage.headphone_cue(deck),
-            stage.crossfader(),
-        );
-        for output in outputs {
-            let message = match output {
-                Output::Deck { deck, command } => Directed { deck, command },
-                Output::Crossfader(position) => Directed {
-                    deck: 0,
-                    command: Command::SetCrossfader(position),
-                },
-            };
-            let _ = producer.push(message);
-        }
-    }) {
-        Ok(connection) => {
+    match crate::controller::attach(map, &query, producer, stage.panel()) {
+        Ok(controller) => {
             println!("{query}");
-            Some(connection)
+            Some(controller)
         }
         Err(err) => {
             eprintln!("{err}");

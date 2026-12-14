@@ -11,19 +11,30 @@
 # message = "note"     # or "cc"
 # channel = 1
 # number = 11
-# deck = 1             # omit for the crossfader
+# deck = 1             # omit for the crossfader, cue-mix, and browse
 # action = "play"      # play, cue, headphone-cue, sync, sync-off, loop-in,
-#                      # loop-out, loop-exit, tempo, crossfader, jog-touch,
-#                      # jog-ticks, shift
+#                      # loop-out, loop-exit, tempo, crossfader, level,
+#                      # jog-touch, jog-ticks, shift, hot-cue, hot-cue-edit,
+#                      # eq, filter, cue-mix, beat-loop, beat-loop-exit,
+#                      # loop-roll, beat-jump, loop-halve, loop-double,
+#                      # browse, load, pad-mode
 # edge = "press"       # press, release, or change
 # invert = true        # Pioneer tempo: up on the fader is slower
 # range = 0.08         # tempo throw, ±8% around 1.0
 # scale = 0.16         # one jog tick, as a fraction of recorded speed
 # fast = 10.0          # shift: the platter top seeks this many times further
 # search = true        # jog-touch or jog-ticks sent only while shift is held
+# slot = 1             # hot-cue and hot-cue-edit: the pad, 1 to 8
+# beats = 4.0          # loop length, or jump distance with back negative
+# band = "low"         # eq: low, mid, or high
+# fine = 32            # the low byte's CC, for a 14-bit fader or knob
+# mode = "hot-cue"     # pad-mode: the mode this button selects, any name
 
 name = "DDJ-FLX4"
 match = "FLX4"
+
+# The pad mode the FLX4 is in when it powers up. See the pad-mode rows.
+pad_mode = "hot-cue"
 
 # Left deck. Press starts or stops; the release is ignored.
 [[input]]
@@ -82,8 +93,8 @@ number = 17
 deck = 2
 action = "loop-out"
 
-# Right deck 4 BEAT is channel 2, note 77. Not bound, same as the left deck.
-# Shift is channel 2, note 63, and it stays down until the release. Shift
+# Right deck 4 BEAT is channel 2, note 77, bound with the other loop buttons
+# further down. Shift is channel 2, note 63, and it stays down until the release. Shift
 # plus 4 BEAT sends note 80. While shift is down the platter top seeks in
 # silence. Lifting it plays.
 [[input]]
@@ -211,8 +222,8 @@ number = 17
 deck = 1
 action = "loop-out"
 
-# Left deck 4 BEAT is channel 1, note 77. Not bound: the engine has no
-# latched beat-loop command yet. Shift is channel 1, note 63, and it stays
+# Left deck 4 BEAT is channel 1, note 77, bound with the other loop buttons
+# further down. Shift is channel 1, note 63, and it stays
 # down until the release. The controller sends note 80 for shift plus 4 BEAT.
 # While shift is down the platter top seeks in silence. Lifting it plays.
 [[input]]
@@ -328,15 +339,166 @@ number = 84
 deck = 2
 action = "headphone-cue"
 
-# Left HIGH EQ is channel 1, CC 7 and CC 39. Fully left is 0, fully right is
-# 127 on both, and 12 o'clock is 64 and 0. Not bound: the engine has no EQ.
-# Left MID EQ is channel 1, CC 11 and CC 43, with the same ends.
-# Left LOW EQ is channel 1, CC 15 and CC 47, with the same ends.
-# Right HIGH EQ is channel 2, CC 7 and CC 39, with the same ends.
-# Right MID EQ is channel 2, CC 11 and CC 43, with the same ends.
-# Right LOW EQ is channel 2, CC 15 and CC 47, with the same ends.
-# Browse knob is channel 7, CC 64. One clockwise click sends 1.
-# Not bound: there is no library yet.
+# EQ. Each knob sends a coarse and a fine CC on its deck's channel. Fully
+# left is 0 and 0, fully right 127 and 127, and 12 o'clock is 64 and 0, which
+# counts as flat. Fully left kills the band, one step up from there is -26 dB,
+# and fully right is +6 dB. A knob that is not where the engine is waits until
+# it passes the engine value. HIGH is CC 7 and 39, MID 11 and 43, LOW 15 and 47.
+[[input]]
+message = "cc"
+channel = 1
+number = 7
+fine = 39
+deck = 1
+action = "eq"
+band = "high"
+
+[[input]]
+message = "cc"
+channel = 1
+number = 11
+fine = 43
+deck = 1
+action = "eq"
+band = "mid"
+
+[[input]]
+message = "cc"
+channel = 1
+number = 15
+fine = 47
+deck = 1
+action = "eq"
+band = "low"
+
+[[input]]
+message = "cc"
+channel = 2
+number = 7
+fine = 39
+deck = 2
+action = "eq"
+band = "high"
+
+[[input]]
+message = "cc"
+channel = 2
+number = 11
+fine = 43
+deck = 2
+action = "eq"
+band = "mid"
+
+[[input]]
+message = "cc"
+channel = 2
+number = 15
+fine = 47
+deck = 2
+action = "eq"
+band = "low"
+
+# CFX, the filter knob under the EQ. Both are on channel 7: the left deck is
+# CC 23 and 55, the right deck CC 24 and 56. Left of 12 o'clock is a low-pass,
+# right is a high-pass, and 12 o'clock is off.
+[[input]]
+message = "cc"
+channel = 7
+number = 23
+fine = 55
+deck = 1
+action = "filter"
+
+[[input]]
+message = "cc"
+channel = 7
+number = 24
+fine = 56
+deck = 2
+action = "filter"
+
+# Headphone MIX knob, channel 7, CC 12 and 44. Fully left is the cued decks
+# only, fully right is the master only.
+[[input]]
+message = "cc"
+channel = 7
+number = 12
+fine = 44
+action = "cue-mix"
+
+# Browse knob, channel 7, CC 64. One click clockwise sends 1 and moves the
+# library list down one row; one click back sends 127 and moves it up. Pressing
+# the knob is note 65, and shift with the press is note 66. Neither is bound.
+[[input]]
+message = "cc"
+channel = 7
+number = 64
+action = "browse"
+
+# LOAD above each deck, channel 7: note 70 for the left deck, 71 for the
+# right. The library's current row goes onto that deck.
+[[input]]
+message = "note"
+channel = 7
+number = 70
+deck = 1
+action = "load"
+
+[[input]]
+message = "note"
+channel = 7
+number = 71
+deck = 2
+action = "load"
+
+# 4 BEAT/EXIT is note 77 on the deck's channel. With no loop it sets a
+# latched four-beat loop; with any loop on it turns the loop off.
+[[input]]
+message = "note"
+channel = 1
+number = 77
+deck = 1
+action = "beat-loop-exit"
+beats = 4.0
+
+[[input]]
+message = "note"
+channel = 2
+number = 77
+deck = 2
+action = "beat-loop-exit"
+beats = 4.0
+
+# CUE/LOOP CALL. The left arrow is note 81 and halves the loop that is on, the
+# right arrow is note 83 and doubles it. With no loop on they do nothing yet:
+# calling the memory cues before and after the playhead is still to come.
+[[input]]
+message = "note"
+channel = 1
+number = 81
+deck = 1
+action = "loop-halve"
+
+[[input]]
+message = "note"
+channel = 1
+number = 83
+deck = 1
+action = "loop-double"
+
+[[input]]
+message = "note"
+channel = 2
+number = 81
+deck = 2
+action = "loop-halve"
+
+[[input]]
+message = "note"
+channel = 2
+number = 83
+deck = 2
+action = "loop-double"
 
 # Left deck, top-left pad. A press jumps to the hot cue, playing or paused. An empty pad does nothing.
 [[input]]
@@ -604,6 +766,557 @@ deck = 2
 action = "hot-cue-edit"
 slot = 8
 
+# Pad modes. The FLX4 switches pad mode itself: each mode button changes the
+# note numbers the pads send, so the map needs no mode of its own. The pads
+# send on channel 8 for the left deck and 10 for the right, one channel up
+# with shift held, and the mode decides the notes. From another project's map,
+# still to be pressed on this unit with `dj-host listen`:
+#
+#   HOT CUE     0 to 7
+#   BEAT JUMP   32 to 39
+#   SAMPLER     48 to 55
+#   KEYBOARD    64 to 71    (shift + HOT CUE)
+#   BEAT LOOP   96 to 103   (shift + BEAT JUMP)
+#   KEY SHIFT   112 to 119  (shift + SAMPLER)
+#   PAD FX1 and PAD FX2 are not listed there.
+#
+# The mode buttons are notes 27, 30, 32, and 34 on the deck's channel, and 105,
+# 107, 109, and 111 with shift. They are bound below, for their lights. Pad
+# FX, the sampler, keyboard, and key shift have no engine yet, so those pads
+# are not bound.
+
+# BEAT LOOP. Top row, left to right: 1/4, 1/2, 1, and 2 beats. Bottom row: 4,
+# 8, 16, and 32. A pad sets a latched loop of its length, the same pad again
+# turns it off, and another pad changes the length.
+
+[[input]]
+message = "note"
+channel = 8
+number = 96
+deck = 1
+action = "beat-loop"
+beats = 0.25
+
+[[input]]
+message = "note"
+channel = 8
+number = 97
+deck = 1
+action = "beat-loop"
+beats = 0.5
+
+[[input]]
+message = "note"
+channel = 8
+number = 98
+deck = 1
+action = "beat-loop"
+beats = 1.0
+
+[[input]]
+message = "note"
+channel = 8
+number = 99
+deck = 1
+action = "beat-loop"
+beats = 2.0
+
+[[input]]
+message = "note"
+channel = 8
+number = 100
+deck = 1
+action = "beat-loop"
+beats = 4.0
+
+[[input]]
+message = "note"
+channel = 8
+number = 101
+deck = 1
+action = "beat-loop"
+beats = 8.0
+
+[[input]]
+message = "note"
+channel = 8
+number = 102
+deck = 1
+action = "beat-loop"
+beats = 16.0
+
+[[input]]
+message = "note"
+channel = 8
+number = 103
+deck = 1
+action = "beat-loop"
+beats = 32.0
+
+[[input]]
+message = "note"
+channel = 10
+number = 96
+deck = 2
+action = "beat-loop"
+beats = 0.25
+
+[[input]]
+message = "note"
+channel = 10
+number = 97
+deck = 2
+action = "beat-loop"
+beats = 0.5
+
+[[input]]
+message = "note"
+channel = 10
+number = 98
+deck = 2
+action = "beat-loop"
+beats = 1.0
+
+[[input]]
+message = "note"
+channel = 10
+number = 99
+deck = 2
+action = "beat-loop"
+beats = 2.0
+
+[[input]]
+message = "note"
+channel = 10
+number = 100
+deck = 2
+action = "beat-loop"
+beats = 4.0
+
+[[input]]
+message = "note"
+channel = 10
+number = 101
+deck = 2
+action = "beat-loop"
+beats = 8.0
+
+[[input]]
+message = "note"
+channel = 10
+number = 102
+deck = 2
+action = "beat-loop"
+beats = 16.0
+
+[[input]]
+message = "note"
+channel = 10
+number = 103
+deck = 2
+action = "beat-loop"
+beats = 32.0
+
+# Shift and a BEAT LOOP pad rolls: a loop of that length while the pad is held,
+# and the track picks up where it would have been when the pad is let go.
+
+[[input]]
+message = "note"
+channel = 9
+number = 96
+deck = 1
+action = "loop-roll"
+beats = 0.25
+
+[[input]]
+message = "note"
+channel = 9
+number = 97
+deck = 1
+action = "loop-roll"
+beats = 0.5
+
+[[input]]
+message = "note"
+channel = 9
+number = 98
+deck = 1
+action = "loop-roll"
+beats = 1.0
+
+[[input]]
+message = "note"
+channel = 9
+number = 99
+deck = 1
+action = "loop-roll"
+beats = 2.0
+
+[[input]]
+message = "note"
+channel = 9
+number = 100
+deck = 1
+action = "loop-roll"
+beats = 4.0
+
+[[input]]
+message = "note"
+channel = 9
+number = 101
+deck = 1
+action = "loop-roll"
+beats = 8.0
+
+[[input]]
+message = "note"
+channel = 9
+number = 102
+deck = 1
+action = "loop-roll"
+beats = 16.0
+
+[[input]]
+message = "note"
+channel = 9
+number = 103
+deck = 1
+action = "loop-roll"
+beats = 32.0
+
+[[input]]
+message = "note"
+channel = 11
+number = 96
+deck = 2
+action = "loop-roll"
+beats = 0.25
+
+[[input]]
+message = "note"
+channel = 11
+number = 97
+deck = 2
+action = "loop-roll"
+beats = 0.5
+
+[[input]]
+message = "note"
+channel = 11
+number = 98
+deck = 2
+action = "loop-roll"
+beats = 1.0
+
+[[input]]
+message = "note"
+channel = 11
+number = 99
+deck = 2
+action = "loop-roll"
+beats = 2.0
+
+[[input]]
+message = "note"
+channel = 11
+number = 100
+deck = 2
+action = "loop-roll"
+beats = 4.0
+
+[[input]]
+message = "note"
+channel = 11
+number = 101
+deck = 2
+action = "loop-roll"
+beats = 8.0
+
+[[input]]
+message = "note"
+channel = 11
+number = 102
+deck = 2
+action = "loop-roll"
+beats = 16.0
+
+[[input]]
+message = "note"
+channel = 11
+number = 103
+deck = 2
+action = "loop-roll"
+beats = 32.0
+
+# BEAT JUMP. Each column is one distance: the top pad jumps back and the
+# bottom pad forward. Left to right the distances are 1, 2, 4, and 8 beats.
+# Shift with these pads sends the same notes on the shifted channel; those
+# rows are not bound.
+
+[[input]]
+message = "note"
+channel = 8
+number = 32
+deck = 1
+action = "beat-jump"
+beats = -1.0
+
+[[input]]
+message = "note"
+channel = 8
+number = 33
+deck = 1
+action = "beat-jump"
+beats = -2.0
+
+[[input]]
+message = "note"
+channel = 8
+number = 34
+deck = 1
+action = "beat-jump"
+beats = -4.0
+
+[[input]]
+message = "note"
+channel = 8
+number = 35
+deck = 1
+action = "beat-jump"
+beats = -8.0
+
+[[input]]
+message = "note"
+channel = 8
+number = 36
+deck = 1
+action = "beat-jump"
+beats = 1.0
+
+[[input]]
+message = "note"
+channel = 8
+number = 37
+deck = 1
+action = "beat-jump"
+beats = 2.0
+
+[[input]]
+message = "note"
+channel = 8
+number = 38
+deck = 1
+action = "beat-jump"
+beats = 4.0
+
+[[input]]
+message = "note"
+channel = 8
+number = 39
+deck = 1
+action = "beat-jump"
+beats = 8.0
+
+[[input]]
+message = "note"
+channel = 10
+number = 32
+deck = 2
+action = "beat-jump"
+beats = -1.0
+
+[[input]]
+message = "note"
+channel = 10
+number = 33
+deck = 2
+action = "beat-jump"
+beats = -2.0
+
+[[input]]
+message = "note"
+channel = 10
+number = 34
+deck = 2
+action = "beat-jump"
+beats = -4.0
+
+[[input]]
+message = "note"
+channel = 10
+number = 35
+deck = 2
+action = "beat-jump"
+beats = -8.0
+
+[[input]]
+message = "note"
+channel = 10
+number = 36
+deck = 2
+action = "beat-jump"
+beats = 1.0
+
+[[input]]
+message = "note"
+channel = 10
+number = 37
+deck = 2
+action = "beat-jump"
+beats = 2.0
+
+[[input]]
+message = "note"
+channel = 10
+number = 38
+deck = 2
+action = "beat-jump"
+beats = 4.0
+
+[[input]]
+message = "note"
+channel = 10
+number = 39
+deck = 2
+action = "beat-jump"
+beats = 8.0
+
+# Pad-mode buttons. The FLX4 changes what its pads send, but it does not
+# light the mode button: the host does. Each press is remembered per deck, and
+# that mode's button is lit. The host cannot ask the controller which mode it
+# is in, so it starts from HOT CUE, the mode the FLX4 powers up in; a press
+# corrects it. The light is the same note as the button. A shifted mode's note
+# makes its button blink: shift + BEAT JUMP (109) blinks BEAT JUMP for BEAT
+# LOOP. Checked on the unit.
+
+[[input]]
+message = "note"
+channel = 1
+number = 27
+deck = 1
+action = "pad-mode"
+mode = "hot-cue"
+
+[[input]]
+message = "note"
+channel = 1
+number = 105
+deck = 1
+action = "pad-mode"
+mode = "keyboard"
+
+[[input]]
+message = "note"
+channel = 1
+number = 30
+deck = 1
+action = "pad-mode"
+mode = "pad-fx1"
+
+[[input]]
+message = "note"
+channel = 1
+number = 107
+deck = 1
+action = "pad-mode"
+mode = "pad-fx2"
+
+[[input]]
+message = "note"
+channel = 1
+number = 32
+deck = 1
+action = "pad-mode"
+mode = "beat-jump"
+
+[[input]]
+message = "note"
+channel = 1
+number = 109
+deck = 1
+action = "pad-mode"
+mode = "beat-loop"
+
+[[input]]
+message = "note"
+channel = 1
+number = 34
+deck = 1
+action = "pad-mode"
+mode = "sampler"
+
+[[input]]
+message = "note"
+channel = 1
+number = 111
+deck = 1
+action = "pad-mode"
+mode = "key-shift"
+
+[[input]]
+message = "note"
+channel = 2
+number = 27
+deck = 2
+action = "pad-mode"
+mode = "hot-cue"
+
+[[input]]
+message = "note"
+channel = 2
+number = 105
+deck = 2
+action = "pad-mode"
+mode = "keyboard"
+
+[[input]]
+message = "note"
+channel = 2
+number = 30
+deck = 2
+action = "pad-mode"
+mode = "pad-fx1"
+
+[[input]]
+message = "note"
+channel = 2
+number = 107
+deck = 2
+action = "pad-mode"
+mode = "pad-fx2"
+
+[[input]]
+message = "note"
+channel = 2
+number = 32
+deck = 2
+action = "pad-mode"
+mode = "beat-jump"
+
+[[input]]
+message = "note"
+channel = 2
+number = 109
+deck = 2
+action = "pad-mode"
+mode = "beat-loop"
+
+[[input]]
+message = "note"
+channel = 2
+number = 34
+deck = 2
+action = "pad-mode"
+mode = "sampler"
+
+[[input]]
+message = "note"
+channel = 2
+number = 111
+deck = 2
+action = "pad-mode"
+mode = "key-shift"
+
 # Crossfader. CC 31 is the coarse position, CC 63 the fine one.
 # There is no centre click. The right-hand end is the top of the range.
 [[input]]
@@ -612,3 +1325,635 @@ channel = 7
 number = 31
 action = "crossfader"
 fine = 63
+
+# Lights. A light is a note sent back to the controller: 127 lights it and 0
+# turns it off. They follow the engine, not the button presses, so a cue set
+# from the screen or a loop that ends on its own shows on the hardware too.
+#
+# [[light]]
+# channel = 1
+# number = 11
+# deck = 1
+# show = "play"   # play, cue, sync, headphone-cue, hot-cue (with slot),
+#                 # beat-loop (with beats), pad-mode (with mode)
+#
+# PLAY is lit while playing and blinks while a loaded deck is paused. CUE is lit
+# on the main cue, off while playing, and blinks while paused anywhere else,
+# where a press stores a new cue.
+
+[[light]]
+channel = 1
+number = 11
+deck = 1
+show = "play"
+
+[[light]]
+channel = 1
+number = 12
+deck = 1
+show = "cue"
+
+[[light]]
+channel = 2
+number = 11
+deck = 2
+show = "play"
+
+[[light]]
+channel = 2
+number = 12
+deck = 2
+show = "cue"
+
+# BEAT SYNC is lit while sync bends the deck. The headphone CUE is lit while
+# the deck is in the headphones.
+
+[[light]]
+channel = 1
+number = 88
+deck = 1
+show = "sync"
+
+[[light]]
+channel = 1
+number = 84
+deck = 1
+show = "headphone-cue"
+
+[[light]]
+channel = 2
+number = 88
+deck = 2
+show = "sync"
+
+[[light]]
+channel = 2
+number = 84
+deck = 2
+show = "headphone-cue"
+
+# A HOT CUE pad is lit while it holds a cue, with and without shift.
+
+[[light]]
+channel = 8
+number = 0
+deck = 1
+show = "hot-cue"
+slot = 1
+
+[[light]]
+channel = 8
+number = 1
+deck = 1
+show = "hot-cue"
+slot = 2
+
+[[light]]
+channel = 8
+number = 2
+deck = 1
+show = "hot-cue"
+slot = 3
+
+[[light]]
+channel = 8
+number = 3
+deck = 1
+show = "hot-cue"
+slot = 4
+
+[[light]]
+channel = 8
+number = 4
+deck = 1
+show = "hot-cue"
+slot = 5
+
+[[light]]
+channel = 8
+number = 5
+deck = 1
+show = "hot-cue"
+slot = 6
+
+[[light]]
+channel = 8
+number = 6
+deck = 1
+show = "hot-cue"
+slot = 7
+
+[[light]]
+channel = 8
+number = 7
+deck = 1
+show = "hot-cue"
+slot = 8
+
+[[light]]
+channel = 9
+number = 0
+deck = 1
+show = "hot-cue"
+slot = 1
+
+[[light]]
+channel = 9
+number = 1
+deck = 1
+show = "hot-cue"
+slot = 2
+
+[[light]]
+channel = 9
+number = 2
+deck = 1
+show = "hot-cue"
+slot = 3
+
+[[light]]
+channel = 9
+number = 3
+deck = 1
+show = "hot-cue"
+slot = 4
+
+[[light]]
+channel = 9
+number = 4
+deck = 1
+show = "hot-cue"
+slot = 5
+
+[[light]]
+channel = 9
+number = 5
+deck = 1
+show = "hot-cue"
+slot = 6
+
+[[light]]
+channel = 9
+number = 6
+deck = 1
+show = "hot-cue"
+slot = 7
+
+[[light]]
+channel = 9
+number = 7
+deck = 1
+show = "hot-cue"
+slot = 8
+
+[[light]]
+channel = 10
+number = 0
+deck = 2
+show = "hot-cue"
+slot = 1
+
+[[light]]
+channel = 10
+number = 1
+deck = 2
+show = "hot-cue"
+slot = 2
+
+[[light]]
+channel = 10
+number = 2
+deck = 2
+show = "hot-cue"
+slot = 3
+
+[[light]]
+channel = 10
+number = 3
+deck = 2
+show = "hot-cue"
+slot = 4
+
+[[light]]
+channel = 10
+number = 4
+deck = 2
+show = "hot-cue"
+slot = 5
+
+[[light]]
+channel = 10
+number = 5
+deck = 2
+show = "hot-cue"
+slot = 6
+
+[[light]]
+channel = 10
+number = 6
+deck = 2
+show = "hot-cue"
+slot = 7
+
+[[light]]
+channel = 10
+number = 7
+deck = 2
+show = "hot-cue"
+slot = 8
+
+[[light]]
+channel = 11
+number = 0
+deck = 2
+show = "hot-cue"
+slot = 1
+
+[[light]]
+channel = 11
+number = 1
+deck = 2
+show = "hot-cue"
+slot = 2
+
+[[light]]
+channel = 11
+number = 2
+deck = 2
+show = "hot-cue"
+slot = 3
+
+[[light]]
+channel = 11
+number = 3
+deck = 2
+show = "hot-cue"
+slot = 4
+
+[[light]]
+channel = 11
+number = 4
+deck = 2
+show = "hot-cue"
+slot = 5
+
+[[light]]
+channel = 11
+number = 5
+deck = 2
+show = "hot-cue"
+slot = 6
+
+[[light]]
+channel = 11
+number = 6
+deck = 2
+show = "hot-cue"
+slot = 7
+
+[[light]]
+channel = 11
+number = 7
+deck = 2
+show = "hot-cue"
+slot = 8
+
+# A BEAT LOOP pad is lit while a loop of its length is on, with and without shift.
+
+[[light]]
+channel = 8
+number = 96
+deck = 1
+show = "beat-loop"
+beats = 0.25
+
+[[light]]
+channel = 8
+number = 97
+deck = 1
+show = "beat-loop"
+beats = 0.5
+
+[[light]]
+channel = 8
+number = 98
+deck = 1
+show = "beat-loop"
+beats = 1.0
+
+[[light]]
+channel = 8
+number = 99
+deck = 1
+show = "beat-loop"
+beats = 2.0
+
+[[light]]
+channel = 8
+number = 100
+deck = 1
+show = "beat-loop"
+beats = 4.0
+
+[[light]]
+channel = 8
+number = 101
+deck = 1
+show = "beat-loop"
+beats = 8.0
+
+[[light]]
+channel = 8
+number = 102
+deck = 1
+show = "beat-loop"
+beats = 16.0
+
+[[light]]
+channel = 8
+number = 103
+deck = 1
+show = "beat-loop"
+beats = 32.0
+
+[[light]]
+channel = 9
+number = 96
+deck = 1
+show = "beat-loop"
+beats = 0.25
+
+[[light]]
+channel = 9
+number = 97
+deck = 1
+show = "beat-loop"
+beats = 0.5
+
+[[light]]
+channel = 9
+number = 98
+deck = 1
+show = "beat-loop"
+beats = 1.0
+
+[[light]]
+channel = 9
+number = 99
+deck = 1
+show = "beat-loop"
+beats = 2.0
+
+[[light]]
+channel = 9
+number = 100
+deck = 1
+show = "beat-loop"
+beats = 4.0
+
+[[light]]
+channel = 9
+number = 101
+deck = 1
+show = "beat-loop"
+beats = 8.0
+
+[[light]]
+channel = 9
+number = 102
+deck = 1
+show = "beat-loop"
+beats = 16.0
+
+[[light]]
+channel = 9
+number = 103
+deck = 1
+show = "beat-loop"
+beats = 32.0
+
+[[light]]
+channel = 10
+number = 96
+deck = 2
+show = "beat-loop"
+beats = 0.25
+
+[[light]]
+channel = 10
+number = 97
+deck = 2
+show = "beat-loop"
+beats = 0.5
+
+[[light]]
+channel = 10
+number = 98
+deck = 2
+show = "beat-loop"
+beats = 1.0
+
+[[light]]
+channel = 10
+number = 99
+deck = 2
+show = "beat-loop"
+beats = 2.0
+
+[[light]]
+channel = 10
+number = 100
+deck = 2
+show = "beat-loop"
+beats = 4.0
+
+[[light]]
+channel = 10
+number = 101
+deck = 2
+show = "beat-loop"
+beats = 8.0
+
+[[light]]
+channel = 10
+number = 102
+deck = 2
+show = "beat-loop"
+beats = 16.0
+
+[[light]]
+channel = 10
+number = 103
+deck = 2
+show = "beat-loop"
+beats = 32.0
+
+[[light]]
+channel = 11
+number = 96
+deck = 2
+show = "beat-loop"
+beats = 0.25
+
+[[light]]
+channel = 11
+number = 97
+deck = 2
+show = "beat-loop"
+beats = 0.5
+
+[[light]]
+channel = 11
+number = 98
+deck = 2
+show = "beat-loop"
+beats = 1.0
+
+[[light]]
+channel = 11
+number = 99
+deck = 2
+show = "beat-loop"
+beats = 2.0
+
+[[light]]
+channel = 11
+number = 100
+deck = 2
+show = "beat-loop"
+beats = 4.0
+
+[[light]]
+channel = 11
+number = 101
+deck = 2
+show = "beat-loop"
+beats = 8.0
+
+[[light]]
+channel = 11
+number = 102
+deck = 2
+show = "beat-loop"
+beats = 16.0
+
+[[light]]
+channel = 11
+number = 103
+deck = 2
+show = "beat-loop"
+beats = 32.0
+
+# The pad-mode button of the mode each deck is in.
+
+[[light]]
+channel = 1
+number = 27
+deck = 1
+show = "pad-mode"
+mode = "hot-cue"
+
+[[light]]
+channel = 1
+number = 105
+deck = 1
+show = "pad-mode"
+mode = "keyboard"
+
+[[light]]
+channel = 1
+number = 30
+deck = 1
+show = "pad-mode"
+mode = "pad-fx1"
+
+[[light]]
+channel = 1
+number = 107
+deck = 1
+show = "pad-mode"
+mode = "pad-fx2"
+
+[[light]]
+channel = 1
+number = 32
+deck = 1
+show = "pad-mode"
+mode = "beat-jump"
+
+[[light]]
+channel = 1
+number = 109
+deck = 1
+show = "pad-mode"
+mode = "beat-loop"
+
+[[light]]
+channel = 1
+number = 34
+deck = 1
+show = "pad-mode"
+mode = "sampler"
+
+[[light]]
+channel = 1
+number = 111
+deck = 1
+show = "pad-mode"
+mode = "key-shift"
+
+[[light]]
+channel = 2
+number = 27
+deck = 2
+show = "pad-mode"
+mode = "hot-cue"
+
+[[light]]
+channel = 2
+number = 105
+deck = 2
+show = "pad-mode"
+mode = "keyboard"
+
+[[light]]
+channel = 2
+number = 30
+deck = 2
+show = "pad-mode"
+mode = "pad-fx1"
+
+[[light]]
+channel = 2
+number = 107
+deck = 2
+show = "pad-mode"
+mode = "pad-fx2"
+
+[[light]]
+channel = 2
+number = 32
+deck = 2
+show = "pad-mode"
+mode = "beat-jump"
+
+[[light]]
+channel = 2
+number = 109
+deck = 2
+show = "pad-mode"
+mode = "beat-loop"
+
+[[light]]
+channel = 2
+number = 34
+deck = 2
+show = "pad-mode"
+mode = "sampler"
+
+[[light]]
+channel = 2
+number = 111
+deck = 2
+show = "pad-mode"
+mode = "key-shift"

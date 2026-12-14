@@ -7,7 +7,9 @@ use std::thread;
 use std::time::Duration;
 
 use dj_controllers::{parse_midi, MidiMessage};
-use midir::{Ignore, MidiInput, MidiInputConnection, MidiInputPort};
+use midir::{
+    Ignore, MidiInput, MidiInputConnection, MidiInputPort, MidiOutput, MidiOutputConnection,
+};
 
 use crate::HostError;
 
@@ -61,6 +63,32 @@ pub fn listen(options: &crate::ListenOptions) -> Result<(), HostError> {
     }
     drop(connections);
     Ok(())
+}
+
+/// Open the first output whose name contains `query`.
+pub(crate) fn connect_output_first(
+    query: &str,
+) -> Result<(String, MidiOutputConnection), HostError> {
+    let midi = MidiOutput::new("dj-host").map_err(|err| HostError::Midi(err.to_string()))?;
+    let ports = midi.ports();
+    let names: Vec<String> = ports
+        .iter()
+        .map(|port| midi.port_name(port).unwrap_or_else(|_| "(unnamed)".into()))
+        .collect();
+    let Some(index) = names
+        .iter()
+        .position(|name| contains_ignore_case(name, query))
+    else {
+        return Err(HostError::UnknownMidi {
+            query: query.to_string(),
+            names,
+        });
+    };
+    let name = names[index].clone();
+    let connection = midi
+        .connect(&ports[index], &name)
+        .map_err(|err| HostError::Midi(err.to_string()))?;
+    Ok((name, connection))
 }
 
 /// Open the first input whose name contains `query`.

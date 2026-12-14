@@ -1,0 +1,95 @@
+//! What the mapping reads back from the engine.
+//!
+//! A button that toggles needs to know the current value, a knob needs it for
+//! soft takeover, and a light shows it. The host publishes these from the
+//! callback into atomics; a test can answer from a plain struct. Every method
+//! has the engine's starting value as its default, so a fake only writes what
+//! it cares about.
+
+use dj_engine::EqBand;
+
+pub trait State {
+    fn playing(&self, _deck: u8) -> bool {
+        false
+    }
+
+    /// A file is on the deck, from its first decoded chunk, whether or not
+    /// its length is known yet.
+    fn loaded(&self, _deck: u8) -> bool {
+        false
+    }
+
+    /// The tempo fader. `1.0` is the recorded speed, not the scratch rate.
+    fn tempo(&self, _deck: u8) -> f64 {
+        1.0
+    }
+
+    /// Channel fader, `0` to `1`.
+    fn gain(&self, _deck: u8) -> f64 {
+        1.0
+    }
+
+    /// The deck is in the channel-cue sum.
+    fn headphone_cue(&self, _deck: u8) -> bool {
+        false
+    }
+
+    fn crossfader(&self) -> f64 {
+        0.5
+    }
+
+    /// Isolator gain for one band. `1` is unity.
+    fn eq(&self, _deck: u8, _band: EqBand) -> f64 {
+        1.0
+    }
+
+    /// Filter position. `0.5` is bypass.
+    fn filter(&self, _deck: u8) -> f64 {
+        0.5
+    }
+
+    /// Headphone cue mix. `0` is channel cues, `1` is the master.
+    fn cue_mix(&self) -> f64 {
+        0.0
+    }
+
+    /// A loop is on, rolling or latched.
+    fn looping(&self, _deck: u8) -> bool {
+        false
+    }
+
+    /// Length of the active loop in beats. Absent with no loop, or on a deck
+    /// without a grid.
+    fn loop_beats(&self, _deck: u8) -> Option<f64> {
+        None
+    }
+
+    /// The playhead sits on the main cue, or CUE is held there and plays.
+    fn at_main_cue(&self, _deck: u8) -> bool {
+        false
+    }
+
+    /// Sync is bending this deck to the master.
+    fn following(&self, _deck: u8) -> bool {
+        false
+    }
+
+    /// The pad mode the controller is in on this deck, as the map numbers
+    /// its modes. Absent until the map knows it.
+    fn pad_mode(&self, _deck: u8) -> Option<u8> {
+        None
+    }
+
+    /// Pad `slot`, from 0, holds a hot cue.
+    fn hot_cue(&self, _deck: u8, _slot: u8) -> bool {
+        false
+    }
+}
+
+/// Two loop lengths are the same pad when they are this close, in beats.
+/// A loop set from the grid is exact; rounding a frame count is not.
+pub(crate) const SAME_BEATS: f64 = 1e-3;
+
+pub(crate) fn same_beats(a: f64, b: f64) -> bool {
+    (a - b).abs() <= SAME_BEATS * b.abs().max(1.0)
+}
