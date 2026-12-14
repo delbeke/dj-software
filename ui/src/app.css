@@ -220,6 +220,16 @@ textarea {
   color: #8b909a;
 }
 
+/* Rows and tree lines are dragged, not read as text. */
+.tree,
+.table-head,
+.trow,
+.context-menu,
+.drag-ghost {
+  user-select: none;
+  -webkit-user-select: none;
+}
+
 /* Tree */
 
 .tree {
@@ -304,6 +314,8 @@ textarea {
 }
 
 .tree .rename {
+  user-select: text;
+  -webkit-user-select: text;
   flex: 1;
   min-width: 0;
   border: 1px solid #5b8def;

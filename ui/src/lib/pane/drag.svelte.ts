@@ -64,6 +64,8 @@ export function beginDrag(down: PointerEvent, payload: DragPayload, handlers: Dr
       drag.active = true;
       drag.payload = payload;
       document.body.classList.add("dragging");
+      // A press that moved before the drag took over may have started a text selection.
+      window.getSelection()?.removeAllRanges();
     }
     update(event.clientX, event.clientY, event.ctrlKey || event.metaKey);
   };
