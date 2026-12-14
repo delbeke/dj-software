@@ -53,13 +53,16 @@ pub struct DeckState {
 
 /// One cue on a deck. `kind` is `main`, `hot`, or `memory`. `slot` is the
 /// pad or memory slot from 0, and absent on the main cue. `frame` is the
-/// exact source frame.
+/// exact source frame. `end_frame` is set on a pad that holds a loop: `frame`
+/// is its in point and `end_frame` its out point.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CuePoint {
     pub kind: &'static str,
     pub slot: Option<u8>,
     pub frame: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub end_frame: Option<f64>,
 }
 
 /// Both decks, plus a counter that moves only when a deck takes a new file.

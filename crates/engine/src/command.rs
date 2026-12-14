@@ -45,9 +45,12 @@ pub enum Command {
     SetKeyLock(bool),
     /// Store the playhead in `slot`. The sample saved is the playhead itself.
     /// Quantize decides *when* a late press is accepted, not a later rewrite.
+    /// A pad set while a loop is on stores the loop, and calling the pad
+    /// turns it back on. A roll is a hold, so a pad set during one is a cue.
     SetCue(CueSlot),
     /// Jump to the cue in `slot`. A press in the second half of the division
-    /// waits for that boundary. The deck keeps playing.
+    /// waits for that boundary. The deck keeps playing. A pad that holds a
+    /// loop jumps to its in point and turns the loop on.
     JumpCue(CueSlot),
     /// Jump to the main cue and pause when that jump happens. A press in the
     /// second half of the division still finishes the current audio first.
@@ -63,13 +66,16 @@ pub enum Command {
     CueRelease,
     /// Store the playhead in `slot` when it is empty, as [`Command::SetCue`],
     /// and empty it when it holds a cue, as [`Command::ClearCue`]. This is
-    /// shift and a pad: the pad alone only jumps.
+    /// shift and a pad: the pad alone only jumps. A pad set while a loop is
+    /// on stores that loop instead, at once and exact.
     ToggleCue(CueSlot),
     /// Empty `slot`. Takes effect at once, whatever the quantize setting.
     ClearCue(CueSlot),
-    /// Remember a loop start at the playhead, snapped when loop-in quantize is on.
+    /// Remember a loop start at the playhead. With loop-in quantize on, a beat
+    /// within the cue snap is taken instead. The playhead does not move.
     LoopIn,
-    /// Close the loop at the playhead and enable it.
+    /// Close the loop at the playhead and enable it, snapped as loop in is. An
+    /// out point that lands just behind the playhead sends it round as a lap.
     LoopOut,
     ClearLoop,
     /// Hold a loop of this many beats. Release with [`Command::LoopRollRelease`].
@@ -77,8 +83,8 @@ pub enum Command {
     /// Drop the roll, seek back to where the track would have been, and do not
     /// leave the roll's loop enabled.
     LoopRollRelease,
-    /// Set a loop of this many beats and leave it on. The start snaps the way
-    /// loop-in does. Lifting the pad does not clear it: a roll is
+    /// Set a loop of this many beats and leave it on. With loop-in quantize
+    /// on, it starts on the division at or before the playhead. Lifting the pad does not clear it: a roll is
     /// [`Command::LoopRoll`], and that one still ends on
     /// [`Command::LoopRollRelease`].
     BeatLoop(f64),

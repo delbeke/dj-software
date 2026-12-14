@@ -85,7 +85,7 @@ pub fn recall(deck: &mut Deck, db: &Path, file: &Path) -> bool {
     for cue in &cues {
         match cue.kind {
             CueKind::Main => deck.restore_cue(CueSlot::Main, cue.position_frame),
-            CueKind::Hot(slot) => deck.restore_cue(CueSlot::Hot(slot), cue.position_frame),
+            CueKind::Hot(slot) => Pad::of(cue).restore(deck, slot),
             // Packed by `memory_frames` below, so a new kind is not silent here.
             CueKind::Memory => {}
         }
@@ -128,6 +128,45 @@ pub(crate) fn engine_grid(grid: &Grid) -> Option<BeatGrid> {
     }
 }
 
+/// What one performance pad holds: a cue, or a loop when `end` is set.
+/// `frame` is the cue, or the loop's in point.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Pad {
+    pub frame: f64,
+    pub end: Option<f64>,
+}
+
+impl Pad {
+    #[cfg(test)]
+    pub fn cue(frame: f64) -> Self {
+        Self { frame, end: None }
+    }
+
+    #[cfg(test)]
+    pub fn hot_loop(start: f64, end: f64) -> Self {
+        Self {
+            frame: start,
+            end: Some(end),
+        }
+    }
+
+    pub(crate) fn of(cue: &Cue) -> Self {
+        Self {
+            frame: cue.position_frame,
+            end: cue.end_frame,
+        }
+    }
+
+    /// Put this pad on the deck. A loop end that does not run forward is
+    /// dropped, and the pad keeps its cue.
+    pub fn restore(self, deck: &mut Deck, slot: u8) {
+        match kept_loop(self.end.map(|end| (self.frame, end))) {
+            Some((start, end)) => deck.restore_hot_loop(slot, start, end),
+            None => deck.restore_cue(CueSlot::Hot(slot), self.frame),
+        }
+    }
+}
+
 /// Main cue, the eight hot cues, the memory-cue list, and the latched loop.
 ///
 /// The sound-card thread publishes this. The host thread writes it after the
@@ -136,7 +175,7 @@ pub(crate) fn engine_grid(grid: &Grid) -> Option<BeatGrid> {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct DeckCues {
     pub main: Option<f64>,
-    pub hot: [Option<f64>; 8],
+    pub hot: [Option<Pad>; 8],
     pub memory: [Option<f64>; MEMORY_CUES],
     /// Inclusive start and exclusive end, in source frames.
     pub loop_region: Option<(f64, f64)>,
@@ -146,7 +185,10 @@ impl DeckCues {
     pub fn from_deck(deck: &Deck) -> Self {
         let mut hot = [None; 8];
         for slot in 0..8u8 {
-            hot[slot as usize] = kept_cue(deck.cue(CueSlot::Hot(slot)));
+            hot[slot as usize] = kept_cue(deck.cue(CueSlot::Hot(slot))).map(|frame| Pad {
+                frame,
+                end: kept_loop(deck.hot_loop_end(slot).map(|end| (frame, end))).map(|(_, end)| end),
+            });
         }
         let mut memory = [None; MEMORY_CUES];
         for (index, slot) in memory.iter_mut().enumerate() {
@@ -170,6 +212,9 @@ const _: () = assert!(MEMORY_CUES <= 32);
 pub struct CueMirror {
     bits: [AtomicU64; 9],
     present: AtomicU16,
+    /// The out point of each pad that holds a loop, and a bit per such pad.
+    hot_end: [AtomicU64; 8],
+    hot_loop: AtomicU16,
     memory: [AtomicU64; MEMORY_CUES],
     memory_present: AtomicU32,
     loop_start: AtomicU64,
@@ -183,6 +228,8 @@ impl CueMirror {
         Self {
             bits: std::array::from_fn(|_| AtomicU64::new(0)),
             present: AtomicU16::new(0),
+            hot_end: std::array::from_fn(|_| AtomicU64::new(0)),
+            hot_loop: AtomicU16::new(0),
             memory: std::array::from_fn(|_| AtomicU64::new(0)),
             memory_present: AtomicU32::new(0),
             loop_start: AtomicU64::new(0),
@@ -201,12 +248,18 @@ impl CueMirror {
             self.bits[0].store(position.to_bits(), Ordering::Relaxed);
             present |= 1;
         }
-        for (index, position) in cues.hot.into_iter().enumerate() {
-            if let Some(position) = position {
-                self.bits[index + 1].store(position.to_bits(), Ordering::Relaxed);
+        let mut hot_loop = 0u16;
+        for (index, pad) in cues.hot.into_iter().enumerate() {
+            if let Some(pad) = pad {
+                self.bits[index + 1].store(pad.frame.to_bits(), Ordering::Relaxed);
                 present |= 1 << (index + 1);
+                if let Some(end) = pad.end {
+                    self.hot_end[index].store(end.to_bits(), Ordering::Relaxed);
+                    hot_loop |= 1 << index;
+                }
             }
         }
+        self.hot_loop.store(hot_loop, Ordering::Relaxed);
         let mut memory_present = 0u32;
         for (index, position) in cues.memory.into_iter().enumerate() {
             if let Some(position) = position {
@@ -237,10 +290,15 @@ impl CueMirror {
         let present = self.present.load(Ordering::Relaxed);
         let main =
             ((present & 1) != 0).then(|| f64::from_bits(self.bits[0].load(Ordering::Relaxed)));
+        let hot_loop = self.hot_loop.load(Ordering::Relaxed);
         let mut hot = [None; 8];
         for (index, slot) in hot.iter_mut().enumerate() {
             if present & (1 << (index + 1)) != 0 {
-                *slot = Some(f64::from_bits(self.bits[index + 1].load(Ordering::Relaxed)));
+                *slot = Some(Pad {
+                    frame: f64::from_bits(self.bits[index + 1].load(Ordering::Relaxed)),
+                    end: (hot_loop & (1 << index) != 0)
+                        .then(|| f64::from_bits(self.hot_end[index].load(Ordering::Relaxed))),
+                });
             }
         }
         let memory_present = self.memory_present.load(Ordering::Relaxed);
@@ -293,15 +351,7 @@ pub fn remember(cues: &DeckCues, db: &Path, file: &Path) -> bool {
         return false;
     }
     for slot in 0..8u8 {
-        if sync_slot(
-            &mut library,
-            id,
-            &stored,
-            CueKind::Hot(slot),
-            cues.hot[slot as usize],
-        )
-        .is_err()
-        {
+        if sync_pad(&mut library, id, &stored, slot, cues.hot[slot as usize]).is_err() {
             return false;
         }
     }
@@ -397,6 +447,44 @@ fn sync_slot(
         for cue in existing {
             library.clear_cue(track_id, cue.id)?;
         }
+    }
+    Ok(())
+}
+
+/// Write one pad: a cue, a loop, or nothing. A pad that already holds the
+/// same frames keeps its row.
+fn sync_pad(
+    library: &mut Library,
+    track_id: i64,
+    stored: &[Cue],
+    slot: u8,
+    pad: Option<Pad>,
+) -> Result<(), dj_library::Error> {
+    let Some(pad) = pad else {
+        return sync_slot(library, track_id, stored, CueKind::Hot(slot), None);
+    };
+    let Some((start, end)) = kept_loop(pad.end.map(|end| (pad.frame, end))) else {
+        let existing: Vec<&Cue> = stored
+            .iter()
+            .filter(|cue| cue.kind == CueKind::Hot(slot))
+            .collect();
+        if existing.len() == 1
+            && existing[0].end_frame.is_none()
+            && existing[0].position_frame.to_bits() == pad.frame.to_bits()
+        {
+            return Ok(());
+        }
+        library.set_cue(track_id, CueKind::Hot(slot), pad.frame)?;
+        return Ok(());
+    };
+    let same = stored.iter().filter(|cue| cue.kind == CueKind::Hot(slot)).count() == 1
+        && stored.iter().any(|cue| {
+            cue.kind == CueKind::Hot(slot)
+                && cue.position_frame.to_bits() == start.to_bits()
+                && cue.end_frame.map(f64::to_bits) == Some(end.to_bits())
+        });
+    if !same {
+        library.set_hot_loop(track_id, slot, start, end)?;
     }
     Ok(())
 }
@@ -701,7 +789,7 @@ mod tests {
         let cues = mirror.load().unwrap();
         assert_eq!(cues.main, Some(50.0));
         assert_eq!(cues.hot[1], None);
-        assert_eq!(cues.hot[2], Some(70.0));
+        assert_eq!(cues.hot[2], Some(Pad::cue(70.0)));
         assert_eq!(cues.memory[0], Some(30.0));
         assert!(cues.memory[1..].iter().all(|cue| cue.is_none()));
         assert!(remember(&cues, &db, &file));
@@ -958,6 +1046,54 @@ mod tests {
         assert_eq!(loops[0].id, saved);
         assert_eq!(loops[0].start_frame, 100.0);
         assert_eq!(loops[0].end_frame, 200.0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_hot_loop_set_on_the_deck_is_written_back_and_recalled() {
+        let (dir, db, file, id) = catalogue("hot-loop");
+        let mut deck = Deck::new();
+        deck.load(Audio::from_frames(48_000, vec![[0.0, 0.0]; 48_000]));
+        assert!(recall(&mut deck, &db, &file));
+        assert!(deck.set_loop(1_000.0, 13_000.0));
+        deck.apply(Command::ToggleCue(CueSlot::Hot(3)));
+        deck.restore_cue(CueSlot::Hot(4), 500.0);
+        let mirror = CueMirror::new();
+        mirror.publish(&deck);
+        let cues = mirror.load().unwrap();
+        assert_eq!(cues.hot[3], Some(Pad::hot_loop(1_000.0, 13_000.0)));
+        assert_eq!(cues.hot[4], Some(Pad::cue(500.0)));
+        assert!(remember(&cues, &db, &file));
+        let first = Library::open(&db).unwrap().cues(id).unwrap();
+        assert!(remember(&cues, &db, &file));
+        let stored = Library::open(&db).unwrap().cues(id).unwrap();
+        assert_eq!(first, stored, "an unchanged pad keeps its row");
+        let pad = stored
+            .iter()
+            .find(|cue| cue.kind == CueKind::Hot(3))
+            .unwrap();
+        assert_eq!((pad.position_frame, pad.end_frame), (1_000.0, Some(13_000.0)));
+
+        let mut fresh = Deck::new();
+        fresh.load(Audio::from_frames(48_000, vec![[0.0, 0.0]; 48_000]));
+        assert!(recall(&mut fresh, &db, &file));
+        assert_eq!(fresh.cue(CueSlot::Hot(3)), Some(1_000.0));
+        assert_eq!(fresh.hot_loop_end(3), Some(13_000.0));
+        assert_eq!(fresh.hot_loop_end(4), None);
+        assert!(fresh.loop_region().is_none(), "loading does not arm a hot loop");
+
+        // The pad turned back into a plain cue writes over the loop.
+        fresh.apply(Command::ClearCue(CueSlot::Hot(3)));
+        fresh.restore_cue(CueSlot::Hot(3), 2_000.0);
+        let mirror = CueMirror::new();
+        mirror.publish(&fresh);
+        assert!(remember(&mirror.load().unwrap(), &db, &file));
+        let stored = Library::open(&db).unwrap().cues(id).unwrap();
+        let pad = stored
+            .iter()
+            .find(|cue| cue.kind == CueKind::Hot(3))
+            .unwrap();
+        assert_eq!((pad.position_frame, pad.end_frame), (2_000.0, None));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

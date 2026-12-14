@@ -32,6 +32,11 @@ export function liveLoop(state: DeckLive | null, trackId: number | null): LiveLo
   return { active, pending };
 }
 
+/** A pad whose loop runs forward. Anything else draws as a plain pad. */
+export function isHotLoop(cue: CueMark): boolean {
+  return cue.kind === "hot" && cue.endFrame != null && cue.endFrame > cue.frame;
+}
+
 export function loopKey(loop: LiveLoop): string {
   const active = loop.active ? `${loop.active.startFrame}-${loop.active.endFrame}` : "";
   return `${active}|${loop.pending ?? ""}`;
@@ -58,6 +63,8 @@ uniform float beatOrigin;
 uniform float beatEvery;
 uniform float cueAt[24];
 uniform float cueKind[24];
+uniform float cueEnd[24];
+uniform float cueLoops[24];
 uniform int cueCount;
 uniform float loopStart[4];
 uniform float loopEnd[4];
@@ -154,6 +161,18 @@ void main() {
   if (pendingOn > 0.5) {
     float edge = abs(uv.x - pendingIn);
     shade = mix(shade, ${glsl(MARK.loop)}, smoothstep(px * 2.0, px * 0.6, edge));
+  }
+  // A pad that holds a loop: a blue bar in the band above the wave, from the
+  // pad's line to a thin out line.
+  for (int i = 0; i < 24; i++) {
+    if (i >= cueCount) break;
+    if (cueLoops[i] < 0.5) continue;
+    float upper = step(0.5, uv.y) * inMargin * onTrack;
+    if (uv.x >= cueAt[i] && uv.x <= cueEnd[i]) {
+      shade = mix(shade, ${glsl(MARK.hot)}, upper * 0.45);
+    }
+    float outLine = smoothstep(px * 1.2, 0.0, abs(uv.x - cueEnd[i])) * onTrack;
+    shade = mix(shade, ${glsl(MARK.hot)}, outLine * mix(0.45, 0.9, inMargin));
   }
   // Uploaded memory first and main last, so the main cue is on top.
   for (int i = 0; i < 24; i++) {
@@ -294,17 +313,25 @@ export function attachWaveform(
     gl.uniform1f(gl.getUniformLocation(program, "detailView"), detail ? 1 : 0);
     const cueAt = new Float32Array(MAX_CUES);
     const cueKind = new Float32Array(MAX_CUES);
+    const cueEnd = new Float32Array(MAX_CUES);
+    const cueLoops = new Float32Array(MAX_CUES);
     let cueCount = 0;
     if (duration > 0) {
       for (const cue of layered(current.cues)) {
         if (cueCount >= MAX_CUES) break;
         cueAt[cueCount] = intoView(cue.frame / duration);
         cueKind[cueCount] = cue.kind === "main" ? 0 : cue.kind === "hot" ? 1 : 2;
+        if (isHotLoop(cue)) {
+          cueEnd[cueCount] = intoView((cue.endFrame as number) / duration);
+          cueLoops[cueCount] = 1;
+        }
         cueCount += 1;
       }
     }
     gl.uniform1fv(gl.getUniformLocation(program, "cueAt"), cueAt);
     gl.uniform1fv(gl.getUniformLocation(program, "cueKind"), cueKind);
+    gl.uniform1fv(gl.getUniformLocation(program, "cueEnd"), cueEnd);
+    gl.uniform1fv(gl.getUniformLocation(program, "cueLoops"), cueLoops);
     gl.uniform1i(gl.getUniformLocation(program, "cueCount"), cueCount);
     const loopStart = new Float32Array(MAX_LOOPS);
     const loopEnd = new Float32Array(MAX_LOOPS);

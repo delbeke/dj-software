@@ -22,7 +22,7 @@ use dj_engine::{
 use dj_protocol::{CuePoint, DeckState, LiveState};
 use rtrb::Consumer;
 
-use crate::library::CueMirror;
+use crate::library::{CueMirror, Pad};
 use crate::output::{render_engine, Directed};
 use crate::panel::Panel;
 use crate::{f32_config, find_device, HostError};
@@ -37,7 +37,7 @@ pub struct Prepared {
     pub audio: Audio,
     pub grid: Option<BeatGrid>,
     pub main: Option<f64>,
-    pub hot: [Option<f64>; 8],
+    pub hot: [Option<Pad>; 8],
     pub memory: [Option<f64>; MEMORY_CUES],
     /// The load this file belongs to. A newer accept makes it stale.
     pub ticket: LoadTicket,
@@ -171,9 +171,9 @@ impl Stage {
                 deck.restore_cue(CueSlot::Main, frame);
                 deck.seek_frames(frame);
             }
-            for (slot, frame) in load.hot.iter().enumerate() {
-                if let Some(frame) = frame {
-                    deck.restore_cue(CueSlot::Hot(slot as u8), *frame);
+            for (slot, pad) in load.hot.iter().enumerate() {
+                if let Some(pad) = pad {
+                    pad.restore(deck, slot as u8);
                 }
             }
             for (slot, frame) in load.memory.iter().enumerate() {
@@ -342,12 +342,14 @@ fn cue_points(mirror: &CueMirror) -> Vec<CuePoint> {
         kind: "main",
         slot: None,
         frame,
+        end_frame: None,
     });
-    let hot = cues.hot.into_iter().enumerate().filter_map(|(slot, frame)| {
-        frame.map(|frame| CuePoint {
+    let hot = cues.hot.into_iter().enumerate().filter_map(|(slot, pad)| {
+        pad.map(|pad| CuePoint {
             kind: "hot",
             slot: Some(slot as u8),
-            frame,
+            frame: pad.frame,
+            end_frame: pad.end,
         })
     });
     let memory = cues.memory.into_iter().enumerate().filter_map(|(slot, frame)| {
@@ -355,6 +357,7 @@ fn cue_points(mirror: &CueMirror) -> Vec<CuePoint> {
             kind: "memory",
             slot: Some(slot as u8),
             frame,
+            end_frame: None,
         })
     });
     main.into_iter().chain(hot).chain(memory).collect()
@@ -540,7 +543,8 @@ mod tests {
         let mut engine = Engine::new(48_000);
         let (mut producer, mut consumer) = RingBuffer::<Directed>::new(16);
         let mut hot = [None; 8];
-        hot[0] = Some(80.0);
+        hot[0] = Some(Pad::cue(80.0));
+        hot[5] = Some(Pad::hot_loop(100.0, 200.0));
         let mut memory = [None; MEMORY_CUES];
         memory[0] = Some(30.0);
         stage.offer(
@@ -569,11 +573,24 @@ mod tests {
         assert!(!deck.is_playing());
         assert_eq!(deck.position_frames(), 50.0, "the deck waits on its main cue");
         let cues = stage.snapshot().decks[0].cues.clone();
-        let marks: Vec<_> = cues.iter().map(|cue| (cue.kind, cue.slot, cue.frame)).collect();
+        let marks: Vec<_> = cues
+            .iter()
+            .map(|cue| (cue.kind, cue.slot, cue.frame, cue.end_frame))
+            .collect();
         assert_eq!(
             marks,
-            vec![("main", None, 50.0), ("hot", Some(0), 80.0), ("memory", Some(0), 30.0)]
+            vec![
+                ("main", None, 50.0, None),
+                ("hot", Some(0), 80.0, None),
+                ("hot", Some(5), 100.0, Some(200.0)),
+                ("memory", Some(0), 30.0, None),
+            ]
         );
+        assert_eq!(deck.hot_loop_end(5), Some(200.0));
+        assert!(deck.loop_region().is_none(), "loading does not arm a hot loop");
+        let json = serde_json::to_value(&cues).unwrap();
+        assert_eq!(json[2]["endFrame"], 200.0);
+        assert!(json[1].get("endFrame").is_none());
         assert!(stage.snapshot().decks[1].cues.is_empty());
 
         stage.offer(
@@ -733,7 +750,7 @@ mod tests {
         let (mut producer, mut consumer) = RingBuffer::<Directed>::new(16);
         let cue = 20_000.0;
         let mut hot = [None; 8];
-        hot[2] = Some(cue);
+        hot[2] = Some(Pad::cue(cue));
         let audio = Audio::from_frames(48_000, vec![[0.0, 0.0]; 48_000 * 4]);
         stage.offer(
             0,
