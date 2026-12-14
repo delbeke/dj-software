@@ -34,7 +34,7 @@ The audio callback is the only owner of playback:
 
 Tempo and pitch are different numbers. Key lock uses the overlap-add stretcher in `crates/engine/src/keylock.rs` when the tempo is away from 1 and inside 0.25×–4×. Unity tempo stays on the linear reader so a file plays back exactly. The Signalsmith crate needs libclang, which this machine does not have, so do not swap it in until that build is real.
 
-Cues store the exact playhead. Quantize decides when a gesture fires, and a press in the second half of the division waits. Sync seeks once on engage, then bends by at most 3%. A 140 BPM track following 70 stays at double-time.
+Cues store the exact playhead. The one exception is a main or hot cue set within `deck.cue_snap_ms` of a beat, which is stored on that beat; auto cue uses the same snap. Quantize decides when a gesture fires, and a press in the second half of the division waits. Sync seeks once on engage, then bends by at most 3%. A 140 BPM track following 70 stays at double-time.
 
 New behaviour needs an offline test: a sine for pitch and clicks, a loop that does not click, a late cue that does not seek early, sync that does not jump on every buffer.
 

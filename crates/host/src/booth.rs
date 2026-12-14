@@ -19,7 +19,7 @@ use cpal::StreamConfig;
 use dj_engine::{
     Audio, BeatGrid, Command, CueSlot, Engine, LoadEpoch, LoadSlot, LoadTicket, MEMORY_CUES,
 };
-use dj_protocol::{DeckState, LiveState};
+use dj_protocol::{CuePoint, DeckState, LiveState};
 use rtrb::Consumer;
 
 use crate::library::CueMirror;
@@ -67,6 +67,9 @@ pub struct Stage {
     crossfader: AtomicU64,
     playing: AtomicU8,
     headphone_cue: AtomicU8,
+    /// The cues each deck holds now, for the screen. The write-back has its
+    /// own mirrors on [`Output`].
+    cues: [CueMirror; DECKS],
 }
 
 impl Stage {
@@ -95,6 +98,7 @@ impl Stage {
             crossfader: AtomicU64::new(0.5f64.to_bits()),
             playing: AtomicU8::new(0),
             headphone_cue: AtomicU8::new(0),
+            cues: std::array::from_fn(|_| CueMirror::new()),
         })
     }
 
@@ -162,8 +166,11 @@ impl Stage {
             for slot in 0..MEMORY_CUES as u8 {
                 deck.apply(Command::ClearCue(CueSlot::Memory(slot)));
             }
+            // The deck waits on its main cue, so the first press of play or
+            // CUE starts there. Without one it waits at the start.
             if let Some(frame) = load.main {
                 deck.restore_cue(CueSlot::Main, frame);
+                deck.seek_frames(frame);
             }
             for (slot, frame) in load.hot.iter().enumerate() {
                 if let Some(frame) = frame {
@@ -221,6 +228,7 @@ impl Stage {
                 }
                 _ => self.firing_on[index].store(0, Ordering::Relaxed),
             }
+            self.cues[index].publish(deck);
             if deck.is_playing() {
                 playing |= 1u8 << index;
             }
@@ -255,6 +263,11 @@ impl Stage {
                     .then(|| f64::from_bits(self.slip_position[index].load(Ordering::Relaxed))),
                 firing_cue: (self.firing_on[index].load(Ordering::Relaxed) == 1)
                     .then(|| f64::from_bits(self.firing_cue[index].load(Ordering::Relaxed))),
+                cues: if id >= 0 {
+                    cue_points(&self.cues[index])
+                } else {
+                    Vec::new()
+                },
             });
         }
         LiveState {
@@ -339,6 +352,32 @@ pub fn service(
     stage.install(engine);
     render_engine(engine, commands, data, channels);
     stage.publish(engine);
+}
+
+fn cue_points(mirror: &CueMirror) -> Vec<CuePoint> {
+    let Some(cues) = mirror.load() else {
+        return Vec::new();
+    };
+    let main = cues.main.map(|frame| CuePoint {
+        kind: "main",
+        slot: None,
+        frame,
+    });
+    let hot = cues.hot.into_iter().enumerate().filter_map(|(slot, frame)| {
+        frame.map(|frame| CuePoint {
+            kind: "hot",
+            slot: Some(slot as u8),
+            frame,
+        })
+    });
+    let memory = cues.memory.into_iter().enumerate().filter_map(|(slot, frame)| {
+        frame.map(|frame| CuePoint {
+            kind: "memory",
+            slot: Some(slot as u8),
+            frame,
+        })
+    });
+    main.into_iter().chain(hot).chain(memory).collect()
 }
 
 /// The sound card, or a clock that keeps the decks moving when there is no device.
@@ -548,7 +587,14 @@ mod tests {
         assert_eq!(deck.cue(CueSlot::Memory(0)), Some(30.0));
         assert!((deck.grid().unwrap().bpm - 120.0).abs() < 1e-6);
         assert!(!deck.is_playing());
-        assert_eq!(deck.position_frames(), 0.0);
+        assert_eq!(deck.position_frames(), 50.0, "the deck waits on its main cue");
+        let cues = stage.snapshot().decks[0].cues.clone();
+        let marks: Vec<_> = cues.iter().map(|cue| (cue.kind, cue.slot, cue.frame)).collect();
+        assert_eq!(
+            marks,
+            vec![("main", None, 50.0), ("hot", Some(0), 80.0), ("memory", Some(0), 30.0)]
+        );
+        assert!(stage.snapshot().decks[1].cues.is_empty());
 
         stage.offer(
             0,
@@ -597,6 +643,7 @@ mod tests {
         assert!(shot.decks[1].track_id.is_none());
         assert!(!shot.decks[1].playing);
         assert!(shot.decks[0].slip_position.is_none());
+        assert!(shot.decks[0].cues.is_empty(), "the second track has no cues");
     }
 
     #[test]
@@ -675,7 +722,7 @@ mod tests {
                     bpm: 120.0,
                     origin: 0.0,
                 }),
-                main: Some(40_000.0),
+                main: Some(10_000.0),
                 hot,
                 memory: [None; MEMORY_CUES],
                 ticket: current_ticket(),

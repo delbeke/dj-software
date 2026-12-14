@@ -158,6 +158,8 @@ export type DeckLive = {
   loopEnd: number | null;
   slipPosition: number | null;
   firingCue: number | null;
+  /** Every cue the deck holds now: main, then pads, then memory cues. */
+  cues?: CueMark[];
 };
 
 export type LiveMessage = {

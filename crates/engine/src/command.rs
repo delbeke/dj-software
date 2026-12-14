@@ -52,6 +52,19 @@ pub enum Command {
     /// Jump to the main cue and pause when that jump happens. A press in the
     /// second half of the division still finishes the current audio first.
     ReturnToCue,
+    /// The CUE button going down. A playing deck returns to the main cue and
+    /// pauses, as [`Command::ReturnToCue`]. A paused deck sitting on its main
+    /// cue plays from it for as long as the button is held. A paused deck
+    /// anywhere else stores the playhead as the main cue.
+    CuePress,
+    /// The CUE button coming up. A hold that was playing from the main cue
+    /// goes back to it and pauses. Play or pause pressed during the hold
+    /// keeps the deck playing instead. Otherwise nothing happens.
+    CueRelease,
+    /// Store the playhead in `slot` when it is empty, as [`Command::SetCue`],
+    /// and empty it when it holds a cue, as [`Command::ClearCue`]. This is
+    /// shift and a pad: the pad alone only jumps.
+    ToggleCue(CueSlot),
     /// Empty `slot`. Takes effect at once, whatever the quantize setting.
     ClearCue(CueSlot),
     /// Remember a loop start at the playhead, snapped when loop-in quantize is on.
@@ -142,6 +155,11 @@ pub enum Command {
     /// closed high-pass. The cutoff moves with the position. A value that is
     /// not a number is ignored. Values outside 0 to 1 stop at the ends.
     SetFilter(f32),
+    /// How close to a beat a newly set main or hot cue has to be, in seconds, to be
+    /// stored on that beat. `0` stores the exact playhead. A value that is not
+    /// a number, or below 0, is 0. Through the engine this applies to every
+    /// deck. Memory cues and restored cues are never moved.
+    SetCueSnap(f64),
     /// Snap settings. Through the engine this applies to every deck.
     SetQuantize(crate::Quantize),
 }

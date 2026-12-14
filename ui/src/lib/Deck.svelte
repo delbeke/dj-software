@@ -1,6 +1,6 @@
 <script lang="ts">
-  import { onMount } from "svelte";
-  import type { DeckLive, LoadedTrack } from "./api";
+  import { onMount, untrack } from "svelte";
+  import type { CueMark, DeckLive, LoadedTrack } from "./api";
   import { drawnAt, follow, type Glide, type Motion } from "./motion";
   import { drag } from "./pane/drag.svelte";
   import { attachWaveform } from "./waveform";
@@ -12,10 +12,19 @@
 
   let overviewCanvas = $state<HTMLCanvasElement | null>(null);
   let detailCanvas = $state<HTMLCanvasElement | null>(null);
+  let overviewMarks = $state<HTMLCanvasElement | null>(null);
+  let detailMarks = $state<HTMLCanvasElement | null>(null);
   let overview = $state<ReturnType<typeof attachWaveform> | null>(null);
   let detail = $state<ReturnType<typeof attachWaveform> | null>(null);
 
   const view = $derived(track?.view ?? null);
+  // The deck's own cues once it holds this track, so a cue set on the
+  // controller moves at once. The catalogue's until then.
+  const cues = $derived.by((): CueMark[] => {
+    if (view && live && live.trackId === view.id && live.cues) return live.cues;
+    return view?.cues ?? [];
+  });
+  const cueKey = $derived(cues.map((cue) => `${cue.kind}${cue.slot}:${cue.frame}`).join(","));
   const dropHere = $derived(drag.active && drag.target?.kind === "deck" && drag.target.deck === index);
   let shown = $state(0);
   let head: Glide | null = null;
@@ -79,16 +88,23 @@
       sampleRate: loaded?.view.sampleRate ?? null,
       bpm: loaded?.view.bpm ?? null,
       originFrame: loaded?.view.originFrame ?? null,
-      cues: loaded?.view.cues ?? [],
+      cues: untrack(() => cues),
       loops: loaded?.view.loops ?? [],
     };
     overview.draw(wave);
     detail.draw(wave);
   });
 
+  $effect(() => {
+    cueKey;
+    const marks = untrack(() => cues);
+    overview?.marks(marks);
+    detail?.marks(marks);
+  });
+
   onMount(() => {
-    if (overviewCanvas) overview = attachWaveform(overviewCanvas);
-    if (detailCanvas) detail = attachWaveform(detailCanvas, true);
+    if (overviewCanvas) overview = attachWaveform(overviewCanvas, false, overviewMarks);
+    if (detailCanvas) detail = attachWaveform(detailCanvas, true, detailMarks);
     return () => {
       overview?.drop();
       detail?.drop();
@@ -113,9 +129,11 @@
   <div class="waves">
     <div class="wave">
       <canvas bind:this={overviewCanvas}></canvas>
+      <canvas class="marks" bind:this={overviewMarks}></canvas>
     </div>
     <div class="wave detail">
       <canvas bind:this={detailCanvas}></canvas>
+      <canvas class="marks" bind:this={detailMarks}></canvas>
     </div>
   </div>
 </section>

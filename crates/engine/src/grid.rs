@@ -107,6 +107,18 @@ impl BeatGrid {
         Some((prev, prev + step))
     }
 
+    /// The beat nearest `position` when it is at most `reach` frames away and
+    /// not before the start of the file. Cue snapping reads this.
+    pub fn beat_within(&self, position: f64, sample_rate: u32, reach: f64) -> Option<f64> {
+        let beat = self.beat_frames(sample_rate);
+        let usable = beat.is_finite() && beat > 0.0 && self.origin.is_finite();
+        if !usable || reach.is_nan() || reach <= 0.0 {
+            return None;
+        }
+        let nearest = self.origin + ((position - self.origin) / beat).round() * beat;
+        (nearest >= 0.0 && (nearest - position).abs() <= reach).then_some(nearest)
+    }
+
     /// True when the next boundary is closer than the previous one.
     pub fn in_second_half(&self, position: f64, sample_rate: u32, division: Division) -> bool {
         let Some((prev, next)) = self.neighbours(position, sample_rate, division) else {
