@@ -69,6 +69,11 @@ struct OnDeck {
 /// than that waits at the start.
 const AUTO_CUE_SECONDS: u64 = 60;
 
+/// A first sound this close to a beat of the stored grid is that beat. The
+/// onset and the beat the analyser placed are the same hit, a few
+/// milliseconds apart, and a cue on the grid keeps a quantized start in phase.
+const AUTO_CUE_SNAP_SECONDS: f64 = 0.05;
+
 pub fn serve(options: &ScreenOptions) -> Result<(), HostError> {
     let config = Config::load(&options.config)?;
     let bind = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), options.port);
@@ -447,7 +452,8 @@ fn load_deck(library: &Mutex<Library>, gate: &Gate, request: &str, body: &[u8]) 
     }
     // A stored main cue wins. Without one, the deck waits on the first sound.
     let auto_cue = match (looked.main, gate.auto_cue) {
-        (None, Some(level)) => first_sound(&audio, &ticket, level),
+        (None, Some(level)) => first_sound(&audio, &ticket, level)
+            .map(|frame| onto_beat(frame, looked.grid, audio.sample_rate)),
         _ => None,
     };
     if !ticket.current() {
@@ -526,6 +532,26 @@ fn first_sound(audio: &dj_engine::Audio, ticket: &LoadTicket, level: f32) -> Opt
             return None;
         }
         thread::sleep(Duration::from_millis(1));
+    }
+}
+
+/// The grid beat nearest `frame`, when it is within [`AUTO_CUE_SNAP_SECONDS`]
+/// and not before the start of the file. Otherwise `frame` itself. A track
+/// that is not analysed yet has no grid and keeps its first sound.
+fn onto_beat(frame: f64, grid: Option<dj_engine::BeatGrid>, sample_rate: u32) -> f64 {
+    let Some(grid) = grid else {
+        return frame;
+    };
+    let beat = grid.beat_frames(sample_rate);
+    if sample_rate == 0 || !beat.is_finite() || beat <= 0.0 || !grid.origin.is_finite() {
+        return frame;
+    }
+    let nearest = grid.origin + ((frame - grid.origin) / beat).round() * beat;
+    let reach = AUTO_CUE_SNAP_SECONDS * f64::from(sample_rate);
+    if nearest >= 0.0 && (nearest - frame).abs() <= reach {
+        nearest
+    } else {
+        frame
     }
 }
 
@@ -1452,6 +1478,27 @@ mod tests {
         assert_eq!(first_sound(&audio, &ticket, 0.001), Some(40_000.0));
         assert_eq!(first_sound(&audio, &ticket, 0.5), None, "nothing that loud");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_auto_cue_close_to_a_beat_moves_onto_it() {
+        use dj_engine::BeatGrid;
+
+        // 120 BPM at 48 kHz is 24 000 frames a beat. 50 ms is 2 400 frames.
+        let grid = Some(BeatGrid {
+            bpm: 120.0,
+            origin: 1_255.0,
+        });
+        assert_eq!(onto_beat(1_105.0, grid, 48_000), 1_255.0, "just before the beat");
+        assert_eq!(onto_beat(26_000.0, grid, 48_000), 25_255.0, "just after a later beat");
+        assert_eq!(onto_beat(13_000.0, grid, 48_000), 13_000.0, "between beats");
+        assert_eq!(onto_beat(5_000.0, grid, 48_000), 5_000.0, "too far from any beat");
+        assert_eq!(onto_beat(1_105.0, None, 48_000), 1_105.0, "no grid yet");
+        let early = Some(BeatGrid {
+            bpm: 120.0,
+            origin: -1_000.0,
+        });
+        assert_eq!(onto_beat(200.0, early, 48_000), 200.0, "a beat before the file");
     }
 
     #[test]

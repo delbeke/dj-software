@@ -177,7 +177,7 @@ The catalogue and the waveform already know a memory cue and a saved loop. The d
 - [x] The CUE button, CDJ style: paused away from the main cue it stores the playhead, paused on it a hold plays and the release returns and pauses, play during the hold keeps playing, and while playing it returns and pauses
 - [ ] The CUE hold checked on a plugged-in FLX4
 - [x] A loaded deck waits on its main cue
-- [x] Auto cue: a track with no stored main cue gets one on its first sound, -60 dBFS by default. An untouched auto cue is not written back
+- [x] Auto cue: a track with no stored main cue gets one on its first sound, -60 dBFS by default. A first sound within 50 ms of a grid beat takes that beat. An untouched auto cue is not written back
 - [x] The live state carries the deck's cues, so the screen marks a cue as soon as it is set
 - [x] Each mark kind has its own colour: the main cue is amber with a head at both edges, pads are blue flags along the top, memory cues are red flags along the bottom, and a loop is green. Pads and memory cues show their number
 - [ ] Loading another track on a deck writes back the cues of the track it replaces
