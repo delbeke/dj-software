@@ -154,6 +154,8 @@ export type DeckLive = {
   playing: boolean;
   sampleRate: number;
   duration: number;
+  /** The tempo fader: 1 is the recorded speed, 1.02 is 2% faster. */
+  tempo?: number;
   loopStart: number | null;
   loopEnd: number | null;
   slipPosition: number | null;

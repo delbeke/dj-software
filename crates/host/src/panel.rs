@@ -30,7 +30,11 @@ pub struct Panel {
     cue_mix: AtomicU64,
     browse: AtomicI64,
     loads: [AtomicU64; DECKS],
+    /// The map's number for each deck's pad mode. [`NO_MODE`] until known.
+    pad_mode: [AtomicU8; DECKS],
 }
+
+const NO_MODE: u8 = u8::MAX;
 
 fn float(value: f64) -> AtomicU64 {
     AtomicU64::new(value.to_bits())
@@ -74,6 +78,7 @@ impl Default for Panel {
             cue_mix: float(0.0),
             browse: AtomicI64::new(0),
             loads: std::array::from_fn(|_| AtomicU64::new(0)),
+            pad_mode: std::array::from_fn(|_| AtomicU8::new(NO_MODE)),
         }
     }
 }
@@ -96,7 +101,10 @@ impl Panel {
             if deck.is_playing() {
                 playing |= flag;
             }
-            if deck.duration_frames() > 0.0 {
+            // A file is on the deck from its first decoded chunk. Its length
+            // can stay 0 until the decode finishes, which is seconds for a
+            // file whose header does not state one.
+            if deck.sample_rate().is_some() {
                 loaded |= flag;
             }
             if engine.headphone_cue(index) {
@@ -157,6 +165,13 @@ impl Panel {
     pub fn load(&self, deck: u8) {
         if let Some(count) = self.loads.get(deck as usize) {
             count.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    /// The controller's pads on `deck` are now in `mode`.
+    pub fn set_pad_mode(&self, deck: u8, mode: u8) {
+        if let Some(cell) = self.pad_mode.get(deck as usize) {
+            cell.store(mode, Ordering::Relaxed);
         }
     }
 
@@ -231,6 +246,11 @@ impl dj_controllers::State for Panel {
         bit(&self.following, deck)
     }
 
+    fn pad_mode(&self, deck: u8) -> Option<u8> {
+        let mode = self.pad_mode.get(deck as usize)?.load(Ordering::Relaxed);
+        (mode != NO_MODE).then_some(mode)
+    }
+
     fn hot_cue(&self, deck: u8, slot: u8) -> bool {
         if deck as usize >= DECKS || slot >= 8 {
             return false;
@@ -297,6 +317,36 @@ mod tests {
     }
 
     #[test]
+    fn a_loaded_paused_deck_blinks_play_and_holds_cue() {
+        let map = dj_controllers::Map::parse(include_str!("../../../mappings/ddj-flx4.toml"))
+            .expect("flx4 map");
+        let panel = Panel::default();
+        let mut engine = Engine::new(48_000);
+        let deck = engine.deck_mut(0).unwrap();
+        deck.load(Audio::from_frames(44_100, vec![[0.0, 0.0]; 44_100 * 20]));
+        deck.restore_cue(CueSlot::Main, 43_510.0);
+        deck.seek_frames(43_510.0);
+        let mut out = vec![[0.0f32; 2]; 512];
+        engine.process(&mut out);
+        panel.publish(&engine);
+        assert!(panel.loaded(0));
+        assert!(panel.at_main_cue(0), "the loaded deck waits on its cue");
+        let mut board = dj_controllers::Board::new();
+        let lit = |messages: &[[u8; 3]], number: u8| {
+            messages
+                .iter()
+                .find(|message| message[0] == 0x90 && message[1] == number)
+                .map(|message| message[2])
+        };
+        let on = board.frame(map.lights(), &panel, true);
+        assert_eq!(lit(&on, 11), Some(127), "PLAY blinks on");
+        assert_eq!(lit(&on, 12), Some(127), "CUE is lit on the cue");
+        let off = board.frame(map.lights(), &panel, false);
+        assert_eq!(lit(&off, 11), Some(0), "PLAY blinks off");
+        assert_eq!(lit(&off, 12), None, "CUE stays lit");
+    }
+
+    #[test]
     fn browse_and_load_count_up() {
         let panel = Panel::default();
         panel.browse(3);
@@ -306,5 +356,15 @@ mod tests {
         panel.load(7);
         assert_eq!(panel.browsed(), 2);
         assert_eq!(panel.loads(), vec![0, 2]);
+    }
+
+    #[test]
+    fn a_pad_mode_is_unknown_until_set() {
+        let panel = Panel::default();
+        assert_eq!(panel.pad_mode(0), None);
+        panel.set_pad_mode(0, 3);
+        panel.set_pad_mode(9, 1);
+        assert_eq!(panel.pad_mode(0), Some(3));
+        assert_eq!(panel.pad_mode(1), None);
     }
 }

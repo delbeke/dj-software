@@ -2,6 +2,7 @@
   import { onMount, untrack } from "svelte";
   import type { CueMark, DeckLive, LoadedTrack } from "./api";
   import { drawnAt, follow, type Glide, type Motion } from "./motion";
+  import { heardBpm, tempoPercent } from "./tempo";
   import { drag } from "./pane/drag.svelte";
   import { attachWaveform } from "./waveform";
 
@@ -24,6 +25,9 @@
     if (view && live && live.trackId === view.id && live.cues) return live.cues;
     return view?.cues ?? [];
   });
+  const tempo = $derived(live?.tempo ?? 1);
+  const bpm = $derived(heardBpm(view?.bpm ?? null, tempo));
+  const percent = $derived(tempoPercent(tempo));
   const cueKey = $derived(cues.map((cue) => `${cue.kind}${cue.slot}:${cue.frame}`).join(","));
   const dropHere = $derived(drag.active && drag.target?.kind === "deck" && drag.target.deck === index);
   let shown = $state(0);
@@ -118,7 +122,10 @@
       <div class="title">{view.title || "Untitled"}</div>
       <div class="artist">{view.artist}</div>
       <div class="meta">
-        <span class="bpm">{view.bpm != null ? view.bpm.toFixed(1) : "—"}</span>
+        <span class="bpm" title={view.bpm != null ? `${view.bpm.toFixed(2)} recorded` : undefined}
+          >{bpm != null ? bpm.toFixed(2) : "—"}</span
+        >
+        <span class="pitch" class:moved={percent !== "0.00%"}>{percent}</span>
         <span>{view.musicalKey ?? "—"}</span>
         <span>{clock((live?.sampleRate || view.sampleRate) ? shown / (live?.sampleRate || view.sampleRate || 1) : 0)} / {clock(view.durationFrames != null && view.sampleRate ? view.durationFrames / view.sampleRate : null)}</span>
       </div>

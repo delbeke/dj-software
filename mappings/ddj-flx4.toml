@@ -17,7 +17,7 @@
 #                      # jog-touch, jog-ticks, shift, hot-cue, hot-cue-edit,
 #                      # eq, filter, cue-mix, beat-loop, beat-loop-exit,
 #                      # loop-roll, beat-jump, loop-halve, loop-double,
-#                      # browse, load
+#                      # browse, load, pad-mode
 # edge = "press"       # press, release, or change
 # invert = true        # Pioneer tempo: up on the fader is slower
 # range = 0.08         # tempo throw, ±8% around 1.0
@@ -28,9 +28,13 @@
 # beats = 4.0          # loop length, or jump distance with back negative
 # band = "low"         # eq: low, mid, or high
 # fine = 32            # the low byte's CC, for a 14-bit fader or knob
+# mode = "hot-cue"     # pad-mode: the mode this button selects, any name
 
 name = "DDJ-FLX4"
 match = "FLX4"
+
+# The pad mode the FLX4 is in when it powers up. See the pad-mode rows.
+pad_mode = "hot-cue"
 
 # Left deck. Press starts or stops; the release is ignored.
 [[input]]
@@ -777,8 +781,9 @@ slot = 8
 #   PAD FX1 and PAD FX2 are not listed there.
 #
 # The mode buttons are notes 27, 30, 32, and 34 on the deck's channel, and 105,
-# 107, 109, and 111 with shift. Nothing reads them. Pad FX, the sampler,
-# keyboard, and key shift have no engine yet, so those pads are not bound.
+# 107, 109, and 111 with shift. They are bound below, for their lights. Pad
+# FX, the sampler, keyboard, and key shift have no engine yet, so those pads
+# are not bound.
 
 # BEAT LOOP. Top row, left to right: 1/4, 1/2, 1, and 2 beats. Bottom row: 4,
 # 8, 16, and 32. A pad sets a latched loop of its length, the same pad again
@@ -1176,6 +1181,142 @@ deck = 2
 action = "beat-jump"
 beats = 8.0
 
+# Pad-mode buttons. The FLX4 changes what its pads send, but it does not
+# light the mode button: the host does. Each press is remembered per deck, and
+# that mode's button is lit. The host cannot ask the controller which mode it
+# is in, so it starts from HOT CUE, the mode the FLX4 powers up in; a press
+# corrects it. The light is the same note as the button. A shifted mode's note
+# makes its button blink: shift + BEAT JUMP (109) blinks BEAT JUMP for BEAT
+# LOOP. Checked on the unit.
+
+[[input]]
+message = "note"
+channel = 1
+number = 27
+deck = 1
+action = "pad-mode"
+mode = "hot-cue"
+
+[[input]]
+message = "note"
+channel = 1
+number = 105
+deck = 1
+action = "pad-mode"
+mode = "keyboard"
+
+[[input]]
+message = "note"
+channel = 1
+number = 30
+deck = 1
+action = "pad-mode"
+mode = "pad-fx1"
+
+[[input]]
+message = "note"
+channel = 1
+number = 107
+deck = 1
+action = "pad-mode"
+mode = "pad-fx2"
+
+[[input]]
+message = "note"
+channel = 1
+number = 32
+deck = 1
+action = "pad-mode"
+mode = "beat-jump"
+
+[[input]]
+message = "note"
+channel = 1
+number = 109
+deck = 1
+action = "pad-mode"
+mode = "beat-loop"
+
+[[input]]
+message = "note"
+channel = 1
+number = 34
+deck = 1
+action = "pad-mode"
+mode = "sampler"
+
+[[input]]
+message = "note"
+channel = 1
+number = 111
+deck = 1
+action = "pad-mode"
+mode = "key-shift"
+
+[[input]]
+message = "note"
+channel = 2
+number = 27
+deck = 2
+action = "pad-mode"
+mode = "hot-cue"
+
+[[input]]
+message = "note"
+channel = 2
+number = 105
+deck = 2
+action = "pad-mode"
+mode = "keyboard"
+
+[[input]]
+message = "note"
+channel = 2
+number = 30
+deck = 2
+action = "pad-mode"
+mode = "pad-fx1"
+
+[[input]]
+message = "note"
+channel = 2
+number = 107
+deck = 2
+action = "pad-mode"
+mode = "pad-fx2"
+
+[[input]]
+message = "note"
+channel = 2
+number = 32
+deck = 2
+action = "pad-mode"
+mode = "beat-jump"
+
+[[input]]
+message = "note"
+channel = 2
+number = 109
+deck = 2
+action = "pad-mode"
+mode = "beat-loop"
+
+[[input]]
+message = "note"
+channel = 2
+number = 34
+deck = 2
+action = "pad-mode"
+mode = "sampler"
+
+[[input]]
+message = "note"
+channel = 2
+number = 111
+deck = 2
+action = "pad-mode"
+mode = "key-shift"
+
 # Crossfader. CC 31 is the coarse position, CC 63 the fine one.
 # There is no centre click. The right-hand end is the top of the range.
 [[input]]
@@ -1194,7 +1335,7 @@ fine = 63
 # number = 11
 # deck = 1
 # show = "play"   # play, cue, sync, headphone-cue, hot-cue (with slot),
-#                 # beat-loop (with beats)
+#                 # beat-loop (with beats), pad-mode (with mode)
 #
 # PLAY is lit while playing and blinks while a loaded deck is paused. CUE is lit
 # on the main cue, off while playing, and blinks while paused anywhere else,
@@ -1702,3 +1843,117 @@ number = 103
 deck = 2
 show = "beat-loop"
 beats = 32.0
+
+# The pad-mode button of the mode each deck is in.
+
+[[light]]
+channel = 1
+number = 27
+deck = 1
+show = "pad-mode"
+mode = "hot-cue"
+
+[[light]]
+channel = 1
+number = 105
+deck = 1
+show = "pad-mode"
+mode = "keyboard"
+
+[[light]]
+channel = 1
+number = 30
+deck = 1
+show = "pad-mode"
+mode = "pad-fx1"
+
+[[light]]
+channel = 1
+number = 107
+deck = 1
+show = "pad-mode"
+mode = "pad-fx2"
+
+[[light]]
+channel = 1
+number = 32
+deck = 1
+show = "pad-mode"
+mode = "beat-jump"
+
+[[light]]
+channel = 1
+number = 109
+deck = 1
+show = "pad-mode"
+mode = "beat-loop"
+
+[[light]]
+channel = 1
+number = 34
+deck = 1
+show = "pad-mode"
+mode = "sampler"
+
+[[light]]
+channel = 1
+number = 111
+deck = 1
+show = "pad-mode"
+mode = "key-shift"
+
+[[light]]
+channel = 2
+number = 27
+deck = 2
+show = "pad-mode"
+mode = "hot-cue"
+
+[[light]]
+channel = 2
+number = 105
+deck = 2
+show = "pad-mode"
+mode = "keyboard"
+
+[[light]]
+channel = 2
+number = 30
+deck = 2
+show = "pad-mode"
+mode = "pad-fx1"
+
+[[light]]
+channel = 2
+number = 107
+deck = 2
+show = "pad-mode"
+mode = "pad-fx2"
+
+[[light]]
+channel = 2
+number = 32
+deck = 2
+show = "pad-mode"
+mode = "beat-jump"
+
+[[light]]
+channel = 2
+number = 109
+deck = 2
+show = "pad-mode"
+mode = "beat-loop"
+
+[[light]]
+channel = 2
+number = 34
+deck = 2
+show = "pad-mode"
+mode = "sampler"
+
+[[light]]
+channel = 2
+number = 111
+deck = 2
+show = "pad-mode"
+mode = "key-shift"

@@ -56,6 +56,13 @@ pub(crate) fn attach(
             None
         }
     };
+    // The host cannot ask which mode the pads are in, so it starts from the
+    // mode the controller powers up in. A mode button press corrects it.
+    if let Some(mode) = map.start_mode() {
+        for deck in 0..2 {
+            panel.set_pad_mode(deck, mode);
+        }
+    }
     let mut session = Session::new(map);
     let input = connect_first(port, move |_stamp, bytes, _| {
         let Some(message) = dj_controllers::parse_midi(bytes) else {
@@ -78,6 +85,10 @@ pub(crate) fn attach(
                 }
                 Output::Load(deck) => {
                     panel.load(deck);
+                    continue;
+                }
+                Output::PadMode { deck, mode } => {
+                    panel.set_pad_mode(deck, mode);
                     continue;
                 }
             };

@@ -23,6 +23,10 @@ pub const PROTOCOL_VERSION: u32 = 1;
 /// deck, in the same frames. It is absent unless this deck is the leader and
 /// a cue is still ahead. The screen marks that frame.
 ///
+/// `tempo` is the tempo fader, source seconds per output second: `1.0` is
+/// the recorded speed and `1.02` is 2% faster. Sync writes it when it engages.
+/// A jog, a nudge, or a scratch does not change it.
+///
 /// `cues` is every cue the deck holds right now, so a cue set on the
 /// controller is marked before it reaches the catalogue. The main cue comes
 /// first, then the pads, then the memory cues.
@@ -35,6 +39,7 @@ pub struct DeckState {
     pub playing: bool,
     pub sample_rate: u32,
     pub duration: f64,
+    pub tempo: f64,
     pub loop_start: Option<f64>,
     pub loop_end: Option<f64>,
     pub slip_position: Option<f64>,

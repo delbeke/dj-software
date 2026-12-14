@@ -39,6 +39,9 @@ pub enum Output {
     Browse(i32),
     /// Load the library's current row onto this deck, from 0.
     Load(u8),
+    /// The controller switched this deck's pads to `mode`, numbered as in
+    /// [`Map::pad_mode`]. The engine never sees it; the lights do.
+    PadMode { deck: u8, mode: u8 },
 }
 
 #[derive(Debug, Clone)]
@@ -48,6 +51,11 @@ pub struct Map {
     pub port: String,
     binds: Vec<Bind>,
     lights: Vec<Light>,
+    /// Pad mode names, in the order the file first uses them. A mode's
+    /// number is its place in this list.
+    modes: Vec<String>,
+    /// The mode the controller starts in, when the file says.
+    start_mode: Option<u8>,
 }
 
 #[derive(Debug, Clone)]
@@ -82,6 +90,8 @@ struct Bind {
     /// Loop length or jump distance, in beats. A jump back is negative.
     beats: f64,
     band: EqBand,
+    /// Pad mode number, for a pad-mode button.
+    mode: u8,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -139,6 +149,9 @@ enum Action {
     LoopDouble,
     Browse,
     Load,
+    /// A pad-mode button. The controller changes what its pads send; this
+    /// only remembers the mode so its button can be lit.
+    PadMode,
 }
 
 #[derive(Debug, Deserialize)]
@@ -146,6 +159,9 @@ struct FileMap {
     name: String,
     #[serde(rename = "match")]
     port: String,
+    /// The pad mode the controller is in when it powers up.
+    #[serde(default)]
+    pad_mode: Option<String>,
     #[serde(default)]
     input: Vec<FileBind>,
     #[serde(default)]
@@ -162,6 +178,8 @@ struct FileLight {
     slot: Option<u8>,
     #[serde(default)]
     beats: Option<f64>,
+    #[serde(default)]
+    mode: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -204,19 +222,34 @@ struct FileBind {
     /// `low`, `mid`, or `high`, for an EQ knob.
     #[serde(default)]
     band: Option<String>,
+    /// The pad mode a pad-mode button selects. Any name; a light row uses
+    /// the same name.
+    #[serde(default)]
+    mode: Option<String>,
 }
 
 impl Map {
     pub fn parse(text: &str) -> Result<Self, String> {
         let file: FileMap = toml::from_str(text).map_err(|err| err.to_string())?;
+        let mut modes = Vec::new();
         let mut binds = Vec::with_capacity(file.input.len());
         for bind in file.input {
-            binds.push(bind.into_bind()?);
+            binds.push(bind.into_bind(&mut modes)?);
         }
         let mut lights = Vec::with_capacity(file.light.len());
         for light in file.light {
-            lights.push(light.into_light()?);
+            lights.push(light.into_light(&mut modes)?);
         }
+        let start_mode = match file.pad_mode.as_deref() {
+            Some(name) => Some(
+                modes
+                    .iter()
+                    .position(|known| known == name)
+                    .ok_or_else(|| format!("pad_mode \"{name}\" has no pad-mode row"))?
+                    as u8,
+            ),
+            None => None,
+        };
         if file.name.is_empty() || file.port.is_empty() {
             return Err("a mapping needs a name and a match string".into());
         }
@@ -225,11 +258,26 @@ impl Map {
             port: file.port,
             binds,
             lights,
+            modes,
+            start_mode,
         })
     }
 
     pub fn lights(&self) -> &[Light] {
         &self.lights
+    }
+
+    /// The number the map gave pad mode `name`.
+    pub fn pad_mode(&self, name: &str) -> Option<u8> {
+        self.modes
+            .iter()
+            .position(|known| known == name)
+            .map(|at| at as u8)
+    }
+
+    /// The pad mode the controller powers up in, when the file says.
+    pub fn start_mode(&self) -> Option<u8> {
+        self.start_mode
     }
 
     pub fn matches_port(&self, port_name: &str) -> bool {
@@ -245,8 +293,20 @@ impl FromStr for Map {
     }
 }
 
+/// The number for pad mode `name`, adding it the first time it is used.
+fn mode_number(modes: &mut Vec<String>, name: &str) -> Result<u8, String> {
+    if let Some(at) = modes.iter().position(|known| known == name) {
+        return Ok(at as u8);
+    }
+    if modes.len() >= u8::MAX as usize {
+        return Err("too many pad modes".into());
+    }
+    modes.push(name.to_string());
+    Ok((modes.len() - 1) as u8)
+}
+
 impl FileBind {
-    fn into_bind(self) -> Result<Bind, String> {
+    fn into_bind(self, modes: &mut Vec<String>) -> Result<Bind, String> {
         let message = match self.message.as_str() {
             "note" => MessageKind::Note,
             "cc" => MessageKind::Control,
@@ -319,6 +379,14 @@ impl FileBind {
         if matches!(action, Action::Eq) && self.band.is_none() {
             return Err("eq needs a band: low, mid, or high".into());
         }
+        let mode = match (&action, self.mode.as_deref()) {
+            (Action::PadMode, Some(name)) if !name.is_empty() => mode_number(modes, name)?,
+            (Action::PadMode, _) => return Err("pad-mode needs a mode name".into()),
+            (_, Some(_)) => {
+                return Err(format!("mode only applies to pad-mode, not {}", self.action))
+            }
+            (_, None) => 0,
+        };
         Ok(Bind {
             message,
             channel: self.channel - 1,
@@ -337,12 +405,13 @@ impl FileBind {
             slot,
             beats,
             band,
+            mode,
         })
     }
 }
 
 impl FileLight {
-    fn into_light(self) -> Result<Light, String> {
+    fn into_light(self, modes: &mut Vec<String>) -> Result<Light, String> {
         if !(1..=16).contains(&self.channel) {
             return Err(format!("MIDI channel {} is not 1..=16", self.channel));
         }
@@ -361,6 +430,10 @@ impl FileLight {
             "beat-loop" => match self.beats {
                 Some(beats) if beats.is_finite() && beats > 0.0 => Show::BeatLoop(beats),
                 _ => return Err("a beat-loop light needs beats above 0".into()),
+            },
+            "pad-mode" => match self.mode.as_deref() {
+                Some(name) if !name.is_empty() => Show::PadMode(mode_number(modes, name)?),
+                _ => return Err("a pad-mode light needs a mode name".into()),
             },
             other => return Err(format!("unknown light \"{other}\"")),
         };
@@ -403,6 +476,7 @@ impl Action {
             "loop-double" => Self::LoopDouble,
             "browse" => Self::Browse,
             "load" => Self::Load,
+            "pad-mode" => Self::PadMode,
             other => return Err(format!("unknown action \"{other}\"")),
         })
     }
@@ -519,6 +593,12 @@ impl Session {
             Action::LoopHalve => Command::LoopHalve,
             Action::LoopDouble => Command::LoopDouble,
             Action::Load => return Some(Output::Load(deck)),
+            Action::PadMode => {
+                return Some(Output::PadMode {
+                    deck,
+                    mode: bind.mode,
+                })
+            }
             Action::Browse => {
                 let MidiMessage::Control { value, .. } = message else {
                     return None;
@@ -1791,6 +1871,29 @@ range = 0.08
     }
 
     #[test]
+    fn flx4_mode_buttons_name_the_pad_mode() {
+        let map = Map::parse(include_str!("../../../mappings/ddj-flx4.toml")).unwrap();
+        let hot = map.pad_mode("hot-cue").expect("hot cue mode");
+        let jump = map.pad_mode("beat-jump").expect("beat jump mode");
+        let looped = map.pad_mode("beat-loop").expect("beat loop mode");
+        assert_eq!(map.start_mode(), Some(hot), "the FLX4 powers up in HOT CUE");
+        let mut session = Session::new(map);
+        let state = Deckish::default();
+        assert_eq!(
+            session.handle(note(0, 32, 127), &state),
+            vec![Output::PadMode { deck: 0, mode: jump }]
+        );
+        assert_eq!(
+            session.handle(note(1, 109, 127), &state),
+            vec![Output::PadMode {
+                deck: 1,
+                mode: looped
+            }]
+        );
+        assert!(session.handle(note(0, 32, 0), &state).is_empty(), "the release does nothing");
+    }
+
+    #[test]
     fn a_bad_row_is_refused() {
         let base = "name = \"x\"\nmatch = \"x\"\n[[input]]\nmessage = \"note\"\nchannel = 1\nnumber = 1\ndeck = 1\n";
         for row in [
@@ -1800,6 +1903,8 @@ range = 0.08
             "action = \"beat-loop\"",
             "action = \"beat-loop\"\nbeats = -1.0",
             "action = \"beat-jump\"\nbeats = 0.0",
+            "action = \"pad-mode\"",
+            "action = \"play\"\nmode = \"hot-cue\"",
         ] {
             assert!(Map::parse(&format!("{base}{row}\n")).is_err(), "{row}");
         }
@@ -1807,10 +1912,15 @@ range = 0.08
         for row in [
             "show = \"hot-cue\"",
             "show = \"beat-loop\"",
+            "show = \"pad-mode\"",
             "show = \"fog\"",
         ] {
             assert!(Map::parse(&format!("{light}{row}\n")).is_err(), "{row}");
         }
+        assert!(
+            Map::parse("name = \"x\"\nmatch = \"x\"\npad_mode = \"nowhere\"\n").is_err(),
+            "a start mode needs a pad-mode row"
+        );
     }
 
     /// One clockwise step. Channel 0 is the left deck. Controller 34 is the

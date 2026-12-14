@@ -225,15 +225,16 @@ Decode on a worker. The callback reads published chunks. Analysis stays off that
 
 ## 17. The rest of the controller
 
-Read from the device, then bind. Master cue is block 12. The numbers below come from another project's FLX4 map, numbers only, and still have to be pressed and turned on the unit with `dj-host listen`. The mapping reads the engine through one `State`, so a toggle, soft takeover, and a light all see the same values. The FLX4 switches pad mode in hardware: each mode sends its own notes, so the map has no mode of its own. Shift and a BEAT LOOP pad rolls, which also binds loop roll and beat jump from block 13.
+Read from the device, then bind. Master cue is block 12. The numbers come from another project's FLX4 map, numbers only. Every bound control and light was then tried on the unit; the pad modes with no engine yet were not. The mapping reads the engine through one `State`, so a toggle, soft takeover, and a light all see the same values. The FLX4 switches pad mode in hardware: each mode sends its own notes, so the map has no mode of its own. Shift and a BEAT LOOP pad rolls, which also binds loop roll and beat jump from block 13.
 
 - [x] EQ and the filter on the hardware knobs, with soft takeover. Fully left kills the band, 12 o'clock is flat and bypassed, fully right is +6 dB
 - [x] The headphone cue-mix knob bound in the map
 - [x] Headphone cue per deck on the hardware
 - [x] Browse knob and load buttons. The host counts them in the live state, and the screen moves its cursor and loads that row
 - [x] Beat loop on the pads and 4 BEAT/EXIT, halve and double on CUE/LOOP CALL, and the pad modes listed in the map
-- [x] LEDs follow the engine: play and cue blink like a CDJ, sync, headphone cue, hot-cue pads, and the beat-loop pad of the loop that is on
-- [ ] Knobs, browse, load, loop pads, and lights checked on a plugged-in FLX4
+- [x] LEDs follow the engine: play and cue blink like a CDJ, sync, headphone cue, hot-cue pads, the beat-loop pad of the loop that is on, and the pad-mode button of the mode each deck is in. The FLX4 does not light its own mode buttons, and it cannot be asked which mode it is in, so the host starts from HOT CUE
+- [x] Browse, both LOAD buttons, 4 BEAT/EXIT, the EQ and filter knobs on both decks, the headphone MIX knob, CUE/LOOP CALL halving and doubling a loop, the BEAT JUMP pads, the BEAT LOOP pads, and the shifted roll checked on a plugged-in FLX4
+- [x] Every light checked on a plugged-in FLX4: PLAY, CUE, SYNC, headphone CUE, the hot-cue pads, the BEAT LOOP pads, and the pad-mode buttons
 - [ ] The other pad modes pressed with `dj-host listen`, PAD FX1 and PAD FX2 included
 - [ ] CUE/LOOP CALL with no loop on calls the memory cue before or after the playhead
 

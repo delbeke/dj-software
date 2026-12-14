@@ -21,6 +21,8 @@ pub(crate) enum Show {
     HotCue(u8),
     /// A loop of this many beats is on.
     BeatLoop(f64),
+    /// The deck's pads are in this mode, numbered as in [`crate::Map`].
+    PadMode(u8),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -61,6 +63,7 @@ impl Light {
             Show::BeatLoop(beats) => state
                 .loop_beats(deck)
                 .is_some_and(|length| same_beats(length, beats)),
+            Show::PadMode(mode) => state.pad_mode(deck) == Some(mode),
         };
         if lit {
             ON
@@ -120,6 +123,7 @@ mod tests {
         at_cue: bool,
         pad: Option<u8>,
         loop_beats: Option<f64>,
+        mode: Option<u8>,
     }
 
     impl State for Deck {
@@ -134,6 +138,13 @@ mod tests {
         }
         fn hot_cue(&self, deck: u8, slot: u8) -> bool {
             deck == 0 && self.pad == Some(slot)
+        }
+        fn pad_mode(&self, deck: u8) -> Option<u8> {
+            if deck == 0 {
+                self.mode
+            } else {
+                None
+            }
         }
         fn loop_beats(&self, deck: u8) -> Option<f64> {
             if deck == 0 {
@@ -227,6 +238,29 @@ mod tests {
         assert_eq!(lit(&changed, 0x97, 100), Some(127));
         assert_eq!(lit(&changed, 0x98, 100), Some(127));
         assert_eq!(changed.len(), 4, "only those changed: {changed:?}");
+    }
+
+    #[test]
+    fn only_the_mode_the_pads_are_in_is_lit() {
+        let map = flx4();
+        let mut board = Board::new();
+        let mut state = Deck {
+            mode: map.pad_mode("hot-cue"),
+            ..Deck::default()
+        };
+        let first = board.frame(map.lights(), &state, false);
+        assert_eq!(lit(&first, 0x90, 27), Some(127), "HOT CUE");
+        assert_eq!(lit(&first, 0x90, 32), Some(0), "BEAT JUMP");
+        assert_eq!(
+            lit(&first, 0x91, 27),
+            Some(0),
+            "the right deck's mode is not known"
+        );
+        state.mode = map.pad_mode("beat-loop");
+        let changed = board.frame(map.lights(), &state, false);
+        assert_eq!(lit(&changed, 0x90, 27), Some(0));
+        assert_eq!(lit(&changed, 0x90, 109), Some(127), "shift + BEAT JUMP");
+        assert_eq!(changed.len(), 2, "{changed:?}");
     }
 
     #[test]

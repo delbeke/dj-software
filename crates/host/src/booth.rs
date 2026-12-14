@@ -237,6 +237,7 @@ impl Stage {
                 playing: self.playing(index as u8),
                 sample_rate: self.rate[index].load(Ordering::Relaxed),
                 duration: f64::from_bits(self.duration[index].load(Ordering::Relaxed)),
+                tempo: State::tempo(&*self.panel, index as u8),
                 loop_start: looped
                     .then(|| f64::from_bits(self.loop_start[index].load(Ordering::Relaxed))),
                 loop_end: looped
@@ -799,6 +800,26 @@ mod tests {
             .unwrap();
         service(&mut engine, &stage, &mut consumer, &mut data, 2);
         assert!(!stage.panel().headphone_cue(1));
+    }
+
+    #[test]
+    fn the_live_state_carries_the_tempo_fader() {
+        let stage = Stage::new();
+        let mut engine = Engine::new(48_000);
+        let (mut producer, mut consumer) = RingBuffer::<Directed>::new(8);
+        let mut data = vec![0.0f32; 64];
+        service(&mut engine, &stage, &mut consumer, &mut data, 2);
+        assert_eq!(stage.snapshot().decks[1].tempo, 1.0);
+        producer
+            .push(Directed {
+                deck: 1,
+                command: Command::SetTempo(1.02),
+            })
+            .unwrap();
+        service(&mut engine, &stage, &mut consumer, &mut data, 2);
+        let shot = stage.snapshot();
+        assert_eq!(shot.decks[1].tempo, 1.02);
+        assert_eq!(shot.decks[0].tempo, 1.0);
     }
 
     #[test]

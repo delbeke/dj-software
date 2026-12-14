@@ -100,6 +100,14 @@ textarea {
   letter-spacing: -0.03em;
 }
 
+.facts .pitch {
+  color: #8b909a;
+}
+
+.facts .pitch.moved {
+  color: #e8b04a;
+}
+
 .waves {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);

@@ -13,7 +13,8 @@ pub trait State {
         false
     }
 
-    /// A file is on the deck.
+    /// A file is on the deck, from its first decoded chunk, whether or not
+    /// its length is known yet.
     fn loaded(&self, _deck: u8) -> bool {
         false
     }
@@ -71,6 +72,12 @@ pub trait State {
     /// Sync is bending this deck to the master.
     fn following(&self, _deck: u8) -> bool {
         false
+    }
+
+    /// The pad mode the controller is in on this deck, as the map numbers
+    /// its modes. Absent until the map knows it.
+    fn pad_mode(&self, _deck: u8) -> Option<u8> {
+        None
     }
 
     /// Pad `slot`, from 0, holds a hot cue.
