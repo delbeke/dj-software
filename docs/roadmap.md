@@ -82,6 +82,7 @@ The read wraps and the join crossfades. Loop in, loop out, and loop exit are on 
 
 - [x] Loops wrap the read and crossfade the join
 - [x] Loop in and loop out snap to the grid
+- [x] Setting a loop never moves the playhead: loop in and loop out take a beat only within the cue snap, an out point just behind the playhead sends it round as a lap, and a beat loop or roll starts on the division at or before the playhead
 - [x] Loop roll with slip returns to the unheard playhead
 - [x] Beat jump
 - [x] Loop in, loop out, and loop exit on the FLX4

@@ -71,9 +71,11 @@ pub enum Command {
     ToggleCue(CueSlot),
     /// Empty `slot`. Takes effect at once, whatever the quantize setting.
     ClearCue(CueSlot),
-    /// Remember a loop start at the playhead, snapped when loop-in quantize is on.
+    /// Remember a loop start at the playhead. With loop-in quantize on, a beat
+    /// within the cue snap is taken instead. The playhead does not move.
     LoopIn,
-    /// Close the loop at the playhead and enable it.
+    /// Close the loop at the playhead and enable it, snapped as loop in is. An
+    /// out point that lands just behind the playhead sends it round as a lap.
     LoopOut,
     ClearLoop,
     /// Hold a loop of this many beats. Release with [`Command::LoopRollRelease`].
@@ -81,8 +83,8 @@ pub enum Command {
     /// Drop the roll, seek back to where the track would have been, and do not
     /// leave the roll's loop enabled.
     LoopRollRelease,
-    /// Set a loop of this many beats and leave it on. The start snaps the way
-    /// loop-in does. Lifting the pad does not clear it: a roll is
+    /// Set a loop of this many beats and leave it on. With loop-in quantize
+    /// on, it starts on the division at or before the playhead. Lifting the pad does not clear it: a roll is
     /// [`Command::LoopRoll`], and that one still ends on
     /// [`Command::LoopRollRelease`].
     BeatLoop(f64),

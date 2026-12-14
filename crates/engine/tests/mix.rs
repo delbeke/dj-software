@@ -249,17 +249,97 @@ fn a_beat_jump_moves_by_whole_beats_and_a_late_press_waits() {
 }
 
 #[test]
-fn quantized_loop_in_and_out_snap_to_the_nearest_beat() {
+fn quantized_loop_in_and_out_snap_to_a_beat_within_the_cue_snap() {
     let rate = 48_000;
     let mut deck = Deck::new();
     deck.load(tone(440.0, rate, rate * 4));
     deck.set_grid(Some(grid(120.0)));
+    deck.apply(Command::SetCueSnap(0.05));
     deck.seek_frames(23_000.0);
     deck.apply(Command::LoopIn);
+    assert_eq!(deck.position_frames(), 23_000.0, "loop in does not move the playhead");
     deck.seek_frames(49_000.0);
     deck.apply(Command::LoopOut);
     assert_eq!(deck.loop_region(), Some((24_000.0, 48_000.0)));
-    assert!((deck.position_frames() - 24_000.0).abs() < 1e-6);
+    // The out point landed 1 000 frames behind the playhead. It goes round
+    // as a lap would, not back to the in point.
+    assert!(
+        (deck.position_frames() - 25_000.0).abs() < 1e-6,
+        "position {}",
+        deck.position_frames()
+    );
+}
+
+#[test]
+fn a_loop_point_far_from_a_beat_stays_where_it_was_pressed() {
+    let rate = 48_000;
+    let mut deck = Deck::new();
+    deck.load(tone(440.0, rate, rate * 4));
+    deck.set_grid(Some(grid(120.0)));
+    deck.apply(Command::SetCueSnap(0.05));
+    deck.seek_frames(30_000.0);
+    deck.apply(Command::LoopIn);
+    deck.seek_frames(66_000.0);
+    deck.apply(Command::LoopOut);
+    assert_eq!(deck.loop_region(), Some((30_000.0, 66_000.0)));
+    assert_eq!(deck.position_frames(), 30_000.0);
+}
+
+#[test]
+fn a_loop_out_ahead_of_the_playhead_lets_it_play_on() {
+    let rate = 48_000;
+    let mut deck = Deck::new();
+    deck.load(tone(440.0, rate, rate * 4));
+    deck.set_grid(Some(grid(120.0)));
+    deck.apply(Command::SetCueSnap(0.05));
+    deck.seek_frames(24_000.0);
+    deck.apply(Command::LoopIn);
+    deck.seek_frames(47_000.0);
+    deck.apply(Command::LoopOut);
+    assert_eq!(deck.loop_region(), Some((24_000.0, 48_000.0)));
+    assert_eq!(deck.position_frames(), 47_000.0);
+}
+
+#[test]
+fn a_beat_loop_starts_at_or_before_the_playhead_and_does_not_move_it() {
+    let rate = 48_000;
+    for (at, start) in [(35_000.0, 24_000.0), (47_900.0, 24_000.0), (48_000.0, 48_000.0)] {
+        let mut deck = Deck::new();
+        deck.load(tone(440.0, rate, rate * 8));
+        deck.set_grid(Some(grid(120.0)));
+        deck.seek_frames(at);
+        deck.apply(Command::BeatLoop(4.0));
+        assert_eq!(deck.loop_region(), Some((start, start + 96_000.0)), "at {at}");
+        assert_eq!(deck.position_frames(), at, "at {at}");
+    }
+}
+
+#[test]
+fn a_hot_loop_pad_sent_through_the_engine_turns_the_loop_on() {
+    let rate = 48_000;
+    let mut engine = Engine::new(rate);
+    let deck = engine.deck_mut(0).unwrap();
+    deck.load(tone(440.0, rate, rate * 8));
+    deck.set_grid(Some(grid(120.0)));
+    deck.restore_hot_loop(0, 48_000.0, 96_000.0);
+    deck.seek_frames(200_000.0);
+    deck.play();
+    // On a beat, so quantize does not wait.
+    engine.apply(0, Command::SeekFrames(192_000.0));
+    engine.apply(0, Command::JumpCue(CueSlot::Hot(0)));
+    let deck = engine.deck(0).unwrap();
+    assert_eq!(deck.loop_region(), Some((48_000.0, 96_000.0)));
+    assert_eq!(deck.position_frames(), 48_000.0);
+    let mut out = vec![[0.0; 2]; 60_000];
+    engine.process(&mut out);
+    let position = engine.deck(0).unwrap().position_frames();
+    assert!((48_000.0..96_000.0).contains(&position), "position {position}");
+
+    // Out of the loop and back in with the same pad.
+    engine.apply(0, Command::ClearLoop);
+    engine.apply(0, Command::SeekFrames(240_000.0));
+    engine.apply(0, Command::JumpCue(CueSlot::Hot(0)));
+    assert_eq!(engine.deck(0).unwrap().loop_region(), Some((48_000.0, 96_000.0)));
 }
 
 #[test]
@@ -269,6 +349,7 @@ fn a_loop_in_waits_for_its_loop_out_then_becomes_the_loop_start() {
     deck.load(tone(440.0, rate, rate * 4));
     deck.set_grid(Some(grid(120.0)));
     assert_eq!(deck.pending_loop_in(), None);
+    deck.apply(Command::SetCueSnap(0.05));
     deck.seek_frames(23_000.0);
     deck.apply(Command::LoopIn);
     assert_eq!(deck.pending_loop_in(), Some(24_000.0));

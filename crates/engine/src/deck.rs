@@ -51,8 +51,8 @@ enum ScheduledAction {
     JumpThenPause(f64),
     StoreCue(CueSlot),
     BeatJump(f64),
-    /// Seek to the start of a hot loop and turn that loop on.
-    HotLoop(f64, f64),
+    /// Turn a hot loop on and land inside it: start, end, landing.
+    HotLoop(f64, f64, f64),
 }
 
 /// A playing deck. `process` fills an output buffer and is the only way audio
@@ -502,7 +502,15 @@ impl Deck {
         self.loop_region = Some((start, end));
         // A newly placed loop starts its own join from this out point.
         self.join = None;
-        if self.position >= end || self.position < start {
+        let len = end - start;
+        if self.position >= end && self.position - end < len {
+            // An out point that landed just behind the playhead: the playhead
+            // goes round as a lap would, by the frames it overshot.
+            self.position = start + (self.position - end);
+            if self.stretching {
+                self.key.reset();
+            }
+        } else if self.position >= end || self.position < start {
             self.position = start;
         }
         true
@@ -866,10 +874,10 @@ impl Deck {
                 self.store_cue(slot, at);
             }
             ScheduledAction::BeatJump(beats) => self.jump_beats_now(beats),
-            ScheduledAction::HotLoop(start, end) => {
+            ScheduledAction::HotLoop(start, end, landing) => {
                 // A seek outside the old loop drops it, so the new one is
-                // set after the playhead is already on its in point.
-                self.seek_frames(start);
+                // set after the playhead is already inside it.
+                self.seek_frames(landing);
                 let _ = self.set_loop(start, end);
             }
         }
@@ -992,12 +1000,24 @@ impl Deck {
         let Some(target) = self.cue(slot) else {
             return;
         };
+        self.call_cue(slot, target, self.quantize.cue_jump);
+    }
+
+    /// Land on `landing` for the cue in `slot`. The landing is the cue
+    /// itself, or the cue slid onto the master's phase. A pad that holds a
+    /// loop turns that loop on as well, and a landing outside it is wrapped
+    /// in by whole laps, so the phase stays.
+    pub fn call_cue(&mut self, slot: CueSlot, landing: f64, snap: bool) {
         if let CueSlot::Hot(index) = slot {
-            if let Some(end) = self.hot_loop_end(index) {
-                self.run_quantized(self.quantize.cue_jump, ScheduledAction::HotLoop(target, end));
+            if let (Some(start), Some(end)) = (self.cue(slot), self.hot_loop_end(index)) {
+                let len = end - start;
+                let inside = start + (landing - start).rem_euclid(len);
+                let landing = if inside.is_finite() { inside } else { start };
+                self.run_quantized(snap, ScheduledAction::HotLoop(start, end, landing));
                 return;
             }
         }
+        let target = landing;
         self.jump_to(target, self.quantize.cue_jump);
     }
 
@@ -1089,16 +1109,26 @@ impl Deck {
         self.seek_frames(target);
     }
 
+    /// Loop in and loop out take the beat within the cue snap of the
+    /// playhead, or the playhead itself. Neither moves the playhead.
     fn loop_in(&mut self) {
-        self.loop_in = Some(self.snapped(self.quantize.loop_in));
+        self.loop_in = Some(self.loop_point(self.quantize.loop_in));
     }
 
     fn loop_out(&mut self) {
         let Some(start) = self.loop_in else {
             return;
         };
-        let end = self.snapped(self.quantize.loop_out);
+        let end = self.loop_point(self.quantize.loop_out);
         let _ = self.set_loop(start, end);
+    }
+
+    fn loop_point(&self, snap: bool) -> f64 {
+        if snap {
+            self.onto_beat(self.position)
+        } else {
+            self.position
+        }
     }
 
     fn loop_roll(&mut self, beats: f64) {
@@ -1210,16 +1240,22 @@ impl Deck {
         }
     }
 
-    /// Inclusive start and exclusive end for a loop of `beats`, snapped like
-    /// loop-in. Nothing when the length is not a positive number, or the deck
-    /// has no grid or no file.
+    /// Inclusive start and exclusive end for a loop of `beats`. With loop-in
+    /// quantize on, it starts on the division at or before the playhead, so
+    /// the playhead is already inside and does not move. Nothing when the
+    /// length is not a positive number, or the deck has no grid or no file.
     fn beats_region(&self, beats: f64) -> Option<(f64, f64)> {
         let grid = self.grid?;
         let rate = self.sample_rate()?;
         if !beats.is_finite() || beats <= 0.0 {
             return None;
         }
-        let start = self.snapped(self.quantize.loop_in);
+        let start = if self.quantize.loop_in {
+            grid.neighbours(self.position + 1e-6, rate, self.quantize.division)
+                .map_or(self.position, |(prev, _)| prev.max(0.0))
+        } else {
+            self.position
+        };
         Some((start, start + beats * grid.beat_frames(rate)))
     }
 
@@ -1259,27 +1295,6 @@ impl Deck {
         let rate = self.sample_rate()?;
         grid.neighbours(self.position, rate, self.quantize.division)
             .map(|(_, next)| next)
-    }
-
-    fn snapped(&self, enabled: bool) -> f64 {
-        if !enabled {
-            return self.position;
-        }
-        let Some(grid) = self.grid else {
-            return self.position;
-        };
-        let Some(rate) = self.sample_rate() else {
-            return self.position;
-        };
-        let Some((prev, next)) = grid.neighbours(self.position, rate, self.quantize.division)
-        else {
-            return self.position;
-        };
-        if self.position - prev <= next - self.position {
-            prev
-        } else {
-            next
-        }
     }
 }
 
