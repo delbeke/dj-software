@@ -5,11 +5,13 @@
 mod analysis;
 mod booth;
 pub mod config;
+mod controller;
 mod library;
 mod midi;
 mod mix;
 mod output;
 mod pane;
+mod panel;
 mod played;
 mod screen;
 mod ws;
@@ -33,6 +35,9 @@ pub use midi::{listen, print_midi_inputs};
 pub use mix::mix;
 pub use output::{render_callback, render_engine, Directed};
 pub use screen::{serve as serve_screen, ScreenOptions};
+
+/// The mapping used when none is named, relative to the working directory.
+pub(crate) const DEFAULT_MAP: &str = "mappings/ddj-flx4.toml";
 
 pub const USAGE: &str = "\
 dj-host devices

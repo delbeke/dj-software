@@ -54,10 +54,17 @@ pub struct CuePoint {
 }
 
 /// Both decks, plus a counter that moves only when a deck takes a new file.
+///
+/// `browse` is every click of the controller's browse knob since the host
+/// started, clockwise positive. `loads` counts the load button presses per
+/// deck. They are totals, not events, so a screen that misses a message still
+/// moves by the right amount: it acts on the change since the last one it saw.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct LiveState {
     pub revision: u64,
     pub decks: Vec<DeckState>,
+    pub browse: i64,
+    pub loads: Vec<u64>,
 }
 
 /// What a block is. Sent in the handshake so the host knows which role the

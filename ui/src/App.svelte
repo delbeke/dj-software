@@ -13,6 +13,23 @@
   let catalogue = $state(0);
   const shown: (number | null)[] = [null, null];
   let live = $state<(DeckLive & { receivedAt: number })[]>([blank(), blank()]);
+  let pane = $state<ReturnType<typeof LibraryPane> | null>(null);
+  // The controller's browse and load counts as last seen. They are totals, so
+  // the screen acts on the change; a new connection starts from what it reads.
+  let seenBrowse: number | null = null;
+  let seenLoads: number[] | null = null;
+
+  function followController(browse: number | undefined, loads: number[] | undefined) {
+    if (browse != null) {
+      if (seenBrowse != null) pane?.browse(browse - seenBrowse);
+      seenBrowse = browse;
+    }
+    if (loads) {
+      const before = seenLoads;
+      if (before) loads.forEach((count, deck) => count > (before[deck] ?? 0) && pane?.loadCursor(deck));
+      seenLoads = [...loads];
+    }
+  }
 
   function blank(): DeckLive & { receivedAt: number } {
     return {
@@ -102,6 +119,7 @@
     return watchDecks(
       (message) => {
         if (message.catalogue != null) catalogue = message.catalogue;
+        followController(message.browse, message.loads);
         if (message.revision < revision) return;
         revision = message.revision;
         const now = performance.now();
@@ -115,6 +133,8 @@
           return;
         }
         revision = 0;
+        seenBrowse = null;
+        seenLoads = null;
         if (hostDown) acceptEmpty = true;
         hostDown = false;
       },
@@ -126,6 +146,7 @@
   <Deck index={0} track={decks[0]} live={live[0]?.trackId === decks[0]?.view.id ? live[0] : null} />
   <Deck index={1} track={decks[1]} live={live[1]?.trackId === decks[1]?.view.id ? live[1] : null} />
   <LibraryPane
+    bind:this={pane}
     {onDecks}
     {catalogue}
     onload={(deck, row) => void assign(deck, row)}

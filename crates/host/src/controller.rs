@@ -1,0 +1,121 @@
+//! The controller host: MIDI in becomes engine commands, and engine state
+//! becomes MIDI out for the lights.
+//!
+//! Both run off the callback. Input arrives on midir's thread and only pushes
+//! onto the command queue. Lights run on their own thread, read the panel the
+//! callback publishes, and send only the lights that changed.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+use dj_controllers::{Board, Map, Output, Session};
+use dj_engine::Command;
+use midir::{MidiInputConnection, MidiOutputConnection};
+
+use crate::midi::{connect_first, connect_output_first};
+use crate::output::Directed;
+use crate::panel::Panel;
+use crate::HostError;
+
+/// How often the lights are compared with the engine.
+const LIGHT_FRAME: Duration = Duration::from_millis(20);
+
+/// Half a blink: lit this long, then dark this long.
+const BLINK_HALF: Duration = Duration::from_millis(500);
+
+/// Kept alive for as long as the controller should work. Dropping it closes
+/// the input and turns the lights off.
+pub(crate) struct Controller {
+    _input: MidiInputConnection<()>,
+    lights: Option<(Arc<AtomicBool>, JoinHandle<()>)>,
+}
+
+impl Drop for Controller {
+    fn drop(&mut self) {
+        if let Some((stop, thread)) = self.lights.take() {
+            stop.store(true, Ordering::Release);
+            let _ = thread.join();
+        }
+    }
+}
+
+/// Open the input and output whose names contain `port`. A controller with
+/// no output port still plays; it just has no lights.
+pub(crate) fn attach(
+    map: Map,
+    port: &str,
+    mut producer: rtrb::Producer<Directed>,
+    panel: Arc<Panel>,
+) -> Result<Controller, HostError> {
+    let lights = match connect_output_first(port) {
+        Ok((_, output)) => Some(start_lights(output, map.clone(), Arc::clone(&panel))),
+        Err(err) => {
+            eprintln!("no lights: {err}");
+            None
+        }
+    };
+    let mut session = Session::new(map);
+    let input = connect_first(port, move |_stamp, bytes, _| {
+        let Some(message) = dj_controllers::parse_midi(bytes) else {
+            return;
+        };
+        for output in session.handle(message, &*panel) {
+            let command = match output {
+                Output::Deck { deck, command } => Directed { deck, command },
+                Output::Crossfader(position) => Directed {
+                    deck: 0,
+                    command: Command::SetCrossfader(position),
+                },
+                Output::CueMix(position) => Directed {
+                    deck: 0,
+                    command: Command::SetCueMix(position),
+                },
+                Output::Browse(clicks) => {
+                    panel.browse(clicks);
+                    continue;
+                }
+                Output::Load(deck) => {
+                    panel.load(deck);
+                    continue;
+                }
+            };
+            let _ = producer.push(command);
+        }
+    })?;
+    Ok(Controller {
+        _input: input,
+        lights,
+    })
+}
+
+fn start_lights(
+    mut output: MidiOutputConnection,
+    map: Map,
+    panel: Arc<Panel>,
+) -> (Arc<AtomicBool>, JoinHandle<()>) {
+    let stop = Arc::new(AtomicBool::new(false));
+    let flag = Arc::clone(&stop);
+    let thread = thread::spawn(move || {
+        let started = Instant::now();
+        let mut board = Board::new();
+        while !flag.load(Ordering::Acquire) {
+            let halves = started.elapsed().as_millis() / BLINK_HALF.as_millis();
+            let blink = halves.is_multiple_of(2);
+            for message in board.frame(map.lights(), &*panel, blink) {
+                if output.send(&message).is_err() {
+                    // The controller went away. Send everything again if it
+                    // comes back on the same connection.
+                    board.forget();
+                    break;
+                }
+            }
+            thread::sleep(LIGHT_FRAME);
+        }
+        for message in Board::dark(map.lights()) {
+            let _ = output.send(&message);
+        }
+    });
+    (stop, thread)
+}

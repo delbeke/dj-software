@@ -132,6 +132,10 @@ The two touch notes behave like two buttons, and the controller does not always 
 3. Record the gesture with `dj-host listen`, pressing in both orders: shift first, and the control first. Release shift in the middle of a held gesture too. Documentation lists the numbers but not the handover.
 4. If the control is held (a touch or a pad), check that every possible order ends released. Add an offline test that replays the recorded sequence.
 
+### Asking for positions
+
+Another project's FLX4 map sends `F0 00 40 05 00 00 04 05 00 50 02 F7` when it starts, as a request for control positions. On this unit, in December 2026, the answer took about three seconds and held only the BEAT FX channel switch: notes 16 to 21 on channels 5 and 6, one of them at 127. No knob or fader reported. Soft takeover therefore starts from the engine's values, and each knob is caught the first time it moves past them.
+
 ### Sources
 
 MIDI message numbers come from the hardware vendor, so the numbers themselves can be taken from Pioneer's documentation, public references, or another project's mapping file. When a file is under a more restrictive licence, take only the numbers. Do not copy the file, its scripts, or its comments, and write our own rows. The Mixxx FLX4 mapping (`vendor/mixxx/res/controllers/Pioneer-DDJ-FLX4.midi.xml`) lists 103 and 41 as the shifted touch and turn. It does not describe the handover above.

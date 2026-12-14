@@ -158,8 +158,8 @@ Each of these already changes the engine. The map has no action for it, or the c
 
 - [ ] Key lock from the hardware
 - [ ] Quantize from the hardware: the division, and which gestures snap
-- [ ] Loop roll from a pad
-- [ ] Beat jump from a pad
+- [x] Loop roll from a pad
+- [x] Beat jump from a pad
 - [x] A queued command chooses the master deck
 - [ ] The controller sends that command
 - [x] A queued command arms start-on-next-cue, and a queued command clears the arm
@@ -168,7 +168,7 @@ Each of these already changes the engine. The map has no action for it, or the c
 
 ## 14. Cues and loops the deck still lacks
 
-The catalogue and the waveform already know a memory cue and a saved loop. The deck holds the memory cues. A saved loop stays stored, and loading does not arm it. The FLX4 4 BEAT button stays unbound. Bindings for the latched beat loop, and for halve and double, are block 17.
+The catalogue and the waveform already know a memory cue and a saved loop. The deck holds the memory cues. A saved loop stays stored, and loading does not arm it. Block 17 binds them: 4 BEAT/EXIT and the BEAT LOOP pads set the latched loop, and CUE/LOOP CALL halves and doubles it.
 
 - [x] A latched beat loop of a given length. Releasing the pad leaves it on. Loop roll stays a hold
 - [x] Halve and double the active loop. A change ahead of the playhead does not click
@@ -225,14 +225,17 @@ Decode on a worker. The callback reads published chunks. Analysis stays off that
 
 ## 17. The rest of the controller
 
-Read from the device, then bind. Master cue is block 12. Loop roll and beat jump are block 13. The latched beat loop, and halve and double, are commands already (block 14). Binding them is this block.
+Read from the device, then bind. Master cue is block 12. The numbers below come from another project's FLX4 map, numbers only, and still have to be pressed and turned on the unit with `dj-host listen`. The mapping reads the engine through one `State`, so a toggle, soft takeover, and a light all see the same values. The FLX4 switches pad mode in hardware: each mode sends its own notes, so the map has no mode of its own. Shift and a BEAT LOOP pad rolls, which also binds loop roll and beat jump from block 13.
 
-- [ ] EQ and the filter on the hardware knobs
-- [ ] The headphone cue-mix knob, read from the device and bound in the map
+- [x] EQ and the filter on the hardware knobs, with soft takeover. Fully left kills the band, 12 o'clock is flat and bypassed, fully right is +6 dB
+- [x] The headphone cue-mix knob bound in the map
 - [x] Headphone cue per deck on the hardware
-- [ ] Browse knob and load buttons
-- [ ] Beat loop, halve, and double on the pads, and the other pad modes read from the device
-- [ ] LEDs follow the engine
+- [x] Browse knob and load buttons. The host counts them in the live state, and the screen moves its cursor and loads that row
+- [x] Beat loop on the pads and 4 BEAT/EXIT, halve and double on CUE/LOOP CALL, and the pad modes listed in the map
+- [x] LEDs follow the engine: play and cue blink like a CDJ, sync, headphone cue, hot-cue pads, and the beat-loop pad of the loop that is on
+- [ ] Knobs, browse, load, loop pads, and lights checked on a plugged-in FLX4
+- [ ] The other pad modes pressed with `dj-host listen`, PAD FX1 and PAD FX2 included
+- [ ] CUE/LOOP CALL with no loop on calls the memory cue before or after the playhead
 
 ## 18. Config file
 

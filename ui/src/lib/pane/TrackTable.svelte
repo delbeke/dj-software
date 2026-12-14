@@ -133,8 +133,11 @@
     }
   }
 
-  /** Arrow keys move the cursor. They also work while the search box has focus. */
-  export function step(delta: number, event: KeyboardEvent) {
+  /**
+   * Arrow keys move the cursor. They also work while the search box has focus.
+   * The controller's browse knob moves it the same way, without shift.
+   */
+  export function step(delta: number, event: KeyboardEvent | { shiftKey: false }) {
     if (rows.length === 0) return;
     const at = cursor != null ? keys.indexOf(cursor) : -1;
     const index =

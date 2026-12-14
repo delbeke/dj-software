@@ -1006,6 +1006,17 @@
     return shown.find((row) => rowKey(row) === cursor) ?? chosen[0] ?? null;
   }
 
+  /** The controller's browse knob turned: move the cursor this many rows. */
+  export function browse(clicks: number) {
+    if (clicks !== 0) table?.step(clicks, { shiftKey: false });
+  }
+
+  /** A controller LOAD button: the cursor's row goes onto that deck, as Ctrl+1 and Ctrl+2. */
+  export function loadCursor(deck: number) {
+    const row = cursorRow();
+    if (row && !row.missing) onload(deck, row);
+  }
+
   function tableKey(event: KeyboardEvent) {
     const list = selection(null);
     const ctrl = event.ctrlKey || event.metaKey;

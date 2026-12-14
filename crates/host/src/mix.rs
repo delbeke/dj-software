@@ -4,87 +4,44 @@
 use std::fs;
 use std::io::{self, Write};
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 
 use cpal::traits::{DeviceTrait, StreamTrait};
-use dj_controllers::{Output, Session};
 use dj_engine::{Command, Engine};
 use rtrb::RingBuffer;
 
-use crate::midi::connect_first;
 use crate::output::{render_engine, Directed};
+use crate::panel::Panel;
 use crate::{clock, clock_total, f32_config, find_device, HostError, MixOptions};
 
-const DEFAULT_MAP: &str = "mappings/ddj-flx4.toml";
-
+/// Where each deck is, for the progress line, plus what the controller reads.
 struct Live {
-    tempo: [AtomicU64; 2],
-    gain: [AtomicU64; 2],
     position: [AtomicU64; 2],
     duration: [AtomicU64; 2],
-    crossfader: AtomicU64,
-    playing: AtomicU8,
-    headphone_cue: AtomicU8,
+    panel: Arc<Panel>,
 }
 
 impl Live {
     fn new() -> Self {
         Self {
-            tempo: [
-                AtomicU64::new(1.0f64.to_bits()),
-                AtomicU64::new(1.0f64.to_bits()),
-            ],
-            gain: [
-                AtomicU64::new(1.0f64.to_bits()),
-                AtomicU64::new(1.0f64.to_bits()),
-            ],
             position: [AtomicU64::new(0), AtomicU64::new(0)],
             duration: [AtomicU64::new(0), AtomicU64::new(0)],
-            crossfader: AtomicU64::new(0.5f64.to_bits()),
-            playing: AtomicU8::new(0),
-            headphone_cue: AtomicU8::new(0),
+            panel: Arc::new(Panel::default()),
         }
     }
 
     fn publish(&self, engine: &Engine) {
-        let mut playing = 0u8;
-        let mut cued = 0u8;
         for index in 0..2 {
             let Some(deck) = engine.deck(index) else {
                 continue;
             };
-            self.tempo[index].store(deck.tempo().to_bits(), Ordering::Relaxed);
-            self.gain[index].store(f64::from(engine.gain(index)).to_bits(), Ordering::Relaxed);
             self.position[index].store(deck.position_frames().to_bits(), Ordering::Relaxed);
             self.duration[index].store(deck.duration_frames().to_bits(), Ordering::Relaxed);
-            if deck.is_playing() {
-                playing |= 1u8 << index;
-            }
-            if engine.headphone_cue(index) {
-                cued |= 1u8 << index;
-            }
         }
-        self.crossfader
-            .store(f64::from(engine.crossfader()).to_bits(), Ordering::Relaxed);
-        self.playing.store(playing, Ordering::Relaxed);
-        self.headphone_cue.store(cued, Ordering::Relaxed);
-    }
-
-    fn tempo(&self, deck: u8) -> f64 {
-        self.tempo
-            .get(deck as usize)
-            .map(|tempo| f64::from_bits(tempo.load(Ordering::Relaxed)))
-            .unwrap_or(1.0)
-    }
-
-    fn gain(&self, deck: u8) -> f64 {
-        self.gain
-            .get(deck as usize)
-            .map(|gain| f64::from_bits(gain.load(Ordering::Relaxed)))
-            .unwrap_or(1.0)
+        self.panel.publish(engine);
     }
 
     fn position(&self, deck: usize) -> f64 {
@@ -99,24 +56,6 @@ impl Live {
             .get(deck)
             .map(|duration| f64::from_bits(duration.load(Ordering::Relaxed)))
             .unwrap_or(0.0)
-    }
-
-    fn crossfader(&self) -> f64 {
-        f64::from_bits(self.crossfader.load(Ordering::Relaxed))
-    }
-
-    fn playing(&self, deck: u8) -> bool {
-        let Some(bit) = 1u8.checked_shl(u32::from(deck)) else {
-            return false;
-        };
-        (self.playing.load(Ordering::Relaxed) & bit) != 0
-    }
-
-    fn headphone_cue(&self, deck: u8) -> bool {
-        let Some(bit) = 1u8.checked_shl(u32::from(deck)) else {
-            return false;
-        };
-        (self.headphone_cue.load(Ordering::Relaxed) & bit) != 0
     }
 }
 
@@ -163,41 +102,20 @@ pub fn mix(options: &MixOptions) -> Result<(), HostError> {
 
     let (producer, mut consumer) = RingBuffer::<Directed>::new(1024);
     let midi = if options.midi {
-        let mut producer = producer;
         let map_path = options
             .map
             .clone()
-            .unwrap_or_else(|| std::path::PathBuf::from(DEFAULT_MAP));
+            .unwrap_or_else(|| std::path::PathBuf::from(crate::DEFAULT_MAP));
         let text =
             fs::read_to_string(&map_path).map_err(|err| HostError::Io(map_path.clone(), err))?;
         let map = dj_controllers::Map::parse(&text).map_err(HostError::Map)?;
         let query = options.port.clone().unwrap_or_else(|| map.port.clone());
-        let published = Arc::clone(&live);
-        let mut session = Session::new(map);
-        let connection = connect_first(&query, move |_stamp, bytes, _| {
-            let Some(message) = dj_controllers::parse_midi(bytes) else {
-                return;
-            };
-            let outputs = session.handle(
-                message,
-                |deck| published.playing(deck),
-                |deck| published.tempo(deck),
-                |deck| published.gain(deck),
-                |deck| published.headphone_cue(deck),
-                published.crossfader(),
-            );
-            for output in outputs {
-                let message = match output {
-                    Output::Deck { deck, command } => Directed { deck, command },
-                    Output::Crossfader(position) => Directed {
-                        deck: 0,
-                        command: Command::SetCrossfader(position),
-                    },
-                };
-                let _ = producer.push(message);
-            }
-        })?;
-        Some(connection)
+        Some(crate::controller::attach(
+            map,
+            &query,
+            producer,
+            Arc::clone(&live.panel),
+        )?)
     } else {
         drop(producer);
         None
@@ -296,22 +214,4 @@ fn load_file(path: &Path, ticket: dj_engine::LoadTicket) -> Result<Loaded, HostE
         sample_rate,
         ticket,
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_headphone_cue_is_published_for_the_mapping() {
-        let live = Live::new();
-        let mut engine = Engine::new(48_000);
-        engine.apply(1, Command::SetHeadphoneCue(true));
-        live.publish(&engine);
-        assert!(live.headphone_cue(1));
-        assert!(!live.headphone_cue(0));
-        engine.apply(1, Command::SetHeadphoneCue(false));
-        live.publish(&engine);
-        assert!(!live.headphone_cue(1));
-    }
 }

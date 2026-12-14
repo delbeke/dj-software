@@ -167,6 +167,10 @@ export type LiveMessage = {
   decks: DeckLive[];
   /** Bumped by every catalogue change: an edit, a finished analysis, a play. */
   catalogue?: number;
+  /** Every browse-knob click since the host started, clockwise positive. */
+  browse?: number;
+  /** LOAD button presses per deck since the host started. */
+  loads?: number[];
 };
 
 export type LoadResult = {
