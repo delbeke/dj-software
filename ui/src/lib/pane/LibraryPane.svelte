@@ -490,7 +490,7 @@
     items.push({ label: "Add to playlist", items: addItems });
     if (source.kind === "node" && openPlaylist) {
       items.push({
-        label: `Remove from ${openPlaylist.name}`,
+        label: "Remove from playlist",
         hint: "Del",
         disabled: openPlaylist.locked,
         danger: true,
