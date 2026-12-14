@@ -1174,3 +1174,36 @@ fn a_pad_only_jumps_and_the_toggle_sets_or_clears() {
     engine.apply(0, Command::ToggleCue(pad));
     assert_eq!(engine.deck(0).unwrap().cue(pad), None, "shift clears a set pad");
 }
+
+#[test]
+fn a_hot_cue_set_near_a_beat_is_stored_on_it_and_nothing_else_moves() {
+    let rate = 48_000;
+    let mut engine = cue_engine(rate);
+    // 120 BPM is 24 000 frames a beat. 50 ms is 2 400 frames.
+    engine.deck_mut(0).unwrap().set_grid(Some(grid(120.0)));
+    engine.apply(0, Command::SetCueSnap(0.05));
+
+    engine.deck_mut(0).unwrap().seek_frames(25_500.0);
+    engine.apply(0, Command::ToggleCue(CueSlot::Hot(0)));
+    assert_eq!(engine.deck(0).unwrap().cue(CueSlot::Hot(0)), Some(24_000.0), "after the beat");
+
+    engine.deck_mut(0).unwrap().seek_frames(46_000.0);
+    engine.apply(0, Command::ToggleCue(CueSlot::Hot(1)));
+    assert_eq!(engine.deck(0).unwrap().cue(CueSlot::Hot(1)), Some(48_000.0), "before the beat");
+
+    engine.deck_mut(0).unwrap().seek_frames(36_000.0);
+    engine.apply(0, Command::ToggleCue(CueSlot::Hot(2)));
+    assert_eq!(engine.deck(0).unwrap().cue(CueSlot::Hot(2)), Some(36_000.0), "too far keeps the playhead");
+
+    engine.deck_mut(0).unwrap().seek_frames(25_500.0);
+    engine.apply(0, Command::CuePress);
+    assert_eq!(engine.deck(0).unwrap().cue(CueSlot::Main), Some(25_500.0), "the CUE button is exact");
+
+    engine.deck_mut(0).unwrap().restore_cue(CueSlot::Hot(3), 25_500.0);
+    assert_eq!(engine.deck(0).unwrap().cue(CueSlot::Hot(3)), Some(25_500.0), "a stored cue is not moved");
+
+    engine.apply(0, Command::SetCueSnap(0.0));
+    engine.deck_mut(0).unwrap().seek_frames(24_100.0);
+    engine.apply(0, Command::ToggleCue(CueSlot::Hot(4)));
+    assert_eq!(engine.deck(0).unwrap().cue(CueSlot::Hot(4)), Some(24_100.0), "a snap of 0 is off");
+}

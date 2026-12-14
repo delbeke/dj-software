@@ -55,6 +55,9 @@ struct Gate {
     batch: Batch,
     /// Linear level of the first sound, or `None` when auto cue is off.
     auto_cue: Option<f32>,
+    /// `deck.cue_snap_ms` in seconds. A first sound this close to a beat is
+    /// that beat: the onset and the beat the analyser placed are one hit.
+    cue_snap: f64,
 }
 
 /// The file on a deck, for the write-back when the host stops.
@@ -69,11 +72,6 @@ struct OnDeck {
 /// than that waits at the start.
 const AUTO_CUE_SECONDS: u64 = 60;
 
-/// A first sound this close to a beat of the stored grid is that beat. The
-/// onset and the beat the analyser placed are the same hit, a few
-/// milliseconds apart, and a cue on the grid keeps a quantized start in phase.
-const AUTO_CUE_SNAP_SECONDS: f64 = 0.05;
-
 pub fn serve(options: &ScreenOptions) -> Result<(), HostError> {
     let config = Config::load(&options.config)?;
     let bind = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), options.port);
@@ -81,7 +79,12 @@ pub fn serve(options: &ScreenOptions) -> Result<(), HostError> {
         Library::open(&options.db).map_err(library_error)?,
     ));
     let stage = Stage::new();
-    let (producer, consumer) = RingBuffer::<Directed>::new(1024);
+    let (mut producer, consumer) = RingBuffer::<Directed>::new(1024);
+    // Queued before any load, so every hot cue set on the hardware sees it.
+    let _ = producer.push(Directed {
+        deck: 0,
+        command: Command::SetCueSnap(config.deck.cue_snap_seconds()),
+    });
     let stop = Arc::new(AtomicBool::new(false));
     let decks = DeckOutput::open(
         options.device.as_deref(),
@@ -126,6 +129,7 @@ pub fn serve(options: &ScreenOptions) -> Result<(), HostError> {
                     loaded: Arc::clone(&loaded),
                     batch: batch.clone(),
                     auto_cue: config.deck.auto_cue_level(),
+                    cue_snap: config.deck.cue_snap_seconds(),
                 };
                 thread::spawn(move || session(stream, library, Some(gate)));
             }
@@ -453,7 +457,7 @@ fn load_deck(library: &Mutex<Library>, gate: &Gate, request: &str, body: &[u8]) 
     // A stored main cue wins. Without one, the deck waits on the first sound.
     let auto_cue = match (looked.main, gate.auto_cue) {
         (None, Some(level)) => first_sound(&audio, &ticket, level)
-            .map(|frame| onto_beat(frame, looked.grid, audio.sample_rate)),
+            .map(|frame| onto_beat(frame, looked.grid, audio.sample_rate, gate.cue_snap)),
         _ => None,
     };
     if !ticket.current() {
@@ -535,24 +539,12 @@ fn first_sound(audio: &dj_engine::Audio, ticket: &LoadTicket, level: f32) -> Opt
     }
 }
 
-/// The grid beat nearest `frame`, when it is within [`AUTO_CUE_SNAP_SECONDS`]
-/// and not before the start of the file. Otherwise `frame` itself. A track
-/// that is not analysed yet has no grid and keeps its first sound.
-fn onto_beat(frame: f64, grid: Option<dj_engine::BeatGrid>, sample_rate: u32) -> f64 {
-    let Some(grid) = grid else {
-        return frame;
-    };
-    let beat = grid.beat_frames(sample_rate);
-    if sample_rate == 0 || !beat.is_finite() || beat <= 0.0 || !grid.origin.is_finite() {
-        return frame;
-    }
-    let nearest = grid.origin + ((frame - grid.origin) / beat).round() * beat;
-    let reach = AUTO_CUE_SNAP_SECONDS * f64::from(sample_rate);
-    if nearest >= 0.0 && (nearest - frame).abs() <= reach {
-        nearest
-    } else {
-        frame
-    }
+/// The grid beat nearest `frame`, when it is within `snap` seconds and not
+/// before the start of the file. Otherwise `frame` itself. A track that is
+/// not analysed yet has no grid and keeps its first sound.
+fn onto_beat(frame: f64, grid: Option<dj_engine::BeatGrid>, sample_rate: u32, snap: f64) -> f64 {
+    grid.and_then(|grid| grid.beat_within(frame, sample_rate, snap * f64::from(sample_rate)))
+        .unwrap_or(frame)
 }
 
 fn now_ms() -> i64 {
@@ -1489,16 +1481,17 @@ mod tests {
             bpm: 120.0,
             origin: 1_255.0,
         });
-        assert_eq!(onto_beat(1_105.0, grid, 48_000), 1_255.0, "just before the beat");
-        assert_eq!(onto_beat(26_000.0, grid, 48_000), 25_255.0, "just after a later beat");
-        assert_eq!(onto_beat(13_000.0, grid, 48_000), 13_000.0, "between beats");
-        assert_eq!(onto_beat(5_000.0, grid, 48_000), 5_000.0, "too far from any beat");
-        assert_eq!(onto_beat(1_105.0, None, 48_000), 1_105.0, "no grid yet");
+        assert_eq!(onto_beat(1_105.0, grid, 48_000, 0.05), 1_255.0, "just before the beat");
+        assert_eq!(onto_beat(26_000.0, grid, 48_000, 0.05), 25_255.0, "just after a later beat");
+        assert_eq!(onto_beat(13_000.0, grid, 48_000, 0.05), 13_000.0, "between beats");
+        assert_eq!(onto_beat(5_000.0, grid, 48_000, 0.05), 5_000.0, "too far from any beat");
+        assert_eq!(onto_beat(1_105.0, None, 48_000, 0.05), 1_105.0, "no grid yet");
         let early = Some(BeatGrid {
             bpm: 120.0,
             origin: -1_000.0,
         });
-        assert_eq!(onto_beat(200.0, early, 48_000), 200.0, "a beat before the file");
+        assert_eq!(onto_beat(200.0, early, 48_000, 0.05), 200.0, "a beat before the file");
+        assert_eq!(onto_beat(1_105.0, grid, 48_000, 0.0), 1_105.0, "a snap of 0 is off");
     }
 
     #[test]
@@ -2147,6 +2140,7 @@ mod tests {
                 loaded,
                 batch: Batch::idle(),
                 auto_cue: None,
+                cue_snap: 0.0,
             };
             let stop = Arc::clone(&stop);
             thread::spawn(move || {

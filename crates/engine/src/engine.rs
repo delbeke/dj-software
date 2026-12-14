@@ -295,6 +295,11 @@ impl Engine {
                 self.return_to_cue(deck);
             }
             Command::SetQuantize(quantize) => self.set_quantize(quantize),
+            Command::SetCueSnap(seconds) => {
+                for deck in &mut self.decks {
+                    deck.apply(Command::SetCueSnap(seconds));
+                }
+            }
             other => self.decks[deck].apply(other),
         }
     }

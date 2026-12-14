@@ -16,6 +16,9 @@
 //! # The level, in dB below full scale, that counts as sound. Pioneer's
 //! # players offer -36 to -78 in steps of 6, and ship at -60.
 //! auto_cue_db = -60
+//! # A hot cue set this close to a beat, and an auto cue this close, go on
+//! # the beat. 0 keeps the exact playhead.
+//! cue_snap_ms = 50
 //! ```
 
 use std::path::{Path, PathBuf};
@@ -56,6 +59,9 @@ pub struct DeckConfig {
     pub auto_cue: bool,
     /// A sample at or above this level, in dBFS, is the first sound.
     pub auto_cue_db: f64,
+    /// Milliseconds. A hot cue set, or a first sound found, this close to a
+    /// beat of the grid is stored on that beat. 0 turns the snap off.
+    pub cue_snap_ms: f64,
 }
 
 impl Default for DeckConfig {
@@ -63,12 +69,18 @@ impl Default for DeckConfig {
         Self {
             auto_cue: true,
             auto_cue_db: -60.0,
+            cue_snap_ms: 50.0,
         }
     }
 }
 
 impl DeckConfig {
     /// The auto-cue level as a linear sample value, or `None` when auto cue is off.
+    /// The cue snap in seconds.
+    pub fn cue_snap_seconds(&self) -> f64 {
+        self.cue_snap_ms / 1000.0
+    }
+
     pub fn auto_cue_level(&self) -> Option<f32> {
         self.auto_cue
             .then(|| 10f64.powf(self.auto_cue_db / 20.0) as f32)
@@ -89,6 +101,12 @@ impl Config {
         if !level.is_finite() || !(-120.0..=0.0).contains(&level) {
             return Err(HostError::Usage(format!(
                 "config: deck.auto_cue_db has to be between -120 and 0, got {level}"
+            )));
+        }
+        let snap = config.deck.cue_snap_ms;
+        if !snap.is_finite() || !(0.0..=500.0).contains(&snap) {
+            return Err(HostError::Usage(format!(
+                "config: deck.cue_snap_ms has to be between 0 and 500, got {snap}"
             )));
         }
         Ok(config)
@@ -135,6 +153,17 @@ mod tests {
         let off = Config::parse("[deck]\nauto_cue = false\n").unwrap();
         assert_eq!(off.deck.auto_cue_level(), None);
         assert!(Config::parse("[deck]\nauto_cue_db = 6\n").is_err());
+    }
+
+    #[test]
+    fn the_cue_snap_is_50_ms_and_can_be_moved_or_turned_off() {
+        assert!((Config::default().deck.cue_snap_seconds() - 0.05).abs() < 1e-12);
+        let config = Config::parse("[deck]\ncue_snap_ms = 20\n").unwrap();
+        assert!((config.deck.cue_snap_seconds() - 0.02).abs() < 1e-12);
+        let off = Config::parse("[deck]\ncue_snap_ms = 0\n").unwrap();
+        assert_eq!(off.deck.cue_snap_seconds(), 0.0);
+        assert!(Config::parse("[deck]\ncue_snap_ms = -1\n").is_err());
+        assert!(Config::parse("[deck]\ncue_snap_ms = 900\n").is_err());
     }
 
     #[test]

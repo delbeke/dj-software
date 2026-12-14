@@ -104,6 +104,8 @@ pub struct Deck {
     /// plays until the release takes it back there.
     cue_preview: bool,
     hot_cues: [Option<f64>; HOT_CUES],
+    /// A hot cue set this many seconds or less from a beat is stored on it.
+    cue_snap: f64,
     /// Exact frames, packed from index 0. Empty slots stay empty.
     memory_cues: [Option<f64>; MEMORY_CUES],
     scheduled: Option<Scheduled>,
@@ -140,6 +142,7 @@ impl Deck {
             main_cue: None,
             cue_preview: false,
             hot_cues: [None; HOT_CUES],
+            cue_snap: 0.0,
             memory_cues: [None; MEMORY_CUES],
             scheduled: None,
             following: false,
@@ -277,6 +280,9 @@ impl Deck {
             | Command::SetCueMix(_)
             | Command::SetGain(_) => {}
             Command::SetQuantize(quantize) => self.quantize = quantize,
+            Command::SetCueSnap(seconds) => {
+                self.cue_snap = if seconds.is_finite() { seconds.max(0.0) } else { 0.0 };
+            }
         }
     }
 
@@ -816,7 +822,13 @@ impl Deck {
                 self.seek_frames(target);
                 self.pause();
             }
-            ScheduledAction::StoreCue(slot) => self.store_cue(slot, self.position),
+            ScheduledAction::StoreCue(slot) => {
+                let at = match slot {
+                    CueSlot::Hot(_) => self.onto_beat(self.position),
+                    CueSlot::Main | CueSlot::Memory(_) => self.position,
+                };
+                self.store_cue(slot, at);
+            }
             ScheduledAction::BeatJump(beats) => self.jump_beats_now(beats),
         }
     }
@@ -876,6 +888,19 @@ impl Deck {
     pub fn restore_cue(&mut self, slot: CueSlot, position: f64) {
         if position.is_finite() && position >= 0.0 {
             self.store_cue(slot, position);
+        }
+    }
+
+    /// The beat within the cue snap of `position`, or `position` itself.
+    fn onto_beat(&self, position: f64) -> f64 {
+        let (Some(grid), Some(rate)) = (self.grid, self.sample_rate()) else {
+            return position;
+        };
+        let beat = grid.beat_within(position, rate, self.cue_snap * f64::from(rate));
+        match (beat, self.track_end()) {
+            (Some(beat), Some(end)) if beat > end => position,
+            (Some(beat), _) => beat,
+            (None, _) => position,
         }
     }
 
