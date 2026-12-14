@@ -39,6 +39,7 @@ export type TrackView = {
   title: string;
   artist: string;
   album: string;
+  colour: string | null;
   musicalKey: string | null;
   bpm: number | null;
   originFrame: number | null;
@@ -55,7 +56,7 @@ export type LoadedTrack = {
   peaks: Uint8Array;
 };
 
-const host = "http://127.0.0.1:47321";
+export const host = "http://127.0.0.1:47321";
 
 export type CatalogueQuery = {
   text: string;
@@ -70,7 +71,7 @@ function tempoParam(value: string): string | null {
   return trimmed;
 }
 
-function catalogueParams(query: CatalogueQuery): URLSearchParams {
+export function catalogueParams(query: CatalogueQuery): URLSearchParams {
   const params = new URLSearchParams();
   const text = query.text.trim();
   if (text) params.set("text", text);
@@ -162,6 +163,8 @@ export type DeckLive = {
 export type LiveMessage = {
   revision: number;
   decks: DeckLive[];
+  /** Bumped by every catalogue change: an edit, a finished analysis, a play. */
+  catalogue?: number;
 };
 
 export type LoadResult = {
@@ -216,6 +219,13 @@ export function watchDecks(
     if (wait != null) window.clearTimeout(wait);
     socket?.close();
   };
+}
+
+/** The facts of a track without its waveform, to follow an edit made while it is loaded. */
+export async function readTrackView(id: number): Promise<TrackView> {
+  const detail = await fetch(`${host}/api/tracks/${id}`);
+  if (!detail.ok) throw new Error(`track ${detail.status}`);
+  return (await detail.json()) as TrackView;
 }
 
 export async function loadTrack(id: number): Promise<LoadedTrack> {

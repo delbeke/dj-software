@@ -357,6 +357,7 @@ dependencies = [
  "rtrb",
  "serde",
  "serde_json",
+ "toml",
 ]
 
 [[package]]

@@ -4,10 +4,13 @@
 
 mod analysis;
 mod booth;
+pub mod config;
 mod library;
 mod midi;
 mod mix;
 mod output;
+mod pane;
+mod played;
 mod screen;
 mod ws;
 

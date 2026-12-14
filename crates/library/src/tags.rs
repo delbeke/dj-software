@@ -18,6 +18,16 @@ pub struct FileFacts {
     pub album: String,
     pub duration_frames: Option<i64>,
     pub sample_rate: Option<u32>,
+    pub extra: ExtraTags,
+}
+
+/// The tags past title, artist, and album that a DJ sorts and filters by.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ExtraTags {
+    pub genre: String,
+    pub year: Option<i64>,
+    pub label: String,
+    pub comment: String,
 }
 
 pub fn read_tags(path: &Path) -> Result<FileFacts> {
@@ -45,6 +55,7 @@ pub fn read_tags(path: &Path) -> Result<FileFacts> {
         album: String::new(),
         duration_frames: None,
         sample_rate: None,
+        extra: ExtraTags::default(),
     };
     if let Some(track) = probed.format.default_track() {
         facts.sample_rate = track.codec_params.sample_rate;
@@ -84,6 +95,16 @@ fn apply_revision(revision: &MetadataRevision, facts: &mut FileFacts) {
                 album_artist = Some(text);
             }
             Some(StandardTagKey::Album) if facts.album.is_empty() => facts.album = text,
+            Some(StandardTagKey::Genre) if facts.extra.genre.is_empty() => facts.extra.genre = text,
+            Some(StandardTagKey::Label) if facts.extra.label.is_empty() => facts.extra.label = text,
+            Some(StandardTagKey::Comment) if facts.extra.comment.is_empty() => {
+                facts.extra.comment = text;
+            }
+            Some(StandardTagKey::Date | StandardTagKey::OriginalDate | StandardTagKey::ReleaseDate)
+                if facts.extra.year.is_none() =>
+            {
+                facts.extra.year = year(&text);
+            }
             _ => {}
         }
     }
@@ -92,6 +113,18 @@ fn apply_revision(revision: &MetadataRevision, facts: &mut FileFacts) {
             facts.artist = name;
         }
     }
+}
+
+/// The first four digits in a row, as a year a person would write.
+fn year(text: &str) -> Option<i64> {
+    let digits: Vec<char> = text.chars().collect();
+    digits.windows(4).find_map(|window| {
+        if window.iter().all(char::is_ascii_digit) {
+            window.iter().collect::<String>().parse().ok().filter(|year| (1000..3000).contains(year))
+        } else {
+            None
+        }
+    })
 }
 
 fn clean(value: &str) -> String {

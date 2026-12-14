@@ -123,6 +123,9 @@ pub(crate) struct AnalysisQueue {
     /// A worker has taken this track and not finished it. Loading it again
     /// must not put it back ahead of a load that arrived while it ran.
     active: Option<i64>,
+    /// Asked for again from the screen. These are measured from scratch,
+    /// whatever is already stored.
+    forced: std::collections::HashSet<i64>,
 }
 
 impl AnalysisQueue {
@@ -142,6 +145,22 @@ impl AnalysisQueue {
 
     /// The deck just took `track_id`. It jumps ahead of the batch, and ahead
     /// of a load that was already waiting.
+    /// Measure these again from scratch, at the front, in this order. A
+    /// later deck load still jumps ahead of them. A track already running
+    /// is queued again, so the measure that counts starts after this ask.
+    pub(crate) fn force(&mut self, ids: &[i64]) {
+        for id in ids.iter().rev() {
+            self.jobs.retain(|queued| queued != id);
+            self.forced.insert(*id);
+            self.jobs.push_front(*id);
+        }
+    }
+
+    /// Whether the worker should ignore what is stored for this track.
+    pub(crate) fn take_forced(&mut self, track_id: i64) -> bool {
+        self.forced.remove(&track_id)
+    }
+
     pub(crate) fn note_load(&mut self, track_id: i64) {
         if self.active == Some(track_id) {
             return;
@@ -226,6 +245,48 @@ impl Batch {
         self.inner.wake.notify_one();
     }
 
+    /// Queue tracks that still miss something, in this order, ahead of the
+    /// rest of the batch.
+    pub(crate) fn analyse(&self, ids: &[i64]) {
+        let Ok(mut queue) = self.inner.queue.lock() else {
+            return;
+        };
+        for id in ids.iter().rev() {
+            queue.note_load(*id);
+        }
+        self.inner.wake.notify_one();
+    }
+
+    /// Measure these again from scratch. The grid, key, loudness, and the
+    /// picture are all replaced. A key typed on the screen stays. Cues stay.
+    pub(crate) fn reanalyse(&self, ids: &[i64]) {
+        let Ok(mut queue) = self.inner.queue.lock() else {
+            return;
+        };
+        queue.force(ids);
+        self.inner.wake.notify_one();
+    }
+
+    /// What the worker holds now, for the status on each row.
+    pub(crate) fn view(&self) -> crate::pane::AnalysisView {
+        let Ok(queue) = self.inner.queue.lock() else {
+            return crate::pane::AnalysisView::default();
+        };
+        crate::pane::AnalysisView {
+            active: queue.active,
+            queued: queue.jobs.iter().copied().collect(),
+        }
+    }
+
+    /// New tracks, at the end of the batch.
+    pub(crate) fn enqueue(&self, ids: &[i64]) {
+        let Ok(mut queue) = self.inner.queue.lock() else {
+            return;
+        };
+        queue.enqueue_batch(ids);
+        self.inner.wake.notify_one();
+    }
+
     /// Stop after the track already being measured, and wait for that write.
     pub(crate) fn shutdown(&self) {
         self.inner.stop.store(true, Ordering::Release);
@@ -242,8 +303,15 @@ impl Batch {
 fn run_batch(library: Arc<Mutex<Library>>, inner: Arc<Inner>) {
     fill(&library, &inner);
     while let Some(id) = next_id(&inner) {
-        if let Err(err) = apply_shared(&library, id) {
-            eprintln!("analyse: {err}");
+        let forced = inner
+            .queue
+            .lock()
+            .map(|mut queue| queue.take_forced(id))
+            .unwrap_or(false);
+        match apply_shared(&library, id, forced) {
+            Err(err) => eprintln!("analyse: {err}"),
+            Ok(Outcome::Unchanged | Outcome::Missing) => {}
+            Ok(_) => crate::pane::catalogue_changed(),
         }
         if let Ok(mut queue) = inner.queue.lock() {
             queue.finish(id);
@@ -294,10 +362,10 @@ fn next_id(inner: &Inner) -> Option<i64> {
     }
 }
 
-fn apply_shared(library: &Mutex<Library>, id: i64) -> Result<Outcome, HostError> {
+fn apply_shared(library: &Mutex<Library>, id: i64, forced: bool) -> Result<Outcome, HostError> {
     let ready = {
         let library = library.lock().map_err(|_| poisoned())?;
-        match read_job(&library, id)? {
+        match read_job(&library, id, forced)? {
             Job::Skip(outcome) => return Ok(outcome),
             Job::Ready(ready) => ready,
         }
@@ -308,7 +376,7 @@ fn apply_shared(library: &Mutex<Library>, id: i64) -> Result<Outcome, HostError>
 }
 
 fn apply(library: &mut Library, id: i64, verbose: bool) -> Result<Outcome, HostError> {
-    let ready = match read_job(library, id)? {
+    let ready = match read_job(library, id, false)? {
         Job::Skip(outcome) => return Ok(outcome),
         Job::Ready(ready) => ready,
     };
@@ -387,8 +455,17 @@ enum Measured {
     },
 }
 
-fn read_job(library: &Library, id: i64) -> Result<Job, HostError> {
-    let stored = Stored::read(library, id)?;
+fn read_job(library: &Library, id: i64, forced: bool) -> Result<Job, HostError> {
+    let stored = if forced {
+        Stored {
+            grid: false,
+            wave: false,
+            key: false,
+            loudness: false,
+        }
+    } else {
+        Stored::read(library, id)?
+    };
     if stored.complete() {
         return Ok(Job::Skip(Outcome::Unchanged));
     }

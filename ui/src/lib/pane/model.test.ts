@@ -1,0 +1,130 @@
+import {
+  camelotOrder,
+  folderHolds,
+  moveKeys,
+  nextSort,
+  nextUp,
+  sortRows,
+  totals,
+  visibleTree,
+  type NodeView,
+  type Row,
+} from "./model.ts";
+
+function same(actual: unknown, expected: unknown, name = "") {
+  const a = JSON.stringify(actual);
+  const b = JSON.stringify(expected);
+  if (a !== b) throw new Error(`${name} expected ${b}, got ${a}`);
+}
+
+function ok(value: boolean, name = "") {
+  if (!value) throw new Error(`${name} failed`);
+}
+
+function node(id: number, parentId: number | null, name: string, kind: NodeView["kind"] = "playlist"): NodeView {
+  return {
+    id,
+    parentId,
+    kind,
+    name,
+    notes: "",
+    colour: null,
+    locked: false,
+    query: null,
+    tracks: 0,
+    seconds: 0,
+    played: 0,
+  };
+}
+
+function row(id: number, extra: Partial<Row> = {}): Row {
+  return {
+    id,
+    title: `T${id}`,
+    artist: "",
+    album: "",
+    genre: "",
+    year: null,
+    label: "",
+    comment: "",
+    rating: 0,
+    colour: null,
+    musicalKey: null,
+    bpm: null,
+    durationSeconds: 60,
+    played: false,
+    playCount: 0,
+    lastPlayedMs: null,
+    addedMs: null,
+    analysis: "done",
+    missing: false,
+    ...extra,
+  };
+}
+
+const tree = [
+  node(1, null, "Sets", "folder"),
+  node(2, 1, "Club", "folder"),
+  node(3, 2, "Friday warmup"),
+  node(4, 1, "Saturday"),
+  node(5, null, "Inbox"),
+];
+
+// A closed folder hides its children; an open one shows them one level deeper.
+same(
+  visibleTree(tree, new Set(), "").map((item) => item.node.id),
+  [1, 5],
+);
+same(
+  visibleTree(tree, new Set([1]), "").map((item) => [item.node.id, item.depth]),
+  [
+    [1, 0],
+    [2, 1],
+    [4, 1],
+    [5, 0],
+  ],
+);
+
+// A search keeps the folders above a match open and drops what does not match.
+const found = visibleTree(tree, new Set(), "warm");
+same(
+  found.map((item) => item.node.id),
+  [1, 2, 3],
+);
+same(found[2].match, [7, 11]);
+same(found[0].match, null);
+
+// Sorting keeps empty values last and ties in list order.
+const rows = [row(1, { bpm: 128 }), row(2, { bpm: null }), row(3, { bpm: 120 }), row(4, { bpm: 128 })];
+same(
+  sortRows(rows, { column: "bpm", descending: false }).map((item) => item.id),
+  [3, 1, 4, 2],
+);
+same(
+  sortRows(rows, { column: "bpm", descending: true }).map((item) => item.id),
+  [1, 4, 3, 2],
+);
+same(sortRows(rows, null).map((item) => item.id), [1, 2, 3, 4]);
+same(nextSort(null, "bpm"), { column: "bpm", descending: false });
+same(nextSort({ column: "bpm", descending: false }, "bpm"), { column: "bpm", descending: true });
+same(nextSort({ column: "bpm", descending: true }, "bpm"), null);
+ok((camelotOrder("2A") as number) < (camelotOrder("10A") as number));
+
+// The next track comes after what is on a deck and skips what was played.
+const set = [row(1, { played: true }), row(2), row(3, { played: true }), row(4), row(5, { missing: true }), row(6)];
+same(nextUp(set, [null, null]), 1);
+same(nextUp(set, [2, null]), 3);
+same(nextUp(set, [4, 2]), 5);
+same(nextUp(set, [6, null]), null);
+
+const sum = totals([row(1, { played: true }), row(2), row(3, { durationSeconds: null })]);
+same(sum, { count: 3, seconds: 120, left: 2, leftSeconds: 60 });
+
+// Dropping two rows below the row they were dropped on keeps them together.
+same(moveKeys(["a", "b", "c", "d", "e"], ["a", "c"], 4), ["b", "d", "a", "c", "e"]);
+same(moveKeys(["a", "b", "c"], ["c"], 0), ["c", "a", "b"]);
+
+ok(folderHolds("C:\\Music\\New", "c:/music/new/a/b.mp3"));
+ok(!folderHolds("C:\\Music\\New", "C:\\Music\\Newer\\b.mp3"));
+
+console.log("model ok");

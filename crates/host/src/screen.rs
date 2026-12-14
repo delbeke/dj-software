@@ -3,7 +3,12 @@
 //! The screen does not open the database. It asks this process. The bind
 //! address has to be a loopback address, so a page on another machine cannot
 //! read the library. Creating a playlist, and adding or removing a track,
-//! are writes on this same port.
+//! are writes on this same port. The library pane's reads and writes are in
+//! [`crate::pane`].
+//!
+//! The thread that sends deck state to the window also watches what is heard
+//! on the main output. A track heard for `library.played_after_seconds` from
+//! the config file is marked played and logged in this run's session.
 
 use std::fs::File;
 use std::io::{Read, Write};
@@ -23,6 +28,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::analysis::Batch;
 use crate::booth::{Output as DeckOutput, Prepared, Stage};
+use crate::config::{config_path, Config};
+use crate::played::{crossfader_gain, DeckSample, PlayWatch};
 use crate::library::{database_path, engine_grid, memory_frames};
 use crate::midi::connect_first;
 use crate::output::Directed;
@@ -34,6 +41,7 @@ pub const DEFAULT_PORT: u16 = 47321;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ScreenOptions {
     pub db: PathBuf,
+    pub config: PathBuf,
     pub port: u16,
     pub device: Option<String>,
     pub midi: bool,
@@ -48,6 +56,7 @@ struct Gate {
 }
 
 pub fn serve(options: &ScreenOptions) -> Result<(), HostError> {
+    let config = Config::load(&options.config)?;
     let bind = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), options.port);
     let library = Arc::new(Mutex::new(
         Library::open(&options.db).map_err(library_error)?,
@@ -74,7 +83,9 @@ pub fn serve(options: &ScreenOptions) -> Result<(), HostError> {
         let stage = Arc::clone(&stage);
         let clients = Arc::clone(&clients);
         let stop = Arc::clone(&stop);
-        thread::spawn(move || publish_loop(stage, clients, stop))
+        let library = Arc::clone(&library);
+        let threshold = config.library.played_after_seconds;
+        thread::spawn(move || publish_loop(stage, clients, stop, library, threshold))
     };
     let listener = TcpListener::bind(bind).map_err(|err| HostError::Library(err.to_string()))?;
     listener
@@ -123,6 +134,7 @@ pub fn serve(options: &ScreenOptions) -> Result<(), HostError> {
 
 pub fn parse_screen(args: &[String]) -> Result<ScreenOptions, HostError> {
     let mut db = None;
+    let mut config = None;
     let mut port = DEFAULT_PORT;
     let mut device = None;
     let mut midi = true;
@@ -131,6 +143,9 @@ pub fn parse_screen(args: &[String]) -> Result<ScreenOptions, HostError> {
         match arg.as_str() {
             "--db" => {
                 db = Some(PathBuf::from(next_value(&mut rest, "--db")?));
+            }
+            "--config" => {
+                config = Some(PathBuf::from(next_value(&mut rest, "--config")?));
             }
             "--port" => {
                 let text = next_value(&mut rest, "--port")?;
@@ -147,6 +162,7 @@ pub fn parse_screen(args: &[String]) -> Result<ScreenOptions, HostError> {
     }
     Ok(ScreenOptions {
         db: database_path(db),
+        config: config_path(config),
         port,
         device,
         midi,
@@ -176,11 +192,19 @@ fn session(mut stream: TcpStream, library: Arc<Mutex<Library>>, gate: Option<Gat
         return;
     }
     let reply = match request_method(&request) {
-        Some("POST") | Some("DELETE") => write_catalogue(&library, gate.as_ref(), &request, &body),
-        _ => match library.lock() {
-            Ok(library) => respond(&library, &request),
-            Err(_) => Reply::text(500, "Internal Server Error", "catalogue lock"),
-        },
+        Some("POST") | Some("DELETE") | Some("PATCH") => {
+            write_catalogue(&library, gate.as_ref(), &request, &body)
+        }
+        _ => {
+            let analysis = gate
+                .as_ref()
+                .map(|gate| gate.batch.view())
+                .unwrap_or_default();
+            match library.lock() {
+                Ok(library) => respond_with(&library, &analysis, &request),
+                Err(_) => Reply::text(500, "Internal Server Error", "catalogue lock"),
+            }
+        }
     };
     let _ = write_reply(&mut stream, &reply);
 }
@@ -195,10 +219,11 @@ fn read_message(stream: &mut TcpStream) -> Option<(String, Vec<u8>)> {
                 buf.push(byte[0]);
                 if buf.ends_with(b"\r\n\r\n") {
                     let head = String::from_utf8(buf).ok()?;
+                    // A file list for an import can be long.
                     let length = header(&head, "content-length")
                         .and_then(|text| text.parse::<usize>().ok())
                         .unwrap_or(0)
-                        .min(8192);
+                        .min(4 << 20);
                     let mut body = vec![0u8; length];
                     if length > 0 && stream.read_exact(&mut body).is_err() {
                         return None;
@@ -264,14 +289,47 @@ fn accept_live(mut stream: TcpStream, request: &str, clients: &Mutex<Vec<Client>
     }
 }
 
-fn publish_loop(stage: Arc<Stage>, clients: Arc<Mutex<Vec<Client>>>, stop: Arc<AtomicBool>) {
+fn publish_loop(
+    stage: Arc<Stage>,
+    clients: Arc<Mutex<Vec<Client>>>,
+    stop: Arc<AtomicBool>,
+    library: Arc<Mutex<Library>>,
+    played_after: f64,
+) {
+    let mut watch = PlayWatch::new(played_after, 2);
+    let mut session = None;
+    let mut last = Instant::now();
     while !stop.load(Ordering::Acquire) {
         stage.drain();
-        let body = serde_json::to_string(&stage.snapshot()).unwrap_or_else(|_| "{}".into());
+        let now = Instant::now();
+        let elapsed = now.duration_since(last).as_secs_f64();
+        last = now;
+        let crossfader = stage.crossfader();
+        let samples: Vec<DeckSample> = (0..2)
+            .map(|deck| {
+                let track = stage.track(deck);
+                DeckSample {
+                    track: (track >= 0).then_some(track),
+                    playing: stage.playing(deck as u8),
+                    gain: stage.gain(deck as u8) * crossfader_gain(deck, crossfader),
+                }
+            })
+            .collect();
+        for (deck, track) in watch.tick(elapsed, &samples) {
+            log_play(&library, &mut session, deck, track);
+        }
+        let mut live = serde_json::to_value(stage.snapshot()).unwrap_or_default();
+        if let Some(object) = live.as_object_mut() {
+            object.insert("catalogue".into(), crate::pane::catalogue_revision().into());
+        }
+        let body = live.to_string();
         if let Ok(mut clients) = clients.lock() {
             clients.retain_mut(|client| client.pump() && client.send_text(&body));
         }
         thread::sleep(Duration::from_millis(16));
+    }
+    if let (Some(id), Ok(mut library)) = (session, library.lock()) {
+        let _ = library.end_session(id, now_ms());
     }
 }
 
@@ -307,13 +365,22 @@ fn write_catalogue(
             ),
         };
     }
+    let method = request_method(request).unwrap_or("");
+    if let Some(reply) = crate::pane::write(library, gate.map(|gate| &gate.batch), method, path, body)
+    {
+        return cors(reply, origin);
+    }
     let Ok(mut library) = library.lock() else {
         return cors(
             Reply::text(500, "Internal Server Error", "catalogue lock"),
             origin,
         );
     };
-    cors(edit_playlist(&mut library, request, body), origin)
+    let reply = edit_playlist(&mut library, request, body);
+    if reply.status < 300 {
+        crate::pane::catalogue_changed();
+    }
+    cors(reply, origin)
 }
 
 fn load_deck(library: &Mutex<Library>, gate: &Gate, request: &str, body: &[u8]) -> Reply {
@@ -408,6 +475,49 @@ fn load_deck(library: &Mutex<Library>, gate: &Gate, request: &str, body: &[u8]) 
             );
         }
         thread::sleep(Duration::from_millis(1));
+    }
+}
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .and_then(|elapsed| i64::try_from(elapsed.as_millis()).ok())
+        .unwrap_or(0)
+}
+
+/// Mark the track played and log it. The session starts with the first play
+/// of this run. A session deleted from the history while the host runs is
+/// replaced by a new one.
+fn log_play(library: &Mutex<Library>, session: &mut Option<i64>, deck: usize, track: i64) {
+    let Ok(mut library) = library.lock() else {
+        return;
+    };
+    for _ in 0..2 {
+        let id = match *session {
+            Some(id) => id,
+            None => match library.start_session(now_ms()) {
+                Ok(id) => {
+                    *session = Some(id);
+                    id
+                }
+                Err(err) => {
+                    eprintln!("history: {err}");
+                    return;
+                }
+            },
+        };
+        match library.record_play(id, track, u8::try_from(deck).ok(), now_ms()) {
+            Ok(_) => {
+                crate::pane::catalogue_changed();
+                return;
+            }
+            Err(LibraryError::UnknownSession(_)) => *session = None,
+            Err(err) => {
+                eprintln!("history: {err}");
+                return;
+            }
+        }
     }
 }
 
@@ -640,16 +750,16 @@ fn remember(
     }
 }
 
-struct Reply {
-    status: u16,
+pub(crate) struct Reply {
+    pub(crate) status: u16,
     reason: &'static str,
     content_type: &'static str,
-    body: Vec<u8>,
+    pub(crate) body: Vec<u8>,
     cors: Option<String>,
 }
 
 impl Reply {
-    fn json(status: u16, reason: &'static str, body: Vec<u8>, cors: Option<String>) -> Self {
+    pub(crate) fn json(status: u16, reason: &'static str, body: Vec<u8>, cors: Option<String>) -> Self {
         Self {
             status,
             reason,
@@ -659,7 +769,7 @@ impl Reply {
         }
     }
 
-    fn text(status: u16, reason: &'static str, message: &str) -> Self {
+    pub(crate) fn text(status: u16, reason: &'static str, message: &str) -> Self {
         let body = serde_json::json!({ "error": message })
             .to_string()
             .into_bytes();
@@ -677,7 +787,12 @@ impl Reply {
     }
 }
 
+#[cfg(test)]
 fn respond(library: &Library, request: &str) -> Reply {
+    respond_with(library, &crate::pane::AnalysisView::default(), request)
+}
+
+fn respond_with(library: &Library, analysis: &crate::pane::AnalysisView, request: &str) -> Reply {
     let Some(first) = request.lines().next() else {
         return Reply::text(400, "Bad Request", "empty request");
     };
@@ -711,7 +826,7 @@ fn respond(library: &Library, request: &str) -> Reply {
         );
     }
     let (path, query) = target.split_once('?').unwrap_or((target, ""));
-    match route(library, path, query) {
+    match route(library, analysis, path, query) {
         Err(reply) if reply.status == 403 => reply,
         Ok(reply) | Err(reply) => Reply {
             cors: origin,
@@ -720,7 +835,16 @@ fn respond(library: &Library, request: &str) -> Reply {
     }
 }
 
-fn route(library: &Library, path: &str, query: &str) -> Result<Reply, Reply> {
+fn route(
+    library: &Library,
+    analysis: &crate::pane::AnalysisView,
+    path: &str,
+    query: &str,
+) -> Result<Reply, Reply> {
+    let parsed = parse_query(query).map_err(|err| Reply::text(400, "Bad Request", err))?;
+    if let Some(reply) = crate::pane::read(library, analysis, path, &parsed, query) {
+        return Ok(reply);
+    }
     if path == "/api/tracks" {
         let query = parse_query(query).map_err(|err| Reply::text(400, "Bad Request", err))?;
         let hits = library
@@ -903,7 +1027,7 @@ fn add_member(library: &mut Library, playlist_id: i64, body: &[u8]) -> Reply {
     }
 }
 
-fn json_body(status: u16, reason: &'static str, value: &serde_json::Value) -> Reply {
+pub(crate) fn json_body(status: u16, reason: &'static str, value: &serde_json::Value) -> Reply {
     match serde_json::to_vec(value) {
         Ok(body) => Reply::json(status, reason, body, None),
         Err(err) => Reply::text(500, "Internal Server Error", &err.to_string()),
@@ -940,11 +1064,15 @@ fn track_view(library: &Library, id: i64) -> Result<TrackView, Reply> {
     let loops = library
         .loops(id)
         .map_err(|err| Reply::text(500, "Internal Server Error", &err.to_string()))?;
+    let colour = library
+        .colour(id)
+        .map_err(|err| Reply::text(500, "Internal Server Error", &err.to_string()))?;
     Ok(TrackView {
         id: track.id,
         title: track.title,
         artist: track.artist,
         album: track.album,
+        colour,
         musical_key: track.musical_key,
         bpm,
         origin_frame,
@@ -982,6 +1110,8 @@ fn parse_query(query: &str) -> Result<Query, &'static str> {
     let mut musical_key = None;
     let mut min_bpm = None;
     let mut max_bpm = None;
+    let mut genre = None;
+    let mut played = None;
     if query.is_empty() {
         return Ok(Query::default());
     }
@@ -996,6 +1126,15 @@ fn parse_query(query: &str) -> Result<Query, &'static str> {
             "key" => musical_key = blank_key(&value),
             "minBpm" | "min_bpm" => min_bpm = optional_bpm(&value)?,
             "maxBpm" | "max_bpm" => max_bpm = optional_bpm(&value)?,
+            "genre" => genre = blank_key(&value),
+            "played" => {
+                played = match value.as_str() {
+                    "true" => Some(true),
+                    "false" => Some(false),
+                    "" => None,
+                    _ => return Err("played is true or false"),
+                }
+            }
             _ => {}
         }
     }
@@ -1004,6 +1143,8 @@ fn parse_query(query: &str) -> Result<Query, &'static str> {
         musical_key,
         min_bpm,
         max_bpm,
+        genre,
+        played,
     })
 }
 
@@ -1108,7 +1249,7 @@ fn write_reply(stream: &mut TcpStream, reply: &Reply) -> std::io::Result<()> {
         head.push_str("Access-Control-Allow-Origin: ");
         head.push_str(origin);
         head.push_str(
-            "\r\nAccess-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nVary: Origin\r\n",
+            "\r\nAccess-Control-Allow-Methods: GET, POST, PATCH, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nVary: Origin\r\n",
         );
     }
     head.push_str("\r\n");
@@ -1150,6 +1291,7 @@ struct TrackView {
     title: String,
     artist: String,
     album: String,
+    colour: Option<String>,
     musical_key: Option<String>,
     bpm: Option<f64>,
     origin_frame: Option<f64>,
@@ -1474,29 +1616,16 @@ mod tests {
         );
         assert_eq!(listed.status, 200);
         let listed: Vec<serde_json::Value> = serde_json::from_slice(&listed.body).unwrap();
-        assert_eq!(
-            listed.len(),
-            2,
-            "adding a track twice does not duplicate it"
-        );
+        assert_eq!(listed.len(), 3, "a playlist can hold a track twice");
         assert_eq!(listed[0]["id"], second);
         assert_eq!(listed[0]["title"], "Two");
         assert_eq!(listed[1]["id"], first);
         assert_eq!(listed[1]["bpm"], 128.0);
-        let mut keys: Vec<_> = listed[1].as_object().unwrap().keys().cloned().collect();
-        keys.sort();
-        assert_eq!(
-            keys,
-            [
-                "album",
-                "artist",
-                "bpm",
-                "durationSeconds",
-                "id",
-                "musicalKey",
-                "title"
-            ]
-        );
+        assert_eq!(listed[2]["id"], second);
+        assert_ne!(listed[0]["entryId"], listed[2]["entryId"]);
+        for key in ["album", "artist", "bpm", "durationSeconds", "id", "musicalKey", "title", "played", "analysis"] {
+            assert!(listed[1].get(key).is_some(), "row has {key}");
+        }
 
         let removed = {
             let mut library = library.lock().unwrap();
@@ -1589,7 +1718,7 @@ mod tests {
         );
         assert!(options.starts_with("HTTP/1.1 204"), "{options}");
         assert!(
-            options.contains("Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS"),
+            options.contains("Access-Control-Allow-Methods: GET, POST, PATCH, DELETE, OPTIONS"),
             "{options}"
         );
         let live = br#"{"name":"Live"}"#;
@@ -1825,15 +1954,16 @@ mod tests {
         };
         let clients = Arc::new(Mutex::new(Vec::new()));
         let paths = Arc::new(Mutex::new([None, None]));
+        let library = Arc::new(Mutex::new(Library::open(&db).unwrap()));
         let publishing = {
             let stage = Arc::clone(&stage);
             let clients = Arc::clone(&clients);
             let stop = Arc::clone(&stop);
-            thread::spawn(move || publish_loop(stage, clients, stop))
+            let library = Arc::clone(&library);
+            thread::spawn(move || publish_loop(stage, clients, stop, library, 30.0))
         };
         let listener = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0))).unwrap();
         let address = listener.local_addr().unwrap();
-        let library = Arc::new(Mutex::new(Library::open(&db).unwrap()));
         let accepting = {
             let library = Arc::clone(&library);
             let gate = Gate {

@@ -2,6 +2,7 @@
   import { onMount } from "svelte";
   import type { DeckLive, LoadedTrack } from "./api";
   import { drawnAt, follow, type Glide, type Motion } from "./motion";
+  import { drag } from "./pane/drag.svelte";
   import { attachWaveform } from "./waveform";
 
   type Stamp = DeckLive & { receivedAt: number };
@@ -15,6 +16,7 @@
   let detail = $state<ReturnType<typeof attachWaveform> | null>(null);
 
   const view = $derived(track?.view ?? null);
+  const dropHere = $derived(drag.active && drag.target?.kind === "deck" && drag.target.deck === index);
   let shown = $state(0);
   let head: Glide | null = null;
   let ghostHead: Glide | null = null;
@@ -94,8 +96,8 @@
   });
 </script>
 
-<section class="deck" aria-label="Deck {index + 1}">
-  <div class="facts">
+<section class="deck" class:drop-deck={dropHere} aria-label="Deck {index + 1}" data-deck={index}>
+  <div class="facts" class:coloured={!!view?.colour} style:--track-colour={view?.colour ?? undefined}>
     {#if view}
       <div class="title">{view.title || "Untitled"}</div>
       <div class="artist">{view.artist}</div>
