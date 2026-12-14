@@ -188,7 +188,7 @@ The catalogue and the waveform already know a memory cue and a saved loop. The d
 - [x] Each mark kind has its own colour: the main cue is amber with a head at both edges, pads are blue flags along the top, memory cues are red flags along the bottom, and a loop is green. Pads and memory cues show their number
 - [ ] Loading another track on a deck writes back the cues of the track it replaces
 - [x] Hot loops: shift and an empty pad while a loop is on stores that loop on the pad, and the pad jumps to its in point with the loop on. A roll is a hold, so a pad set during one stores a plain cue. The catalogue keeps the out point, loading does not arm it, and the waves draw it as a blue bar from the pad to its out point
-- [ ] Hot loops checked on a plugged-in FLX4
+- [x] Hot loops checked on a plugged-in FLX4
 
 ## 15. Catalogue follow-ups
 
