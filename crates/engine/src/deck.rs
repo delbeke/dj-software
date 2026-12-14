@@ -523,6 +523,18 @@ impl Deck {
         self.loop_region
     }
 
+    /// A loop in waiting for its loop out, in source frames.
+    ///
+    /// Once the loop is on this answers nothing: the in point is the loop's
+    /// start from then on.
+    pub fn pending_loop_in(&self) -> Option<f64> {
+        if self.loop_region.is_some() {
+            None
+        } else {
+            self.loop_in
+        }
+    }
+
     /// The loop to write back when playback stops.
     ///
     /// A roll is a hold, so this is the loop that was on before the press.

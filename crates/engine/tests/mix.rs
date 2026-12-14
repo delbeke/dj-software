@@ -263,6 +263,26 @@ fn quantized_loop_in_and_out_snap_to_the_nearest_beat() {
 }
 
 #[test]
+fn a_loop_in_waits_for_its_loop_out_then_becomes_the_loop_start() {
+    let rate = 48_000;
+    let mut deck = Deck::new();
+    deck.load(tone(440.0, rate, rate * 4));
+    deck.set_grid(Some(grid(120.0)));
+    assert_eq!(deck.pending_loop_in(), None);
+    deck.seek_frames(23_000.0);
+    deck.apply(Command::LoopIn);
+    assert_eq!(deck.pending_loop_in(), Some(24_000.0));
+    assert_eq!(deck.loop_region(), None);
+    deck.seek_frames(49_000.0);
+    deck.apply(Command::LoopOut);
+    assert_eq!(deck.pending_loop_in(), None);
+    assert_eq!(deck.loop_region(), Some((24_000.0, 48_000.0)));
+    deck.apply(Command::ClearLoop);
+    assert_eq!(deck.pending_loop_in(), None);
+    assert_eq!(deck.loop_region(), None);
+}
+
+#[test]
 fn playback_stops_at_the_end_of_the_track() {
     let rate = 48_000;
     let mut deck = Deck::new();

@@ -4,7 +4,7 @@
   import { drawnAt, follow, type Glide, type Motion } from "./motion";
   import { heardBpm, tempoPercent } from "./tempo";
   import { drag } from "./pane/drag.svelte";
-  import { attachWaveform } from "./waveform";
+  import { attachWaveform, liveLoop, loopKey } from "./waveform";
 
   type Stamp = DeckLive & { receivedAt: number };
 
@@ -25,6 +25,8 @@
     if (view && live && live.trackId === view.id && live.cues) return live.cues;
     return view?.cues ?? [];
   });
+  const deckLoop = $derived(liveLoop(live, view?.id ?? null));
+  const deckLoopKey = $derived(loopKey(deckLoop));
   const tempo = $derived(live?.tempo ?? 1);
   const bpm = $derived(heardBpm(view?.bpm ?? null, tempo));
   const percent = $derived(tempoPercent(tempo));
@@ -104,6 +106,13 @@
     const marks = untrack(() => cues);
     overview?.marks(marks);
     detail?.marks(marks);
+  });
+
+  $effect(() => {
+    deckLoopKey;
+    const next = untrack(() => deckLoop);
+    overview?.loop(next);
+    detail?.loop(next);
   });
 
   onMount(() => {

@@ -60,6 +60,8 @@ pub struct Stage {
     loop_on: [AtomicU8; DECKS],
     loop_start: [AtomicU64; DECKS],
     loop_end: [AtomicU64; DECKS],
+    loop_in_on: [AtomicU8; DECKS],
+    loop_in: [AtomicU64; DECKS],
     slip_on: [AtomicU8; DECKS],
     slip_position: [AtomicU64; DECKS],
     firing_on: [AtomicU8; DECKS],
@@ -88,6 +90,8 @@ impl Stage {
             loop_on: std::array::from_fn(|_| AtomicU8::new(0)),
             loop_start: std::array::from_fn(|_| AtomicU64::new(0)),
             loop_end: std::array::from_fn(|_| AtomicU64::new(0)),
+            loop_in_on: std::array::from_fn(|_| AtomicU8::new(0)),
+            loop_in: std::array::from_fn(|_| AtomicU64::new(0)),
             slip_on: std::array::from_fn(|_| AtomicU8::new(0)),
             slip_position: std::array::from_fn(|_| AtomicU64::new(0)),
             firing_on: std::array::from_fn(|_| AtomicU8::new(0)),
@@ -207,6 +211,12 @@ impl Stage {
             } else {
                 self.loop_on[index].store(0, Ordering::Relaxed);
             }
+            if let Some(start) = deck.pending_loop_in() {
+                self.loop_in_on[index].store(1, Ordering::Relaxed);
+                self.loop_in[index].store(start.to_bits(), Ordering::Relaxed);
+            } else {
+                self.loop_in_on[index].store(0, Ordering::Relaxed);
+            }
             if let Some(slip) = deck.slip_position() {
                 self.slip_on[index].store(1, Ordering::Relaxed);
                 self.slip_position[index].store(slip.to_bits(), Ordering::Relaxed);
@@ -242,6 +252,8 @@ impl Stage {
                     .then(|| f64::from_bits(self.loop_start[index].load(Ordering::Relaxed))),
                 loop_end: looped
                     .then(|| f64::from_bits(self.loop_end[index].load(Ordering::Relaxed))),
+                loop_in: (self.loop_in_on[index].load(Ordering::Relaxed) == 1)
+                    .then(|| f64::from_bits(self.loop_in[index].load(Ordering::Relaxed))),
                 slip_position: slipping
                     .then(|| f64::from_bits(self.slip_position[index].load(Ordering::Relaxed))),
                 firing_cue: (self.firing_on[index].load(Ordering::Relaxed) == 1)
@@ -669,6 +681,48 @@ mod tests {
         assert!(shot.decks[1].slip_position.is_none());
         assert!(shot.decks[0].firing_cue.is_none());
         assert!(shot.decks[1].firing_cue.is_none());
+    }
+
+    #[test]
+    fn a_loop_in_is_published_until_the_loop_out_turns_it_into_the_loop() {
+        let stage = Stage::new();
+        stage.set_output_rate(48_000);
+        let mut engine = Engine::new(48_000);
+        let (mut producer, mut consumer) = RingBuffer::<Directed>::new(16);
+        stage.offer(
+            0,
+            Prepared {
+                track_id: 4,
+                audio: Audio::from_frames(48_000, vec![[0.0, 0.0]; 48_000 * 8]),
+                grid: Some(BeatGrid {
+                    bpm: 120.0,
+                    origin: 0.0,
+                }),
+                main: None,
+                hot: [None; 8],
+                memory: [None; MEMORY_CUES],
+                ticket: current_ticket(),
+            },
+        );
+        let mut data = vec![0.0f32; 64];
+        service(&mut engine, &stage, &mut consumer, &mut data, 2);
+        for command in [Command::SeekFrames(24_000.0), Command::LoopIn] {
+            producer.push(Directed { deck: 0, command }).unwrap();
+        }
+        service(&mut engine, &stage, &mut consumer, &mut data, 2);
+        let deck = &stage.snapshot().decks[0];
+        assert_eq!(deck.loop_in, Some(24_000.0));
+        assert!(deck.loop_start.is_none() && deck.loop_end.is_none());
+
+        for command in [Command::SeekFrames(48_000.0), Command::LoopOut] {
+            producer.push(Directed { deck: 0, command }).unwrap();
+        }
+        service(&mut engine, &stage, &mut consumer, &mut data, 2);
+        let deck = &stage.snapshot().decks[0];
+        assert!(deck.loop_in.is_none());
+        assert_eq!(deck.loop_start, Some(24_000.0));
+        assert_eq!(deck.loop_end, Some(48_000.0));
+        assert!(stage.snapshot().decks[1].loop_in.is_none());
     }
 
     #[test]

@@ -19,6 +19,9 @@ pub const PROTOCOL_VERSION: u32 = 1;
 /// same frames. It is absent otherwise. The screen moves it with `speed` and
 /// does not wrap it inside the loop the audible head is held in.
 ///
+/// `loop_in` is a loop in that is waiting for its loop out, in the same
+/// frames. It is absent once the loop is on, and `loop_start` holds it then.
+///
 /// `firing_cue` is the stored cue on this deck that will start the armed
 /// deck, in the same frames. It is absent unless this deck is the leader and
 /// a cue is still ahead. The screen marks that frame.
@@ -42,6 +45,7 @@ pub struct DeckState {
     pub tempo: f64,
     pub loop_start: Option<f64>,
     pub loop_end: Option<f64>,
+    pub loop_in: Option<f64>,
     pub slip_position: Option<f64>,
     pub firing_cue: Option<f64>,
     pub cues: Vec<CuePoint>,
