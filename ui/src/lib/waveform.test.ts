@@ -1,4 +1,5 @@
-import { sliceWindow } from "./waveform.ts";
+import type { DeckLive } from "./api.ts";
+import { liveLoop, loopKey, NO_LOOP, sliceWindow } from "./waveform.ts";
 
 function check(name: string, ok: boolean) {
   if (!ok) throw new Error(name);
@@ -50,4 +51,43 @@ check(
     whole.sampleSpan === 1 &&
     whole.origin === 0 &&
     whole.span === 1,
+);
+
+function deckWith(fields: Partial<DeckLive>): DeckLive {
+  return {
+    trackId: 7,
+    position: 0,
+    speed: 0,
+    playing: false,
+    sampleRate: 48_000,
+    duration: 480_000,
+    loopStart: null,
+    loopEnd: null,
+    slipPosition: null,
+    firingCue: null,
+    ...fields,
+  };
+}
+
+const looping = liveLoop(deckWith({ loopStart: 24_000, loopEnd: 48_000 }), 7);
+check(
+  "the deck's loop is drawn for its own track",
+  looping.active?.startFrame === 24_000 && looping.active?.endFrame === 48_000,
+);
+check(
+  "another track on the deck draws no loop",
+  liveLoop(deckWith({ loopStart: 24_000, loopEnd: 48_000 }), 8) === NO_LOOP,
+);
+check("a deck with no state draws no loop", liveLoop(null, 7) === NO_LOOP);
+const waiting = liveLoop(deckWith({ loopIn: 24_000 }), 7);
+check("a loop in waits for its out", waiting.active === null && waiting.pending === 24_000);
+check(
+  "an older host without loopIn draws no waiting in point",
+  liveLoop(deckWith({}), 7).pending === null,
+);
+check(
+  "the key changes when the loop moves and stays when it does not",
+  loopKey(looping) === loopKey(liveLoop(deckWith({ loopStart: 24_000, loopEnd: 48_000 }), 7)) &&
+    loopKey(looping) !== loopKey(liveLoop(deckWith({ loopStart: 24_000, loopEnd: 36_000 }), 7)) &&
+    loopKey(waiting) !== loopKey(NO_LOOP),
 );

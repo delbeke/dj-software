@@ -86,6 +86,8 @@ The read wraps and the join crossfades. Loop in, loop out, and loop exit are on 
 - [x] Beat jump
 - [x] Loop in, loop out, and loop exit on the FLX4
 - [x] The overview draws the loop, and the zoomed wave draws the slip ghost
+- [x] Both waves draw the loop the deck is in as soon as it is set, and a loop in waiting for its out grows to the playhead
+- [ ] The live loop checked with loop in, loop out, beat loop, halve, and double on a plugged-in FLX4
 
 ## 7. Sync
 

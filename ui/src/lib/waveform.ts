@@ -1,4 +1,4 @@
-import type { CueMark, LoopMark } from "./api";
+import type { CueMark, DeckLive, LoopMark } from "./api";
 import { FLAG_FONT, glsl, layered, layoutTags, MARK, paintTags } from "./marks.ts";
 
 export type Wave = {
@@ -10,6 +10,32 @@ export type Wave = {
   cues: CueMark[];
   loops: LoopMark[];
 };
+
+/** The loop the deck is in now, and a loop in still waiting for its loop out.
+ * Both in source frames. */
+export type LiveLoop = {
+  active: LoopMark | null;
+  pending: number | null;
+};
+
+export const NO_LOOP: LiveLoop = { active: null, pending: null };
+
+/** What the deck says about its loop, for the track the screen shows. A deck
+ * that holds another track has nothing to say about this one. */
+export function liveLoop(state: DeckLive | null, trackId: number | null): LiveLoop {
+  if (!state || trackId == null || state.trackId !== trackId) return NO_LOOP;
+  const active =
+    state.loopStart != null && state.loopEnd != null && state.loopEnd > state.loopStart
+      ? { startFrame: state.loopStart, endFrame: state.loopEnd }
+      : null;
+  const pending = active ? null : (state.loopIn ?? null);
+  return { active, pending };
+}
+
+export function loopKey(loop: LiveLoop): string {
+  const active = loop.active ? `${loop.active.startFrame}-${loop.active.endFrame}` : "";
+  return `${active}|${loop.pending ?? ""}`;
+}
 
 const MAX_CUES = 24;
 const MAX_LOOPS = 4;
@@ -36,6 +62,11 @@ uniform int cueCount;
 uniform float loopStart[4];
 uniform float loopEnd[4];
 uniform int loopCount;
+uniform float activeOn;
+uniform float activeStart;
+uniform float activeEnd;
+uniform float pendingOn;
+uniform float pendingIn;
 uniform float playhead;
 uniform float ghost;
 uniform float firing;
@@ -73,6 +104,20 @@ void main() {
       shade += vec3(0.03, 0.07, 0.02) * onTrack * (1.0 - inMargin);
     }
   }
+  // The loop the deck is in: the wave takes a green cast, and the bands above
+  // and below the wave turn into a green bar from the in point to the out.
+  if (activeOn > 0.5 && uv.x >= activeStart && uv.x <= activeEnd) {
+    shade = mix(shade, ${glsl(MARK.loop)}, onTrack * mix(0.14, 0.38, inMargin));
+  }
+  // A loop in waiting for its out: the bands fill from the in point to the
+  // playhead, so the loop grows as the track plays.
+  if (pendingOn > 0.5 && playhead >= 0.0) {
+    float grownFrom = min(pendingIn, playhead);
+    float grownTo = max(pendingIn, playhead);
+    if (uv.x >= grownFrom && uv.x <= grownTo) {
+      shade = mix(shade, ${glsl(MARK.loop)}, onTrack * inMargin * 0.22);
+    }
+  }
   if (beatEvery > 0.0) {
     float along = (uv.x - beatOrigin) / beatEvery;
     vec3 beatColor = vec3(0.62, 0.68, 0.76);
@@ -101,6 +146,14 @@ void main() {
     if (i >= loopCount) break;
     float edge = min(abs(uv.x - loopStart[i]), abs(uv.x - loopEnd[i]));
     shade = mix(shade, ${glsl(MARK.loop)}, smoothstep(px * 1.2, 0.0, edge) * 0.85);
+  }
+  if (activeOn > 0.5) {
+    float edge = min(abs(uv.x - activeStart), abs(uv.x - activeEnd));
+    shade = mix(shade, ${glsl(MARK.loop)}, smoothstep(px * 2.0, px * 0.6, edge));
+  }
+  if (pendingOn > 0.5) {
+    float edge = abs(uv.x - pendingIn);
+    shade = mix(shade, ${glsl(MARK.loop)}, smoothstep(px * 2.0, px * 0.6, edge));
   }
   // Uploaded memory first and main last, so the main cue is on top.
   for (int i = 0; i < 24; i++) {
@@ -149,6 +202,7 @@ export function attachWaveform(
     return {
       draw(_wave: Wave) {},
       marks(_cues: CueMark[]) {},
+      loop(_loop: LiveLoop) {},
       head(_fraction: number, _ghost = -1, _firing = -1) {},
       drop() {},
     };
@@ -183,6 +237,7 @@ export function attachWaveform(
     peak: new Uint8Array(),
     body: new Uint8Array(),
   };
+  let deckLoop: LiveLoop = NO_LOOP;
   let current: Wave = {
     peaks: new Uint8Array(),
     durationFrames: null,
@@ -265,6 +320,22 @@ export function attachWaveform(
     gl.uniform1fv(gl.getUniformLocation(program, "loopStart"), loopStart);
     gl.uniform1fv(gl.getUniformLocation(program, "loopEnd"), loopEnd);
     gl.uniform1i(gl.getUniformLocation(program, "loopCount"), loopCount);
+    const active = duration > 0 ? deckLoop.active : null;
+    gl.uniform1f(gl.getUniformLocation(program, "activeOn"), active ? 1 : 0);
+    gl.uniform1f(
+      gl.getUniformLocation(program, "activeStart"),
+      active ? intoView(active.startFrame / duration) : 0,
+    );
+    gl.uniform1f(
+      gl.getUniformLocation(program, "activeEnd"),
+      active ? intoView(active.endFrame / duration) : 0,
+    );
+    const pending = duration > 0 ? deckLoop.pending : null;
+    gl.uniform1f(gl.getUniformLocation(program, "pendingOn"), pending != null ? 1 : 0);
+    gl.uniform1f(
+      gl.getUniformLocation(program, "pendingIn"),
+      pending != null ? intoView(pending / duration) : 0,
+    );
     gl.uniform1i(gl.getUniformLocation(program, "wave"), 0);
     gl.uniform1f(gl.getUniformLocation(program, "sampleAt"), projected.sampleAt);
     gl.uniform1f(gl.getUniformLocation(program, "sampleSpan"), projected.sampleSpan);
@@ -357,6 +428,11 @@ export function attachWaveform(
     /** New cues for the same file: the picture stays, the marks move. */
     marks(cues: CueMark[]) {
       current = { ...current, cues };
+      paint();
+    },
+    /** The deck's own loop. Drawn over the stored loops of the track. */
+    loop(next: LiveLoop) {
+      deckLoop = next;
       paint();
     },
     head(fraction: number, ghostFraction = -1, firingFraction = -1) {

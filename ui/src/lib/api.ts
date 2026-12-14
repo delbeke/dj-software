@@ -158,6 +158,8 @@ export type DeckLive = {
   tempo?: number;
   loopStart: number | null;
   loopEnd: number | null;
+  /** A loop in waiting for its loop out. Absent once the loop is on. */
+  loopIn?: number | null;
   slipPosition: number | null;
   firingCue: number | null;
   /** Every cue the deck holds now: main, then pads, then memory cues. */
