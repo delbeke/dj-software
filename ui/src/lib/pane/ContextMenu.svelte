@@ -27,6 +27,7 @@
     onback = () => {},
     nested = false,
     keyboard = false,
+    flipX = 0,
   }: {
     items: MenuItem[];
     x: number;
@@ -35,13 +36,15 @@
     onback?: () => void;
     nested?: boolean;
     keyboard?: boolean;
+    /** For a submenu: the left edge of its item, so it can open to the left instead. */
+    flipX?: number;
   } = $props();
 
   let menu = $state<HTMLDivElement | null>(null);
   let left = $state(0);
   let top = $state(0);
   let active = $state(-1);
-  let openSub = $state<{ index: number; x: number; y: number; keyboard: boolean } | null>(null);
+  let openSub = $state<{ index: number; x: number; y: number; flipX: number; keyboard: boolean } | null>(null);
 
   async function place() {
     left = x;
@@ -50,7 +53,7 @@
     if (!menu) return;
     const box = menu.getBoundingClientRect();
     if (left + box.width > window.innerWidth - 4) {
-      left = nested ? Math.max(4, x - box.width - (menu.parentElement?.getBoundingClientRect().width ?? 0)) : window.innerWidth - box.width - 4;
+      left = nested ? Math.max(4, flipX - box.width) : window.innerWidth - box.width - 4;
     }
     if (top + box.height > window.innerHeight - 4) top = Math.max(4, window.innerHeight - box.height - 4);
   }
@@ -83,10 +86,11 @@
       openSub = null;
       return;
     }
-    const element = menu?.querySelectorAll<HTMLElement>(":scope > .item")[index];
+    // By data-index: separators are in `items` but are not buttons.
+    const element = menu?.querySelector<HTMLElement>(`:scope > .item[data-index="${index}"]`);
     const box = element?.getBoundingClientRect();
     if (!box) return;
-    openSub = { index, x: box.right - 2, y: box.top - 4, keyboard: byKey };
+    openSub = { index, x: box.right - 2, y: box.top - 4, flipX: box.left + 2, keyboard: byKey };
   }
 
   function choose(index: number) {
@@ -155,6 +159,7 @@
         class:danger={item.danger}
         class:active={index === active || openSub?.index === index}
         role="menuitem"
+        data-index={index}
         disabled={item.disabled}
         style:padding-left={item.indent ? `${12 + item.indent * 14}px` : undefined}
         onpointerenter={() => {
@@ -186,6 +191,7 @@
       items={parent.items}
       x={openSub.x}
       y={openSub.y}
+      flipX={openSub.flipX}
       nested
       keyboard={openSub.keyboard}
       onback={() => (openSub = null)}
