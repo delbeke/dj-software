@@ -8,7 +8,7 @@
 
 use std::path::Path;
 
-use crate::tags::read_tags;
+use crate::tags::{read_tags, FileFacts};
 use crate::{normalize_relative, Error, Library, Result, TrackDraft};
 
 /// What one scan did. A missing file drops its location and keeps the track.
@@ -64,25 +64,7 @@ impl Library {
                 Err(err) => return Err(err),
             };
             let existed = self.track_at(root_id, &relative)?.is_some();
-            let title = if facts.title.is_empty() {
-                path.file_stem()
-                    .and_then(|stem| stem.to_str())
-                    .unwrap_or("")
-                    .to_string()
-            } else {
-                facts.title
-            };
-            match self.import(
-                root_id,
-                &relative,
-                TrackDraft {
-                    title: &title,
-                    artist: &facts.artist,
-                    album: &facts.album,
-                    duration_frames: facts.duration_frames,
-                    sample_rate: facts.sample_rate,
-                },
-            ) {
+            match self.import_facts(root_id, &relative, &path, facts) {
                 Ok(_) => {
                     if existed {
                         report.updated += 1;
@@ -98,6 +80,45 @@ impl Library {
         }
         report.removed = self.forget_missing(root_id, &root)?;
         Ok(report)
+    }
+
+    /// Read one file's tags and attach it. `relative_path` is inside the root.
+    pub fn import_file(&mut self, root_id: i64, relative_path: &str) -> Result<i64> {
+        let root = self.root_path(root_id)?;
+        let relative = normalize_relative(relative_path)?;
+        let path = crate::joined(&root, &relative);
+        let facts = read_tags(&path)?;
+        self.import_facts(root_id, &relative, &path, facts)
+    }
+
+    /// A missing title falls back to the file name.
+    fn import_facts(
+        &mut self,
+        root_id: i64,
+        relative: &str,
+        path: &Path,
+        facts: FileFacts,
+    ) -> Result<i64> {
+        let title = if facts.title.is_empty() {
+            path.file_stem()
+                .and_then(|stem| stem.to_str())
+                .unwrap_or("")
+                .to_string()
+        } else {
+            facts.title
+        };
+        self.import_with(
+            root_id,
+            relative,
+            TrackDraft {
+                title: &title,
+                artist: &facts.artist,
+                album: &facts.album,
+                duration_frames: facts.duration_frames,
+                sample_rate: facts.sample_rate,
+            },
+            Some(&facts.extra),
+        )
     }
 
     /// Drop locations in this root whose file is gone.

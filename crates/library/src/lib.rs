@@ -7,12 +7,19 @@
 //! not open this. A caller hands it a location and, later, the frames the deck
 //! should jump to.
 
+mod edit;
 mod hash;
+mod history;
 mod scan;
 mod schema;
 mod tags;
+mod tree;
 
+pub use edit::TrackEdit;
+pub use history::{PlayHit, SessionSummary};
 pub use scan::Scan;
+pub use tags::{ExtraTags, FileFacts};
+pub use tree::{EntryHit, Node, NodeEdit, NodeKind};
 
 use std::path::{Path, PathBuf};
 
@@ -43,6 +50,20 @@ pub enum Error {
     BadPath,
     BadRoot,
     UnknownRoot(i64),
+    /// The node is a folder or a smart playlist, so it has no entries of its own.
+    NotAPlaylist(i64),
+    /// Only a folder holds other nodes.
+    NotAFolder(i64),
+    /// A folder cannot move into itself or into a folder inside it.
+    Cycle,
+    /// A locked playlist keeps its name and its entries.
+    Locked(i64),
+    /// An entry id that is not in this playlist, or an order that is not
+    /// the playlist's own entries.
+    BadEntries,
+    UnknownSession(i64),
+    /// The file is not under any library root.
+    OutsideRoots,
 }
 
 impl std::fmt::Display for Error {
@@ -52,7 +73,7 @@ impl std::fmt::Display for Error {
             Error::UnknownTrack(id) => write!(f, "no track {id}"),
             Error::UnknownPlaylist(id) => write!(f, "no playlist {id}"),
             Error::EmptyPlaylist => write!(f, "a playlist needs a name"),
-            Error::DuplicatePlaylist => write!(f, "a playlist already has that name"),
+            Error::DuplicatePlaylist => write!(f, "that folder already has that name"),
             Error::HotCueSlot(slot) => write!(f, "hot cue slot {slot} is outside 0..8"),
             Error::EmptyGrid => write!(f, "a flexible grid needs at least one beat"),
             Error::LoopOrder => write!(f, "a loop ends after it starts"),
@@ -64,6 +85,13 @@ impl std::fmt::Display for Error {
             Error::BadPath => write!(f, "a location has to stay inside its library root"),
             Error::BadRoot => write!(f, "a library root has to be a folder"),
             Error::UnknownRoot(id) => write!(f, "no library root {id}"),
+            Error::NotAPlaylist(id) => write!(f, "{id} is not a playlist"),
+            Error::NotAFolder(id) => write!(f, "{id} is not a folder"),
+            Error::Cycle => write!(f, "a folder cannot move inside itself"),
+            Error::Locked(id) => write!(f, "playlist {id} is locked"),
+            Error::BadEntries => write!(f, "those entries are not this playlist's"),
+            Error::UnknownSession(id) => write!(f, "no session {id}"),
+            Error::OutsideRoots => write!(f, "the file is not under a library root"),
         }
     }
 }
@@ -138,6 +166,33 @@ pub struct BrowseHit {
     pub duration_frames: Option<i64>,
     pub sample_rate: Option<u32>,
     pub bpm: Option<f64>,
+    pub genre: String,
+    pub year: Option<i64>,
+    pub label: String,
+    pub comment: String,
+    /// `0` is unrated, `5` is the most.
+    pub rating: u8,
+    pub colour: Option<String>,
+    /// Played somewhere, until someone resets it. History is separate.
+    pub played: bool,
+    pub play_count: i64,
+    pub last_played_ms: Option<i64>,
+    pub added_ms: Option<i64>,
+    pub stored: StoredAnalysis,
+    /// The first location, whether or not the file is still there.
+    pub path: Option<PathBuf>,
+}
+
+/// What analysis has written for a row, so the host can tell whether the
+/// track still waits for the analyser without a second query per row.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct StoredAnalysis {
+    pub grid: bool,
+    pub grid_analyser: Option<i64>,
+    /// The first bytes of the waveform picture, where its format is marked.
+    pub wave_head: Vec<u8>,
+    pub key: bool,
+    pub loudness: bool,
 }
 
 /// A row the screen can paint without opening the audio file.
@@ -192,13 +247,17 @@ pub struct SavedLoop {
     pub end_frame: f64,
 }
 
-/// A browse. Empty fields do not narrow the list.
-#[derive(Debug, Clone, Default)]
+/// A browse. Empty fields do not narrow the list. A smart playlist stores one.
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Query {
     pub text: Option<String>,
     pub musical_key: Option<String>,
     pub min_bpm: Option<f64>,
     pub max_bpm: Option<f64>,
+    /// The whole genre, ignoring case.
+    pub genre: Option<String>,
+    /// `Some(false)` keeps only tracks that have not been played.
+    pub played: Option<bool>,
 }
 
 /// An open catalogue. Methods take `&mut self` because a write is a transaction.
@@ -243,27 +302,31 @@ impl Library {
         } else {
             None
         };
-        match version {
-            Some(schema::VERSION) => Ok(()),
-            Some(1) => {
-                let tx = self.conn.unchecked_transaction()?;
-                tx.execute_batch(schema::TO_2)?;
-                tx.execute("UPDATE schema_version SET version = ?1", [schema::VERSION])?;
-                tx.commit()?;
-                Ok(())
-            }
-            Some(other) => Err(Error::Schema(other)),
-            None => {
-                let tx = self.conn.unchecked_transaction()?;
-                tx.execute_batch(schema::CREATE)?;
-                tx.execute(
-                    "INSERT INTO schema_version (version) VALUES (?1)",
-                    [schema::VERSION],
-                )?;
-                tx.commit()?;
-                Ok(())
-            }
+        let Some(mut version) = version else {
+            let tx = self.conn.unchecked_transaction()?;
+            tx.execute_batch(&schema::create())?;
+            tx.execute(
+                "INSERT INTO schema_version (version) VALUES (?1)",
+                [schema::VERSION],
+            )?;
+            tx.commit()?;
+            return Ok(());
+        };
+        if !(1..=schema::VERSION).contains(&version) {
+            return Err(Error::Schema(version));
         }
+        while version < schema::VERSION {
+            let tx = self.conn.unchecked_transaction()?;
+            match version {
+                1 => tx.execute_batch(schema::TO_2)?,
+                2 => tx.execute_batch(&schema::to_3())?,
+                other => return Err(Error::Schema(other)),
+            }
+            version += 1;
+            tx.execute("UPDATE schema_version SET version = ?1", [version])?;
+            tx.commit()?;
+        }
+        Ok(())
     }
 
     /// Remember a music folder. The same folder returns the same id.
@@ -325,6 +388,19 @@ impl Library {
         relative_path: &str,
         draft: TrackDraft<'_>,
     ) -> Result<i64> {
+        self.import_with(root_id, relative_path, draft, None)
+    }
+
+    /// [`Self::import`], with the tags a scan reads beyond the title. `None`
+    /// leaves those fields as they are. A field the screen has edited keeps
+    /// the edit either way.
+    pub fn import_with(
+        &mut self,
+        root_id: i64,
+        relative_path: &str,
+        draft: TrackDraft<'_>,
+        extra: Option<&ExtraTags>,
+    ) -> Result<i64> {
         let root = self.root_path(root_id)?;
         let relative = normalize_relative(relative_path)?;
         let absolute = joined(&root, &relative);
@@ -343,7 +419,7 @@ impl Library {
             .optional()?;
         if let Some((track_id, old_hash)) = existing {
             if old_hash.as_slice() == hash.as_slice() {
-                write_tags(&tx, track_id, draft)?;
+                write_tags(&tx, track_id, draft, extra)?;
                 write_stamp(&tx, root_id, &relative, size_bytes, modified_ms)?;
                 tx.commit()?;
                 return Ok(track_id);
@@ -362,21 +438,28 @@ impl Library {
             .optional()?
         {
             Some(id) => id,
-            None => tx.query_row(
-                "INSERT INTO tracks
-                    (audio_hash, title, artist, album, duration_frames, sample_rate)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-                 RETURNING id",
-                params![
-                    hash.as_slice(),
-                    draft.title,
-                    draft.artist,
-                    draft.album,
-                    draft.duration_frames,
-                    draft.sample_rate.map(i64::from),
-                ],
-                |row| row.get(0),
-            )?,
+            None => {
+                let id = tx.query_row(
+                    "INSERT INTO tracks
+                        (audio_hash, title, artist, album, duration_frames, sample_rate, added_ms)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                     RETURNING id",
+                    params![
+                        hash.as_slice(),
+                        draft.title,
+                        draft.artist,
+                        draft.album,
+                        draft.duration_frames,
+                        draft.sample_rate.map(i64::from),
+                        now_ms(),
+                    ],
+                    |row| row.get(0),
+                )?;
+                if extra.is_some() {
+                    write_tags(&tx, id, draft, extra)?;
+                }
+                id
+            }
         };
         tx.execute(
             "INSERT INTO locations
@@ -386,6 +469,26 @@ impl Library {
         )?;
         tx.commit()?;
         Ok(track_id)
+    }
+
+    /// The root a file sits under, and its path inside that root.
+    /// A file outside every root is `None`.
+    pub fn root_of(&self, path: &Path) -> Result<Option<(i64, String)>> {
+        let file = plain_path(&std::fs::canonicalize(path)?);
+        for root in self.roots()? {
+            let root_path = match std::fs::canonicalize(&root.path) {
+                Ok(canon) => plain_path(&canon),
+                Err(_) => root.path.clone(),
+            };
+            let Ok(relative) = file.strip_prefix(&root_path) else {
+                continue;
+            };
+            let relative = relative.to_string_lossy().replace('\\', "/");
+            if let Ok(relative) = normalize_relative(&relative) {
+                return Ok(Some((root.id, relative)));
+            }
+        }
+        Ok(None)
     }
 
     /// The track for a file that lives under one of the roots.
@@ -495,10 +598,11 @@ impl Library {
             .map_err(Error::from)
     }
 
+    /// The analyser's key. A key typed on the screen stays.
     pub fn set_key(&mut self, track_id: i64, musical_key: Option<&str>) -> Result<()> {
         self.require_track(track_id)?;
         self.conn.execute(
-            "UPDATE tracks SET musical_key = ?2 WHERE id = ?1",
+            "UPDATE tracks SET musical_key = ?2 WHERE id = ?1 AND instr(edited, ',key,') = 0",
             params![track_id, musical_key],
         )?;
         Ok(())
@@ -788,6 +892,7 @@ impl Library {
     pub fn search(&self, query: &Query) -> Result<Vec<Track>> {
         let pattern = query_pattern(query);
         let key = query_key(query);
+        let genre = query_genre(query);
         let sql = format!(
             "SELECT tracks.* FROM tracks
              LEFT JOIN grids ON grids.track_id = tracks.id
@@ -797,7 +902,7 @@ impl Library {
         let mut statement = self.conn.prepare(&sql)?;
         let tracks = statement
             .query_map(
-                params![pattern, key, query.min_bpm, query.max_bpm,],
+                params![pattern, key, query.min_bpm, query.max_bpm, genre, query.played],
                 read_track,
             )?
             .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -808,10 +913,9 @@ impl Library {
     pub fn browse(&self, query: &Query) -> Result<Vec<BrowseHit>> {
         let pattern = query_pattern(query);
         let key = query_key(query);
+        let genre = query_genre(query);
         let sql = format!(
-            "SELECT tracks.id, tracks.title, tracks.artist, tracks.album,
-                    tracks.musical_key, tracks.duration_frames, tracks.sample_rate,
-                    grids.bpm
+            "SELECT {HIT}
              FROM tracks
              LEFT JOIN grids ON grids.track_id = tracks.id
              WHERE {MATCH}
@@ -820,131 +924,7 @@ impl Library {
         let mut statement = self.conn.prepare(&sql)?;
         let rows = statement
             .query_map(
-                params![pattern, key, query.min_bpm, query.max_bpm,],
-                read_hit,
-            )?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        Ok(rows)
-    }
-
-    /// Store a playlist. The name is trimmed. A blank name is refused, and so
-    /// is a name already in the catalogue.
-    pub fn create_playlist(&mut self, name: &str) -> Result<i64> {
-        let name = name.trim();
-        if name.is_empty() {
-            return Err(Error::EmptyPlaylist);
-        }
-        match self.conn.query_row(
-            "INSERT INTO playlists (name) VALUES (?1) RETURNING id",
-            [name],
-            |row| row.get(0),
-        ) {
-            Ok(id) => Ok(id),
-            Err(rusqlite::Error::SqliteFailure(error, _))
-                if error.code == rusqlite::ErrorCode::ConstraintViolation =>
-            {
-                Err(Error::DuplicatePlaylist)
-            }
-            Err(err) => Err(err.into()),
-        }
-    }
-
-    /// Every playlist, by name.
-    pub fn playlists(&self) -> Result<Vec<Playlist>> {
-        let mut statement = self
-            .conn
-            .prepare("SELECT id, name FROM playlists ORDER BY name, id")?;
-        let rows = statement
-            .query_map([], |row| {
-                Ok(Playlist {
-                    id: row.get(0)?,
-                    name: row.get(1)?,
-                })
-            })?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        Ok(rows)
-    }
-
-    /// Append a track. A track that is already in the playlist stays where it is.
-    pub fn add_to_playlist(&mut self, playlist_id: i64, track_id: i64) -> Result<()> {
-        self.require_track(track_id)?;
-        self.require_playlist(playlist_id)?;
-        let present: bool = self.conn.query_row(
-            "SELECT EXISTS(SELECT 1 FROM playlist_tracks WHERE playlist_id = ?1 AND track_id = ?2)",
-            params![playlist_id, track_id],
-            |row| row.get(0),
-        )?;
-        if present {
-            return Ok(());
-        }
-        let position: i64 = self.conn.query_row(
-            "SELECT COALESCE(MAX(position), -1) + 1 FROM playlist_tracks WHERE playlist_id = ?1",
-            [playlist_id],
-            |row| row.get(0),
-        )?;
-        self.conn.execute(
-            "INSERT INTO playlist_tracks (playlist_id, position, track_id) VALUES (?1, ?2, ?3)",
-            params![playlist_id, position, track_id],
-        )?;
-        Ok(())
-    }
-
-    /// Take a track off a playlist. The track and its cues stay in the catalogue.
-    pub fn remove_from_playlist(&mut self, playlist_id: i64, track_id: i64) -> Result<()> {
-        self.require_track(track_id)?;
-        self.require_playlist(playlist_id)?;
-        self.conn.execute(
-            "DELETE FROM playlist_tracks WHERE playlist_id = ?1 AND track_id = ?2",
-            params![playlist_id, track_id],
-        )?;
-        Ok(())
-    }
-
-    /// Delete the playlist and its membership. Tracks and cues stay.
-    pub fn delete_playlist(&mut self, id: i64) -> Result<()> {
-        self.require_playlist(id)?;
-        self.conn
-            .execute("DELETE FROM playlists WHERE id = ?1", [id])?;
-        Ok(())
-    }
-
-    /// The playlist in the order tracks were added.
-    pub fn playlist(&self, playlist_id: i64) -> Result<Vec<Track>> {
-        self.require_playlist(playlist_id)?;
-        let mut statement = self.conn.prepare(
-            "SELECT tracks.* FROM playlist_tracks
-             JOIN tracks ON tracks.id = playlist_tracks.track_id
-             WHERE playlist_id = ?1
-             ORDER BY position",
-        )?;
-        let tracks = statement
-            .query_map([playlist_id], read_track)?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        Ok(tracks)
-    }
-
-    /// The same rows as [`Library::playlist`], without the waveform blob, in
-    /// the order tracks were added. `query` is the catalogue filter, so an
-    /// empty query is the whole playlist.
-    pub fn browse_playlist(&self, playlist_id: i64, query: &Query) -> Result<Vec<BrowseHit>> {
-        self.require_playlist(playlist_id)?;
-        let pattern = query_pattern(query);
-        let key = query_key(query);
-        let sql = format!(
-            "SELECT tracks.id, tracks.title, tracks.artist, tracks.album,
-                    tracks.musical_key, tracks.duration_frames, tracks.sample_rate,
-                    grids.bpm
-             FROM playlist_tracks
-             JOIN tracks ON tracks.id = playlist_tracks.track_id
-             LEFT JOIN grids ON grids.track_id = tracks.id
-             WHERE playlist_tracks.playlist_id = ?5
-               AND {MATCH}
-             ORDER BY playlist_tracks.position, tracks.id"
-        );
-        let mut statement = self.conn.prepare(&sql)?;
-        let rows = statement
-            .query_map(
-                params![pattern, key, query.min_bpm, query.max_bpm, playlist_id],
+                params![pattern, key, query.min_bpm, query.max_bpm, genre, query.played],
                 read_hit,
             )?
             .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -964,18 +944,6 @@ impl Library {
         }
     }
 
-    fn require_playlist(&self, id: i64) -> Result<()> {
-        let found: bool = self.conn.query_row(
-            "SELECT EXISTS(SELECT 1 FROM playlists WHERE id = ?1)",
-            [id],
-            |row| row.get(0),
-        )?;
-        if found {
-            Ok(())
-        } else {
-            Err(Error::UnknownPlaylist(id))
-        }
-    }
 }
 
 fn cue_columns(kind: CueKind) -> Result<(&'static str, Option<i64>)> {
@@ -987,18 +955,38 @@ fn cue_columns(kind: CueKind) -> Result<(&'static str, Option<i64>)> {
     }
 }
 
+/// The columns [`read_hit`] reads, in its order. `grids` is joined.
+const HIT: &str = "tracks.id, tracks.title, tracks.artist, tracks.album,
+    tracks.musical_key, tracks.duration_frames, tracks.sample_rate, grids.bpm,
+    tracks.genre, tracks.year, tracks.label, tracks.comment, tracks.rating,
+    tracks.colour, tracks.played,
+    (SELECT COUNT(*) FROM plays WHERE plays.track_id = tracks.id),
+    (SELECT MAX(played_ms) FROM plays WHERE plays.track_id = tracks.id),
+    tracks.added_ms, grids.track_id IS NOT NULL, grids.analyser,
+    substr(tracks.waveform, 1, 8), tracks.musical_key IS NOT NULL,
+    tracks.loudness_lufs IS NOT NULL AND tracks.peak IS NOT NULL,
+    (SELECT roots.path || char(0) || locations.relative_path
+     FROM locations JOIN roots ON roots.id = locations.root_id
+     WHERE locations.track_id = tracks.id ORDER BY locations.id LIMIT 1)";
+
+/// `?1` text, `?2` key, `?3` and `?4` the tempo range, `?5` genre, `?6` played.
 const MATCH: &str = "
-(?1 IS NULL OR title LIKE ?1 ESCAPE '\\'
-    OR artist LIKE ?1 ESCAPE '\\'
-    OR album LIKE ?1 ESCAPE '\\'
+(?1 IS NULL OR tracks.title LIKE ?1 ESCAPE '\\'
+    OR tracks.artist LIKE ?1 ESCAPE '\\'
+    OR tracks.album LIKE ?1 ESCAPE '\\'
+    OR tracks.genre LIKE ?1 ESCAPE '\\'
+    OR tracks.label LIKE ?1 ESCAPE '\\'
+    OR tracks.comment LIKE ?1 ESCAPE '\\'
     OR EXISTS (
         SELECT 1 FROM locations
         WHERE locations.track_id = tracks.id
           AND locations.relative_path LIKE ?1 ESCAPE '\\'
     ))
-  AND (?2 IS NULL OR musical_key = ?2)
+  AND (?2 IS NULL OR tracks.musical_key = ?2)
   AND (?3 IS NULL OR grids.bpm >= ?3)
-  AND (?4 IS NULL OR grids.bpm <= ?4)";
+  AND (?4 IS NULL OR grids.bpm <= ?4)
+  AND (?5 IS NULL OR tracks.genre = ?5 COLLATE NOCASE)
+  AND (?6 IS NULL OR tracks.played = ?6)";
 
 fn query_pattern(query: &Query) -> Option<String> {
     query
@@ -1015,6 +1003,14 @@ fn query_key(query: &Query) -> Option<&str> {
         .as_deref()
         .map(str::trim)
         .filter(|key| !key.is_empty())
+}
+
+fn query_genre(query: &Query) -> Option<&str> {
+    query
+        .genre
+        .as_deref()
+        .map(str::trim)
+        .filter(|genre| !genre.is_empty())
 }
 
 fn like_pattern(text: &str) -> String {
@@ -1055,10 +1051,20 @@ fn file_stamp(path: &Path) -> Result<(i64, i64)> {
     Ok((size_bytes, modified_ms))
 }
 
-fn write_tags(tx: &rusqlite::Transaction<'_>, id: i64, draft: TrackDraft<'_>) -> Result<()> {
+/// Tags from the file. A field named in `edited` was set on the screen, and
+/// the file does not overwrite it.
+fn write_tags(
+    tx: &rusqlite::Transaction<'_>,
+    id: i64,
+    draft: TrackDraft<'_>,
+    extra: Option<&ExtraTags>,
+) -> Result<()> {
     tx.execute(
         "UPDATE tracks
-         SET title = ?2, artist = ?3, album = ?4, duration_frames = ?5, sample_rate = ?6
+         SET title = CASE WHEN instr(edited, ',title,') > 0 THEN title ELSE ?2 END,
+             artist = CASE WHEN instr(edited, ',artist,') > 0 THEN artist ELSE ?3 END,
+             album = CASE WHEN instr(edited, ',album,') > 0 THEN album ELSE ?4 END,
+             duration_frames = ?5, sample_rate = ?6
          WHERE id = ?1",
         params![
             id,
@@ -1069,20 +1075,70 @@ fn write_tags(tx: &rusqlite::Transaction<'_>, id: i64, draft: TrackDraft<'_>) ->
             draft.sample_rate.map(i64::from),
         ],
     )?;
+    if let Some(extra) = extra {
+        tx.execute(
+            "UPDATE tracks
+             SET genre = CASE WHEN instr(edited, ',genre,') > 0 THEN genre ELSE ?2 END,
+                 year = CASE WHEN instr(edited, ',year,') > 0 THEN year ELSE ?3 END,
+                 label = CASE WHEN instr(edited, ',label,') > 0 THEN label ELSE ?4 END,
+                 comment = CASE WHEN instr(edited, ',comment,') > 0 THEN comment ELSE ?5 END
+             WHERE id = ?1",
+            params![id, extra.genre, extra.year, extra.label, extra.comment],
+        )?;
+    }
     Ok(())
 }
 
-fn read_hit(row: &rusqlite::Row<'_>) -> rusqlite::Result<BrowseHit> {
+/// Reads [`HIT`] starting at column `at`, so a query can put its own
+/// columns in front.
+fn read_hit_at(row: &rusqlite::Row<'_>, at: usize) -> rusqlite::Result<BrowseHit> {
+    let rate: Option<i64> = row.get(at + 6)?;
+    let rating: i64 = row.get(at + 12)?;
     Ok(BrowseHit {
-        id: row.get(0)?,
-        title: row.get(1)?,
-        artist: row.get(2)?,
-        album: row.get(3)?,
-        musical_key: row.get(4)?,
-        duration_frames: row.get(5)?,
-        sample_rate: row.get(6)?,
-        bpm: row.get(7)?,
+        id: row.get(at)?,
+        title: row.get(at + 1)?,
+        artist: row.get(at + 2)?,
+        album: row.get(at + 3)?,
+        musical_key: row.get(at + 4)?,
+        duration_frames: row.get(at + 5)?,
+        sample_rate: rate.and_then(|rate| u32::try_from(rate).ok()),
+        bpm: row.get(at + 7)?,
+        genre: row.get(at + 8)?,
+        year: row.get(at + 9)?,
+        label: row.get(at + 10)?,
+        comment: row.get(at + 11)?,
+        rating: rating.clamp(0, 5) as u8,
+        colour: row.get(at + 13)?,
+        played: row.get(at + 14)?,
+        play_count: row.get(at + 15)?,
+        last_played_ms: row.get(at + 16)?,
+        added_ms: row.get(at + 17)?,
+        stored: StoredAnalysis {
+            grid: row.get(at + 18)?,
+            grid_analyser: row.get(at + 19)?,
+            wave_head: row.get::<_, Option<Vec<u8>>>(at + 20)?.unwrap_or_default(),
+            key: row.get(at + 21)?,
+            loudness: row.get(at + 22)?,
+        },
+        path: row
+            .get::<_, Option<String>>(at + 23)?
+            .and_then(|text| {
+                text.split_once('\0')
+                    .map(|(root, relative)| joined(root, relative))
+            }),
     })
+}
+
+fn read_hit(row: &rusqlite::Row<'_>) -> rusqlite::Result<BrowseHit> {
+    read_hit_at(row, 0)
+}
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .and_then(|elapsed| i64::try_from(elapsed.as_millis()).ok())
+        .unwrap_or(0)
 }
 
 fn read_track(row: &rusqlite::Row<'_>) -> rusqlite::Result<Track> {
@@ -1231,7 +1287,7 @@ mod tests {
     #[test]
     fn a_version_1_catalogue_gains_the_peak() {
         let conn = Connection::open_in_memory().unwrap();
-        let v1 = schema::CREATE
+        let v1 = schema::version_2()
             .replace("waveform BLOB,\n    peak REAL", "waveform BLOB")
             .replace(
                 "origin_frame REAL,\n    analyser INTEGER",
@@ -1656,7 +1712,8 @@ mod tests {
         let listed = library.browse_playlist(friday, &Query::default()).unwrap();
         assert_eq!(
             listed.iter().map(|hit| hit.id).collect::<Vec<_>>(),
-            vec![second, first]
+            vec![second, first, second],
+            "the same track can sit in a playlist twice"
         );
         assert_eq!(listed[1].title, "One");
         assert_eq!(listed[1].bpm, Some(128.0));
@@ -1667,7 +1724,7 @@ mod tests {
                 .iter()
                 .map(|track| track.id)
                 .collect::<Vec<_>>(),
-            vec![second, first]
+            vec![second, first, second]
         );
 
         library.remove_from_playlist(friday, second).unwrap();
@@ -1797,6 +1854,7 @@ mod tests {
                 musical_key: Some("Am".into()),
                 min_bpm: Some(96.0),
                 max_bpm: Some(100.0),
+                ..Query::default()
             })
             .unwrap();
         assert_eq!(ids(&narrowed), vec![warm]);
@@ -1818,6 +1876,7 @@ mod tests {
                         musical_key: Some("Am".into()),
                         min_bpm: Some(96.0),
                         max_bpm: Some(100.0),
+                        ..Query::default()
                     },
                 )
                 .unwrap()),
@@ -2060,5 +2119,296 @@ mod tests {
         if payload.len() % 2 == 1 {
             out.push(0);
         }
+    }
+
+    fn entry_tracks(library: &Library, playlist: i64) -> Vec<i64> {
+        library
+            .entries(playlist, &Query::default())
+            .unwrap()
+            .iter()
+            .map(|entry| entry.hit.id)
+            .collect()
+    }
+
+    fn entry_ids(library: &Library, playlist: i64) -> Vec<i64> {
+        library
+            .entries(playlist, &Query::default())
+            .unwrap()
+            .iter()
+            .map(|entry| entry.entry_id.unwrap())
+            .collect()
+    }
+
+    fn three(library: &mut Library) -> (Music, [i64; 3]) {
+        let music = Music::new();
+        music.write("a.wav", &[1, 0, 0, 0], "");
+        music.write("b.wav", &[0, 1, 0, 0], "");
+        music.write("c.wav", &[0, 0, 1, 0], "");
+        let a = imported(library, &music, "a.wav", "One", "Ada");
+        let b = imported(library, &music, "b.wav", "Two", "Bea");
+        let c = imported(library, &music, "c.wav", "Three", "Cy");
+        (music, [a, b, c])
+    }
+
+    #[test]
+    fn folders_hold_folders_and_playlists_and_names_are_per_folder() {
+        let mut library = Library::memory().unwrap();
+        let sets = library.create_node(None, NodeKind::Folder, "Sets").unwrap();
+        let club = library.create_node(Some(sets), NodeKind::Folder, "Club").unwrap();
+        let friday = library.create_node(Some(club), NodeKind::Playlist, "Friday").unwrap();
+        let top = library.create_node(None, NodeKind::Playlist, "Friday").unwrap();
+        assert!(matches!(
+            library.create_node(Some(club), NodeKind::Playlist, "friday"),
+            Err(Error::DuplicatePlaylist)
+        ));
+        assert!(matches!(
+            library.create_node(Some(friday), NodeKind::Playlist, "Inside"),
+            Err(Error::NotAFolder(_))
+        ));
+        let tree: Vec<(i64, Option<i64>)> = library
+            .nodes()
+            .unwrap()
+            .iter()
+            .map(|node| (node.id, node.parent_id))
+            .collect();
+        assert_eq!(
+            tree,
+            vec![(sets, None), (club, Some(sets)), (friday, Some(club)), (top, None)],
+            "parents come before their children"
+        );
+        assert!(matches!(library.move_node(sets, Some(club), 0), Err(Error::Cycle)));
+        assert!(matches!(
+            library.move_node(top, Some(club), 0),
+            Err(Error::DuplicatePlaylist)
+        ));
+        library.move_node(top, None, 0).unwrap();
+        assert_eq!(library.nodes().unwrap()[0].id, top);
+        library.delete_node(sets).unwrap();
+        assert_eq!(library.nodes().unwrap().len(), 1, "the folder took its contents");
+    }
+
+    #[test]
+    fn a_folder_copy_keeps_its_playlists_and_their_order() {
+        let mut library = Library::memory().unwrap();
+        let (_music, [a, b, c]) = three(&mut library);
+        let sets = library.create_node(None, NodeKind::Folder, "Sets").unwrap();
+        let friday = library.create_node(Some(sets), NodeKind::Playlist, "Friday").unwrap();
+        library.insert_entries(friday, &[c, a, b], None).unwrap();
+        library.edit_node(friday, &NodeEdit { locked: Some(true), ..NodeEdit::default() }).unwrap();
+        let copy = library.duplicate_node(sets).unwrap();
+        let nodes = library.nodes().unwrap();
+        let copied = nodes.iter().find(|node| node.parent_id == Some(copy)).unwrap();
+        assert_eq!(copied.name, "Friday");
+        assert!(!copied.locked, "a copy is unlocked");
+        assert_eq!(entry_tracks(&library, copied.id), vec![c, a, b]);
+        assert_eq!(nodes.iter().find(|node| node.id == copy).unwrap().name, "Sets copy");
+        assert!(matches!(library.delete_node(sets), Err(Error::Locked(_))));
+    }
+
+    #[test]
+    fn entries_move_copy_and_reorder_by_entry() {
+        let mut library = Library::memory().unwrap();
+        let (_music, [a, b, c]) = three(&mut library);
+        let one = library.create_playlist("One").unwrap();
+        let two = library.create_playlist("Two").unwrap();
+        library.insert_entries(one, &[a, b, c, a], None).unwrap();
+        let ids = entry_ids(&library, one);
+
+        // The second `a` moves to the front. The first stays where it was.
+        library.move_entries(one, &[ids[3]], one, Some(0), false).unwrap();
+        assert_eq!(entry_tracks(&library, one), vec![a, a, b, c]);
+        assert_eq!(entry_ids(&library, one), vec![ids[3], ids[0], ids[1], ids[2]]);
+
+        // Dragging two rows down keeps them together, below the row they were dropped on.
+        library.move_entries(one, &[ids[3], ids[0]], one, Some(3), false).unwrap();
+        assert_eq!(entry_tracks(&library, one), vec![b, a, a, c]);
+
+        library.move_entries(one, &[ids[2]], two, None, true).unwrap();
+        assert_eq!(entry_tracks(&library, one), vec![b, a, a, c], "a copy leaves the source");
+        assert_eq!(entry_tracks(&library, two), vec![c]);
+        library.move_entries(one, &[ids[1]], two, Some(0), false).unwrap();
+        assert_eq!(entry_tracks(&library, one), vec![a, a, c]);
+        assert_eq!(entry_tracks(&library, two), vec![b, c]);
+
+        let mut order = entry_ids(&library, one);
+        order.reverse();
+        library.reorder_entries(one, &order).unwrap();
+        assert_eq!(entry_tracks(&library, one), vec![c, a, a]);
+        assert!(matches!(
+            library.reorder_entries(one, &order[1..]),
+            Err(Error::BadEntries)
+        ));
+        library.remove_entries(one, &[order[1]]).unwrap();
+        assert_eq!(entry_tracks(&library, one), vec![c, a]);
+        let positions: Vec<i64> = library
+            .entries(one, &Query::default())
+            .unwrap()
+            .iter()
+            .map(|entry| entry.position)
+            .collect();
+        assert_eq!(positions, vec![0, 1], "positions stay without gaps");
+
+        library.edit_node(two, &NodeEdit { locked: Some(true), ..NodeEdit::default() }).unwrap();
+        assert!(matches!(library.insert_entries(two, &[a], None), Err(Error::Locked(_))));
+        assert!(matches!(
+            library.edit_node(two, &NodeEdit { name: Some("Three".into()), ..NodeEdit::default() }),
+            Err(Error::Locked(_))
+        ));
+        library
+            .edit_node(
+                two,
+                &NodeEdit { locked: Some(false), name: Some("Three".into()), ..NodeEdit::default() },
+            )
+            .unwrap();
+        assert_eq!(library.node(two).unwrap().name, "Three");
+    }
+
+    #[test]
+    fn a_play_marks_the_track_everywhere_and_a_reset_keeps_the_history() {
+        let mut library = Library::memory().unwrap();
+        let (_music, [a, b, _c]) = three(&mut library);
+        let one = library.create_playlist("One").unwrap();
+        let two = library.create_playlist("Two").unwrap();
+        library.insert_entries(one, &[a, b], None).unwrap();
+        library.insert_entries(two, &[a], None).unwrap();
+        let session = library.start_session(1_000).unwrap();
+        let play = library.record_play(session, a, Some(0), 2_000).unwrap();
+        for playlist in [one, two] {
+            let hit = library.entries(playlist, &Query::default()).unwrap()[0].hit.clone();
+            assert!(hit.played);
+            assert_eq!(hit.play_count, 1);
+            assert_eq!(hit.last_played_ms, Some(2_000));
+        }
+        assert_eq!(library.node(one).unwrap().played, 1);
+
+        let ids = library.node_track_ids(one).unwrap();
+        library.set_played(&ids, false).unwrap();
+        assert!(!library.played(a).unwrap());
+        assert_eq!(library.plays(Some(session), &Query::default()).unwrap().len(), 1);
+        assert_eq!(library.sessions().unwrap()[0].plays, 1);
+
+        library.record_play(session, b, Some(1), 3_000).unwrap();
+        let newest: Vec<i64> = library
+            .plays(None, &Query::default())
+            .unwrap()
+            .iter()
+            .map(|row| row.hit.id)
+            .collect();
+        assert_eq!(newest, vec![b, a]);
+        library.remove_plays(&[play]).unwrap();
+        assert_eq!(library.plays(None, &Query::default()).unwrap().len(), 1);
+        assert!(library.played(b).unwrap(), "removing history does not touch the flag");
+        library.delete_session(session).unwrap();
+        assert!(library.sessions().unwrap().is_empty());
+        assert!(matches!(
+            library.record_play(session, a, None, 4_000),
+            Err(Error::UnknownSession(_))
+        ));
+    }
+
+    #[test]
+    fn an_edit_survives_a_rescan_and_the_analyser() {
+        let music = Music::new();
+        music.write("a.wav", &[1, 0, 0, 0], "");
+        let mut library = Library::memory().unwrap();
+        let root = library.add_root(&music.dir).unwrap();
+        let id = library.import(root, "a.wav", draft("From file", "Ada")).unwrap();
+        library
+            .edit_tracks(
+                &[id],
+                &TrackEdit {
+                    title: Some("Typed".into()),
+                    genre: Some("Techno".into()),
+                    musical_key: Some(Some("8A".into())),
+                    rating: Some(4),
+                    ..TrackEdit::default()
+                },
+            )
+            .unwrap();
+        library
+            .import_with(
+                root,
+                "a.wav",
+                draft("From file again", "Bea"),
+                Some(&ExtraTags { genre: "House".into(), year: Some(1999), ..ExtraTags::default() }),
+            )
+            .unwrap();
+        library.set_key(id, Some("1B")).unwrap();
+        let hit = library.browse(&Query::default()).unwrap().remove(0);
+        assert_eq!(hit.title, "Typed");
+        assert_eq!(hit.artist, "Bea", "a field nobody edited follows the file");
+        assert_eq!(hit.genre, "Techno");
+        assert_eq!(hit.year, Some(1999));
+        assert_eq!(hit.musical_key.as_deref(), Some("8A"));
+        assert_eq!(hit.rating, 4);
+        assert!(hit.added_ms.is_some());
+
+        library
+            .edit_tracks(&[id], &TrackEdit { musical_key: Some(None), ..TrackEdit::default() })
+            .unwrap();
+        library.set_key(id, Some("1B")).unwrap();
+        assert_eq!(library.musical_key(id).unwrap().as_deref(), Some("1B"), "a cleared key is the analyser's again");
+        assert_eq!(library.edited_fields(id).unwrap(), vec!["title", "genre"]);
+        let found = library
+            .browse(&Query { genre: Some("techno".into()), ..Query::default() })
+            .unwrap();
+        assert_eq!(found.len(), 1);
+    }
+
+    #[test]
+    fn a_smart_playlist_is_a_saved_search() {
+        let mut library = Library::memory().unwrap();
+        let (_music, [a, b, c]) = three(&mut library);
+        library
+            .edit_tracks(&[a, c], &TrackEdit { genre: Some("Disco & Funk".into()), ..TrackEdit::default() })
+            .unwrap();
+        let smart = library.create_node(None, NodeKind::Smart, "Disco").unwrap();
+        let query = Query {
+            genre: Some("Disco & Funk".into()),
+            played: Some(false),
+            ..Query::default()
+        };
+        assert_eq!(Query::from_text(&query.to_text()), query);
+        library.edit_node(smart, &NodeEdit { query: Some(query), ..NodeEdit::default() }).unwrap();
+        let mut found = entry_tracks(&library, smart);
+        found.sort_unstable();
+        assert_eq!(found, vec![a, c]);
+        library.set_played(&[c], true).unwrap();
+        assert_eq!(entry_tracks(&library, smart), vec![a]);
+        assert_eq!(library.node(smart).unwrap().tracks, 1);
+        assert!(matches!(library.insert_entries(smart, &[b], None), Err(Error::NotAPlaylist(_))));
+    }
+
+    /// A version 2 file keeps its playlists, their order, and their entries.
+    #[test]
+    fn a_version_2_catalogue_becomes_a_tree() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(&schema::version_2()).unwrap();
+        conn.execute("INSERT INTO schema_version (version) VALUES (2)", []).unwrap();
+        conn.execute_batch(
+            "INSERT INTO tracks (id, audio_hash, title) VALUES (1, zeroblob(32), 'One');
+             INSERT INTO tracks (id, audio_hash, title) VALUES (2, randomblob(32), 'Two');
+             INSERT INTO playlists (id, name) VALUES (7, 'warmup');
+             INSERT INTO playlists (id, name) VALUES (3, 'Warmup');
+             INSERT INTO playlists (id, name) VALUES (5, 'Peak');
+             INSERT INTO playlist_tracks VALUES (3, 0, 2);
+             INSERT INTO playlist_tracks VALUES (3, 1, 1);",
+        )
+        .unwrap();
+        let library = Library::from_connection(conn).unwrap();
+        let names: Vec<(i64, String)> = library
+            .nodes()
+            .unwrap()
+            .into_iter()
+            .map(|node| (node.id, node.name))
+            .collect();
+        assert_eq!(
+            names,
+            vec![(5, "Peak".into()), (3, "Warmup".into()), (7, "warmup (7)".into())]
+        );
+        assert_eq!(entry_tracks(&library, 3), vec![2, 1]);
+        let hit = library.browse(&Query::default()).unwrap().remove(0);
+        assert!(!hit.played);
+        assert_eq!(hit.genre, "");
     }
 }

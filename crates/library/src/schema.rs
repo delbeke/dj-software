@@ -3,11 +3,19 @@
 //! Version 2 adds the sample peak next to the loudness, for replay gain, and
 //! the version of the analyser that measured a grid.
 //!
+//! Version 3 is the library pane. Playlists become a tree: a folder holds
+//! folders and playlists, a playlist holds tracks, and a smart playlist holds
+//! a saved search. A name only has to differ from its siblings. A playlist row
+//! is an entry with its own id, so the same track can sit in one playlist
+//! twice. A track gains the fields a DJ edits by hand, a played flag, and the
+//! list of fields an edit wrote, so a rescan does not undo the edit. Sessions
+//! and plays are the history.
+//!
 //! A track is an audio hash. A location is a root plus a relative path.
 
-pub const VERSION: i64 = 2;
+pub const VERSION: i64 = 3;
 
-pub const CREATE: &str = "
+const CREATE: &str = "
 CREATE TABLE schema_version (
     version INTEGER NOT NULL
 );
@@ -28,7 +36,16 @@ CREATE TABLE tracks (
     musical_key TEXT,
     loudness_lufs REAL,
     waveform BLOB,
-    peak REAL
+    peak REAL,
+    genre TEXT NOT NULL DEFAULT '',
+    year INTEGER,
+    label TEXT NOT NULL DEFAULT '',
+    comment TEXT NOT NULL DEFAULT '',
+    rating INTEGER NOT NULL DEFAULT 0,
+    colour TEXT,
+    played INTEGER NOT NULL DEFAULT 0,
+    added_ms INTEGER,
+    edited TEXT NOT NULL DEFAULT ''
 );
 
 CREATE TABLE locations (
@@ -73,7 +90,139 @@ CREATE TABLE loops (
     start_frame REAL NOT NULL,
     end_frame REAL NOT NULL
 );
+";
 
+/// The tree, the entries, and the history. Shared by a new catalogue and the
+/// step from version 2, which builds these tables beside the old ones first.
+const PANE: &str = "
+CREATE TABLE playlists (
+    id INTEGER PRIMARY KEY,
+    parent_id INTEGER REFERENCES playlists(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL DEFAULT 'playlist' CHECK (kind IN ('folder', 'playlist', 'smart')),
+    name TEXT NOT NULL,
+    position INTEGER NOT NULL DEFAULT 0,
+    notes TEXT NOT NULL DEFAULT '',
+    colour TEXT,
+    locked INTEGER NOT NULL DEFAULT 0,
+    query TEXT
+);
+
+CREATE TABLE playlist_tracks (
+    id INTEGER PRIMARY KEY,
+    playlist_id INTEGER NOT NULL REFERENCES playlists(id) ON DELETE CASCADE,
+    position INTEGER NOT NULL,
+    track_id INTEGER NOT NULL REFERENCES tracks(id) ON DELETE CASCADE
+);
+
+CREATE TABLE sessions (
+    id INTEGER PRIMARY KEY,
+    started_ms INTEGER NOT NULL,
+    ended_ms INTEGER
+);
+
+CREATE TABLE plays (
+    id INTEGER PRIMARY KEY,
+    session_id INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    track_id INTEGER NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
+    deck INTEGER,
+    played_ms INTEGER NOT NULL
+);
+";
+
+const INDEXES: &str = "
+CREATE INDEX tracks_by_key ON tracks(musical_key);
+CREATE INDEX grids_by_bpm ON grids(bpm);
+CREATE INDEX locations_by_track ON locations(track_id);
+CREATE UNIQUE INDEX playlists_sibling_name
+    ON playlists(COALESCE(parent_id, 0), name COLLATE NOCASE);
+CREATE INDEX playlist_tracks_order ON playlist_tracks(playlist_id, position);
+CREATE INDEX playlist_tracks_by_track ON playlist_tracks(track_id);
+CREATE INDEX plays_by_session ON plays(session_id, played_ms);
+CREATE INDEX plays_by_track ON plays(track_id, played_ms);
+";
+
+/// A new catalogue at [`VERSION`].
+pub fn create() -> String {
+    format!("{CREATE}{PANE}{INDEXES}")
+}
+
+/// From version 1. The columns are added last, which is where `CREATE` puts
+/// them. Only the analyser wrote a version 1 grid, so each is marked as its
+/// first estimator.
+pub const TO_2: &str = "
+ALTER TABLE tracks ADD COLUMN peak REAL;
+ALTER TABLE grids ADD COLUMN analyser INTEGER;
+UPDATE grids SET analyser = 1;
+";
+
+/// From version 2. SQLite cannot drop a column constraint, so the playlist
+/// tables are built under a new name, filled, and renamed over the old ones.
+/// Renaming a table also rewrites the references to it. The old playlists sit
+/// at the top of the tree in name order, and each entry keeps its position.
+/// A name that differed only by case before stays apart by a suffix.
+pub fn to_3() -> String {
+    let pane = PANE
+        .replace("CREATE TABLE playlists (", "CREATE TABLE playlists_v3 (")
+        .replace("REFERENCES playlists(id)", "REFERENCES playlists_v3(id)")
+        .replace("CREATE TABLE playlist_tracks (", "CREATE TABLE playlist_tracks_v3 (");
+    format!(
+        "
+ALTER TABLE tracks ADD COLUMN genre TEXT NOT NULL DEFAULT '';
+ALTER TABLE tracks ADD COLUMN year INTEGER;
+ALTER TABLE tracks ADD COLUMN label TEXT NOT NULL DEFAULT '';
+ALTER TABLE tracks ADD COLUMN comment TEXT NOT NULL DEFAULT '';
+ALTER TABLE tracks ADD COLUMN rating INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE tracks ADD COLUMN colour TEXT;
+ALTER TABLE tracks ADD COLUMN played INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE tracks ADD COLUMN added_ms INTEGER;
+ALTER TABLE tracks ADD COLUMN edited TEXT NOT NULL DEFAULT '';
+{pane}
+INSERT INTO playlists_v3 (id, parent_id, kind, name, position)
+SELECT id, NULL, 'playlist',
+       CASE WHEN (SELECT COUNT(*) FROM playlists AS earlier
+                  WHERE earlier.name = playlists.name COLLATE NOCASE
+                    AND earlier.id < playlists.id) = 0
+            THEN name ELSE name || ' (' || id || ')' END,
+       (SELECT COUNT(*) FROM playlists AS before
+        WHERE before.name < playlists.name
+           OR (before.name = playlists.name AND before.id < playlists.id))
+FROM playlists;
+INSERT INTO playlist_tracks_v3 (playlist_id, position, track_id)
+SELECT playlist_id, position, track_id FROM playlist_tracks ORDER BY playlist_id, position;
+DROP TABLE playlist_tracks;
+DROP TABLE playlists;
+ALTER TABLE playlists_v3 RENAME TO playlists;
+ALTER TABLE playlist_tracks_v3 RENAME TO playlist_tracks;
+CREATE UNIQUE INDEX playlists_sibling_name
+    ON playlists(COALESCE(parent_id, 0), name COLLATE NOCASE);
+CREATE INDEX playlist_tracks_order ON playlist_tracks(playlist_id, position);
+CREATE INDEX playlist_tracks_by_track ON playlist_tracks(track_id);
+CREATE INDEX plays_by_session ON plays(session_id, played_ms);
+CREATE INDEX plays_by_track ON plays(track_id, played_ms);
+"
+    )
+}
+
+/// The version 2 catalogue, for the tests that open an old file.
+#[cfg(test)]
+pub fn version_2() -> String {
+    let tracks = CREATE.replace(
+        "    peak REAL,
+    genre TEXT NOT NULL DEFAULT '',
+    year INTEGER,
+    label TEXT NOT NULL DEFAULT '',
+    comment TEXT NOT NULL DEFAULT '',
+    rating INTEGER NOT NULL DEFAULT 0,
+    colour TEXT,
+    played INTEGER NOT NULL DEFAULT 0,
+    added_ms INTEGER,
+    edited TEXT NOT NULL DEFAULT ''
+",
+        "    peak REAL
+",
+    );
+    format!(
+        "{tracks}
 CREATE TABLE playlists (
     id INTEGER PRIMARY KEY,
     name TEXT NOT NULL UNIQUE
@@ -89,13 +238,6 @@ CREATE TABLE playlist_tracks (
 CREATE INDEX tracks_by_key ON tracks(musical_key);
 CREATE INDEX grids_by_bpm ON grids(bpm);
 CREATE INDEX locations_by_track ON locations(track_id);
-";
-
-/// From version 1. The columns are added last, which is where `CREATE` puts
-/// them. Only the analyser wrote a version 1 grid, so each is marked as its
-/// first estimator.
-pub const TO_2: &str = "
-ALTER TABLE tracks ADD COLUMN peak REAL;
-ALTER TABLE grids ADD COLUMN analyser INTEGER;
-UPDATE grids SET analyser = 1;
-";
+"
+    )
+}

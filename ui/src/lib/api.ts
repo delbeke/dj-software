@@ -55,7 +55,7 @@ export type LoadedTrack = {
   peaks: Uint8Array;
 };
 
-const host = "http://127.0.0.1:47321";
+export const host = "http://127.0.0.1:47321";
 
 export type CatalogueQuery = {
   text: string;
@@ -70,7 +70,7 @@ function tempoParam(value: string): string | null {
   return trimmed;
 }
 
-function catalogueParams(query: CatalogueQuery): URLSearchParams {
+export function catalogueParams(query: CatalogueQuery): URLSearchParams {
   const params = new URLSearchParams();
   const text = query.text.trim();
   if (text) params.set("text", text);
@@ -162,6 +162,8 @@ export type DeckLive = {
 export type LiveMessage = {
   revision: number;
   decks: DeckLive[];
+  /** Bumped by every catalogue change: an edit, a finished analysis, a play. */
+  catalogue?: number;
 };
 
 export type LoadResult = {

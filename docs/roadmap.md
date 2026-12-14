@@ -180,6 +180,22 @@ The catalogue and the waveform already know a memory cue and a saved loop. The d
 - [x] Remove locations whose file is gone, without losing the track's cues
 - [x] Playlists in the library pane
 - [x] The library pane can filter by key and tempo
+- [x] Playlists sit in a tree of folders. A folder holds folders and playlists, a playlist holds tracks, and a name is unique within its folder
+- [x] A playlist can hold the same track twice. The collection holds each audio hash once
+- [x] The tree and the track list each have their own search box
+- [x] Sort by a column, or keep the set order. Dragging rows reorders the set, a sort can become the order, and Ctrl while dragging copies
+- [x] Drag tracks onto a playlist, and folders and playlists around the tree
+- [x] One played flag per track, set when the track is heard on the main output for the time the config file names, and reset per track, playlist, or folder
+- [x] History: one session per run of the host, and a play or a whole session can be removed
+- [x] Right-click menus in the tree and the list: remove, played state, analyse, analyse again from scratch, rating, colour, edit
+- [x] Edit a track's title, artist, album, genre, label, year, key, comment, rating, and colour. The edit stays in the database, and a rescan or the analyser keeps an edited field
+- [x] Edit a playlist's name, notes, and colour, and lock it
+- [x] Smart playlists: a saved search by words, genre, key, tempo, and played state
+- [x] Add files with the system picker or a drop from the file manager. A file outside every library folder proposes a new folder, which can be changed before it is added
+- [x] Badges for played, on deck, next in the set, missing file, and analysis waiting; totals and time left under the list
+- [x] Undo for list and tree edits, columns to choose and resize, and export to M3U
+- [ ] Check in the window, with the FLX4, that a track heard past the threshold is marked played and lands in History
+- [ ] Check in the Tauri window that the file picker and a drop from Explorer add tracks
 
 ## 16. Loading and analysis that keep up with a real library
 
@@ -212,6 +228,7 @@ Read from the device, then bind. Master cue is block 12. Loop roll and beat jump
 
 Many options, one file, a default for every key. Live controls win after launch. Restart stays limited to the sound card, the sample rate, the buffer size, and whether a port is bound.
 
+- [x] `dj.toml` beside the host, or `--config`, sets how long a track plays before it counts as played, 30 s by default
 - [ ] One config file with a default for every key
 - [ ] Live controls win over the file for the rest of the session
 - [ ] The file chooses which cue kinds start-on-next-cue counts

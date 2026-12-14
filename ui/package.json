@@ -7,7 +7,7 @@
     "dev": "vite",
     "build": "vite build",
     "check": "svelte-check --tsconfig ./tsconfig.json",
-    "test": "node --experimental-strip-types src/lib/motion.test.ts && node --experimental-strip-types src/lib/waveform.test.ts",
+    "test": "node --experimental-strip-types src/lib/motion.test.ts && node --experimental-strip-types src/lib/waveform.test.ts && node --experimental-strip-types src/lib/pane/model.test.ts",
     "app": "tauri dev"
   },
   "devDependencies": {
@@ -17,5 +17,9 @@
     "svelte-check": "4.7.9",
     "typescript": "5.9.3",
     "vite": "8.4.2"
+  },
+  "dependencies": {
+    "@tauri-apps/api": "^2.13.0",
+    "@tauri-apps/plugin-dialog": "^2.9.0"
   }
 }

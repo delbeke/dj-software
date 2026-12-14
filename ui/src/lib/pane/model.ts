@@ -1,0 +1,430 @@
+// The library pane's logic without the DOM: the tree and its search, columns
+// and sorting, the next track in a set, and the footer totals. Components
+// call these. motion.test.ts runs the same way as the tests next to this.
+
+export type Analysis = "done" | "running" | "queued" | "needed";
+
+export type Row = {
+  id: number;
+  entryId?: number;
+  position?: number;
+  playId?: number;
+  sessionId?: number;
+  playedMs?: number;
+  deck?: number;
+  title: string;
+  artist: string;
+  album: string;
+  genre: string;
+  year: number | null;
+  label: string;
+  comment: string;
+  rating: number;
+  colour: string | null;
+  musicalKey: string | null;
+  bpm: number | null;
+  durationSeconds: number | null;
+  played: boolean;
+  playCount: number;
+  lastPlayedMs: number | null;
+  addedMs: number | null;
+  analysis: Analysis;
+  missing: boolean;
+};
+
+export type NodeKind = "folder" | "playlist" | "smart";
+
+export type SmartQuery = {
+  text: string;
+  key: string;
+  minBpm: number | null;
+  maxBpm: number | null;
+  genre: string;
+  played: boolean | null;
+};
+
+export type NodeView = {
+  id: number;
+  parentId: number | null;
+  kind: NodeKind;
+  name: string;
+  notes: string;
+  colour: string | null;
+  locked: boolean;
+  query: SmartQuery | null;
+  tracks: number;
+  seconds: number;
+  played: number;
+};
+
+export type SessionView = {
+  id: number;
+  startedMs: number;
+  endedMs: number | null;
+  plays: number;
+};
+
+/** What the list shows. */
+export type Source =
+  | { kind: "collection" }
+  | { kind: "history"; session: number | null }
+  | { kind: "node"; id: number };
+
+export function sameSource(a: Source, b: Source): boolean {
+  if (a.kind !== b.kind) return false;
+  if (a.kind === "history" && b.kind === "history") return a.session === b.session;
+  if (a.kind === "node" && b.kind === "node") return a.id === b.id;
+  return true;
+}
+
+export function sourceKey(source: Source): string {
+  if (source.kind === "history") return `history:${source.session ?? "all"}`;
+  if (source.kind === "node") return `node:${source.id}`;
+  return "collection";
+}
+
+/** A row's identity in its list. A playlist can hold one track twice. */
+export function rowKey(row: Row): string {
+  if (row.entryId != null) return `e${row.entryId}`;
+  if (row.playId != null) return `p${row.playId}`;
+  return `t${row.id}`;
+}
+
+// --- Tree -----------------------------------------------------------------
+
+export type TreeItem = {
+  node: NodeView;
+  depth: number;
+  hasChildren: boolean;
+  open: boolean;
+  /** Where the search matched in the name, for highlighting. */
+  match: [number, number] | null;
+};
+
+/**
+ * The nodes the tree draws, in order. A closed folder hides its children.
+ * With a search, a node shows when its name matches or something inside it
+ * does, and every folder on the way is open, whatever was stored.
+ */
+export function visibleTree(nodes: NodeView[], expanded: Set<number>, search: string): TreeItem[] {
+  const children = new Map<number | null, NodeView[]>();
+  const ids = new Set(nodes.map((node) => node.id));
+  for (const node of nodes) {
+    const parent = node.parentId != null && ids.has(node.parentId) ? node.parentId : null;
+    const list = children.get(parent) ?? [];
+    list.push(node);
+    children.set(parent, list);
+  }
+  const needle = search.trim().toLowerCase();
+  const keep = new Set<number>();
+  const matches = new Map<number, [number, number]>();
+  if (needle) {
+    const visit = (node: NodeView): boolean => {
+      const at = node.name.toLowerCase().indexOf(needle);
+      let shown = at >= 0;
+      if (shown) matches.set(node.id, [at, at + needle.length]);
+      for (const child of children.get(node.id) ?? []) {
+        if (visit(child)) shown = true;
+      }
+      if (shown) keep.add(node.id);
+      return shown;
+    };
+    for (const top of children.get(null) ?? []) visit(top);
+  }
+  const out: TreeItem[] = [];
+  const walk = (parent: number | null, depth: number) => {
+    for (const node of children.get(parent) ?? []) {
+      if (needle && !keep.has(node.id)) continue;
+      const kids = children.get(node.id) ?? [];
+      const hasChildren = needle ? kids.some((kid) => keep.has(kid.id)) : kids.length > 0;
+      const open = needle ? hasChildren : expanded.has(node.id);
+      out.push({ node, depth, hasChildren, open, match: matches.get(node.id) ?? null });
+      if (open) walk(node.id, depth + 1);
+    }
+  };
+  walk(null, 0);
+  return out;
+}
+
+/** `id` and every node inside it. */
+export function descendantsOf(nodes: NodeView[], id: number): Set<number> {
+  const out = new Set<number>([id]);
+  let grew = true;
+  while (grew) {
+    grew = false;
+    for (const node of nodes) {
+      if (node.parentId != null && out.has(node.parentId) && !out.has(node.id)) {
+        out.add(node.id);
+        grew = true;
+      }
+    }
+  }
+  return out;
+}
+
+/** The folders above a node, outermost first. */
+export function ancestorsOf(nodes: NodeView[], id: number): number[] {
+  const byId = new Map(nodes.map((node) => [node.id, node]));
+  const out: number[] = [];
+  let at = byId.get(id)?.parentId ?? null;
+  while (at != null && !out.includes(at)) {
+    out.unshift(at);
+    at = byId.get(at)?.parentId ?? null;
+  }
+  return out;
+}
+
+/** A plain playlist the DJ can drop tracks into, with its folder path. */
+export function playlistTargets(nodes: NodeView[]): { node: NodeView; path: string }[] {
+  const byId = new Map(nodes.map((node) => [node.id, node]));
+  return nodes
+    .filter((node) => node.kind === "playlist")
+    .map((node) => {
+      const names = ancestorsOf(nodes, node.id).map((id) => byId.get(id)?.name ?? "");
+      return { node, path: [...names, node.name].join(" / ") };
+    });
+}
+
+// --- Columns and sorting --------------------------------------------------
+
+export type ColumnId =
+  | "order"
+  | "state"
+  | "title"
+  | "artist"
+  | "album"
+  | "genre"
+  | "bpm"
+  | "key"
+  | "time"
+  | "year"
+  | "label"
+  | "rating"
+  | "colour"
+  | "comment"
+  | "plays"
+  | "lastPlayed"
+  | "added"
+  | "playedAt"
+  | "deck";
+
+export type Column = {
+  id: ColumnId;
+  label: string;
+  width: number;
+  /** Number columns line up on the right. */
+  numeric?: boolean;
+  /** Cannot be hidden from the column menu. */
+  fixed?: boolean;
+  /** Only in this kind of list. */
+  only?: "playlist" | "history";
+};
+
+export const COLUMNS: Column[] = [
+  { id: "order", label: "#", width: 44, numeric: true, only: "playlist" },
+  { id: "state", label: "", width: 52, fixed: true },
+  { id: "title", label: "Title", width: 260, fixed: true },
+  { id: "artist", label: "Artist", width: 180 },
+  { id: "album", label: "Album", width: 160 },
+  { id: "genre", label: "Genre", width: 110 },
+  { id: "bpm", label: "BPM", width: 64, numeric: true },
+  { id: "key", label: "Key", width: 56 },
+  { id: "time", label: "Time", width: 60, numeric: true },
+  { id: "year", label: "Year", width: 56, numeric: true },
+  { id: "label", label: "Label", width: 130 },
+  { id: "rating", label: "Rating", width: 84 },
+  { id: "colour", label: "Colour", width: 56 },
+  { id: "comment", label: "Comment", width: 180 },
+  { id: "plays", label: "Plays", width: 56, numeric: true },
+  { id: "lastPlayed", label: "Last played", width: 112 },
+  { id: "added", label: "Added", width: 96 },
+  { id: "playedAt", label: "Played at", width: 112, only: "history" },
+  { id: "deck", label: "Deck", width: 48, numeric: true, only: "history" },
+];
+
+export const DEFAULT_VISIBLE: ColumnId[] = [
+  "order",
+  "state",
+  "title",
+  "artist",
+  "genre",
+  "bpm",
+  "key",
+  "time",
+  "rating",
+  "playedAt",
+  "deck",
+];
+
+export type Sort = { column: ColumnId; descending: boolean } | null;
+
+function sortValue(row: Row, column: ColumnId): string | number | null {
+  switch (column) {
+    case "order":
+      return row.position ?? null;
+    case "state":
+      return row.played ? 1 : 0;
+    case "title":
+      return row.title.toLowerCase();
+    case "artist":
+      return row.artist.toLowerCase();
+    case "album":
+      return row.album.toLowerCase();
+    case "genre":
+      return row.genre.toLowerCase();
+    case "bpm":
+      return row.bpm;
+    case "key":
+      return camelotOrder(row.musicalKey);
+    case "time":
+      return row.durationSeconds;
+    case "year":
+      return row.year;
+    case "label":
+      return row.label.toLowerCase();
+    case "rating":
+      return row.rating;
+    case "colour":
+      return row.colour;
+    case "comment":
+      return row.comment.toLowerCase();
+    case "plays":
+      return row.playCount;
+    case "lastPlayed":
+      return row.lastPlayedMs;
+    case "added":
+      return row.addedMs;
+    case "playedAt":
+      return row.playedMs ?? null;
+    case "deck":
+      return row.deck ?? null;
+  }
+}
+
+/**
+ * The analyser writes keys like `8A` or `Am`. Sorting by the wheel number
+ * puts neighbours together; anything else sorts after, by its text.
+ */
+export function camelotOrder(key: string | null): string | number | null {
+  if (!key) return null;
+  const wheel = /^(\d{1,2})([AB])$/i.exec(key.trim());
+  if (wheel) return Number(wheel[1]) * 2 + (wheel[2].toUpperCase() === "B" ? 1 : 0);
+  return `~${key}`;
+}
+
+/** A sorted copy. Empty values go last either way, and ties keep the list order. */
+export function sortRows(rows: Row[], sort: Sort): Row[] {
+  if (!sort) return rows.slice();
+  const direction = sort.descending ? -1 : 1;
+  return rows
+    .map((row, index) => ({ row, index, value: sortValue(row, sort.column) }))
+    .sort((a, b) => {
+      const empty = (value: unknown) => value == null || value === "";
+      if (empty(a.value) && empty(b.value)) return a.index - b.index;
+      if (empty(a.value)) return 1;
+      if (empty(b.value)) return -1;
+      let order: number;
+      if (typeof a.value === "number" && typeof b.value === "number") order = a.value - b.value;
+      else order = String(a.value).localeCompare(String(b.value), undefined, { numeric: true });
+      return order === 0 ? a.index - b.index : order * direction;
+    })
+    .map((item) => item.row);
+}
+
+/** A click on a header: ascending, then descending, then the list's own order. */
+export function nextSort(current: Sort, column: ColumnId): Sort {
+  if (column === "order") return null;
+  if (!current || current.column !== column) return { column, descending: false };
+  if (!current.descending) return { column, descending: true };
+  return null;
+}
+
+// --- Sets -----------------------------------------------------------------
+
+/**
+ * The next track to play in a set, as a row index in `rows`. After the last
+ * row that is on a deck, the first one that is neither played nor missing.
+ * With nothing from the list on a deck, the first such row.
+ */
+export function nextUp(rows: Row[], onDecks: (number | null)[]): number | null {
+  const loaded = new Set(onDecks.filter((id): id is number => id != null));
+  let after = -1;
+  rows.forEach((row, index) => {
+    if (loaded.has(row.id)) after = index;
+  });
+  for (let index = after + 1; index < rows.length; index += 1) {
+    const row = rows[index];
+    if (!row.played && !row.missing && !loaded.has(row.id)) return index;
+  }
+  return null;
+}
+
+export type Totals = { count: number; seconds: number; left: number; leftSeconds: number };
+
+export function totals(rows: Row[]): Totals {
+  let seconds = 0;
+  let left = 0;
+  let leftSeconds = 0;
+  for (const row of rows) {
+    const length = row.durationSeconds ?? 0;
+    seconds += length;
+    if (!row.played) {
+      left += 1;
+      leftSeconds += length;
+    }
+  }
+  return { count: rows.length, seconds, left, leftSeconds };
+}
+
+export function clock(seconds: number | null | undefined): string {
+  if (seconds == null || !Number.isFinite(seconds)) return "";
+  const whole = Math.max(0, Math.round(seconds));
+  const hours = Math.floor(whole / 3600);
+  const minutes = Math.floor((whole % 3600) / 60);
+  const rest = String(whole % 60).padStart(2, "0");
+  return hours > 0 ? `${hours}:${String(minutes).padStart(2, "0")}:${rest}` : `${minutes}:${rest}`;
+}
+
+export function dateLabel(ms: number | null | undefined, withTime = false): string {
+  if (ms == null) return "";
+  const date = new Date(ms);
+  const day = date.toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
+  if (!withTime) return day;
+  const time = date.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
+  return `${day} ${time}`;
+}
+
+export function sessionLabel(session: SessionView): string {
+  const date = new Date(session.startedMs);
+  const day = date.toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short" });
+  const time = date.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
+  return `${day} · ${time}`;
+}
+
+/** The list order with the dragged rows taken out and put back at `at`. */
+export function moveKeys<T>(order: T[], moved: T[], at: number): T[] {
+  const picked = order.filter((item) => moved.includes(item));
+  const before = order.slice(0, at).filter((item) => moved.includes(item)).length;
+  const rest = order.filter((item) => !moved.includes(item));
+  const place = Math.max(0, Math.min(rest.length, at - before));
+  return [...rest.slice(0, place), ...picked, ...rest.slice(place)];
+}
+
+/** Whether `folder` holds `file`, ignoring case and the kind of slash. */
+export function folderHolds(folder: string, file: string): boolean {
+  const norm = (path: string) => path.replace(/[\\/]+/g, "/").replace(/\/$/, "").toLowerCase();
+  const parent = norm(folder);
+  const child = norm(file);
+  return parent !== "" && child.startsWith(`${parent}/`);
+}
+
+export const COLOURS: { name: string; value: string }[] = [
+  { name: "Red", value: "#e5484d" },
+  { name: "Orange", value: "#f76b15" },
+  { name: "Yellow", value: "#e2b93d" },
+  { name: "Green", value: "#46a758" },
+  { name: "Teal", value: "#12a594" },
+  { name: "Blue", value: "#3e63dd" },
+  { name: "Purple", value: "#8e4ec6" },
+  { name: "Pink", value: "#d6409f" },
+];
