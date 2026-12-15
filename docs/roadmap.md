@@ -142,6 +142,7 @@ The window follows the deck. It loads a track and listens for position and speed
 - [x] Check on the hardware that the FLX4 drives the decks in `dj-host screen`, and the strip follows
 - [x] Tauri desktop shell, so the window is an app and not a browser tab
 - [x] The window says when the host is not running, and reconnects
+- [x] BPM, key, time left, and pitch are status boxes: the ground turns orange or red when the incoming deck does not fit the other, and the last seconds blink ([style.md](style.md))
 
 ## 12. Mixer and the FLX4 outputs
 
@@ -296,6 +297,7 @@ Last. The show side listens. It cannot start a deck, move a fader, or write a cu
 
 ## Later
 
+- The library list shows key and tempo as chips, compared with the leading deck
 - Import from Rekordbox, Traktor, and Serato
 - USB export
 - Effects, stems, automix, recording

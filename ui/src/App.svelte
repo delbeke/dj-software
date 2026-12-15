@@ -4,6 +4,8 @@
   import Deck from "./lib/Deck.svelte";
   import type { Row } from "./lib/pane/model";
   import LibraryPane from "./lib/pane/LibraryPane.svelte";
+  import { leadingDeck, type Running } from "./lib/status";
+  import { heardBpm } from "./lib/tempo";
 
   let hostDown = $state(false);
   let notice = $state("");
@@ -48,6 +50,27 @@
   }
 
   const onDecks = $derived(live.map((item) => item.trackId));
+
+  function running(index: number): Running | null {
+    const view = decks[index]?.view;
+    if (!view) return null;
+    const state = live[index].trackId === view.id ? live[index] : null;
+    const rate = state?.sampleRate || view.sampleRate || 0;
+    const length = state?.duration || view.durationFrames || 0;
+    return {
+      playing: state?.playing ?? false,
+      left: rate > 0 ? Math.max(0, length - (state?.position ?? 0)) / rate : 0,
+    };
+  }
+
+  const leader = $derived(leadingDeck(running(0), running(1)));
+  // Only the incoming deck is compared, so one clash lights one box.
+  const lead = $derived.by(() => {
+    const view = decks[leader]?.view;
+    if (!view) return null;
+    const tempo = live[leader].trackId === view.id ? (live[leader].tempo ?? 1) : 1;
+    return { bpm: heardBpm(view.bpm, tempo), key: view.musicalKey };
+  });
 
   async function assign(deck: number, row: Row) {
     shown[deck] = row.id;
@@ -143,8 +166,8 @@
 </script>
 
 <div class="app">
-  <Deck index={0} track={decks[0]} live={live[0]?.trackId === decks[0]?.view.id ? live[0] : null} />
-  <Deck index={1} track={decks[1]} live={live[1]?.trackId === decks[1]?.view.id ? live[1] : null} />
+  <Deck index={0} track={decks[0]} live={live[0]?.trackId === decks[0]?.view.id ? live[0] : null} against={leader === 0 ? null : lead} />
+  <Deck index={1} track={decks[1]} live={live[1]?.trackId === decks[1]?.view.id ? live[1] : null} against={leader === 1 ? null : lead} />
   <LibraryPane
     bind:this={pane}
     {onDecks}

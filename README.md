@@ -7,6 +7,7 @@ Built so far: the two-deck engine (key lock, loops, quantize, sync, cues), the F
 ## Docs
 
 - [docs/direction.md](docs/direction.md) is the product.
+- [docs/style.md](docs/style.md) is how the screen looks.
 - [docs/stack.md](docs/stack.md) is the languages, crates, and licences.
 - [docs/roadmap.md](docs/roadmap.md) is what is built and what comes next.
 - [docs/research](docs/research/README.md) records how Mixxx and openDJ solve the hard audio problems. Those notes are the evidence under the decisions above.

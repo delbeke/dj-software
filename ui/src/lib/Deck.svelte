@@ -2,14 +2,26 @@
   import { onMount, untrack } from "svelte";
   import type { CueMark, DeckLive, LoadedTrack } from "./api";
   import { drawnAt, follow, type Glide, type Motion } from "./motion";
+  import StatusBox from "./StatusBox.svelte";
+  import { bpmStatus, clock, keyStatus, timeStatus } from "./status";
   import { heardBpm, tempoPercent } from "./tempo";
   import { drag } from "./pane/drag.svelte";
   import { attachWaveform, liveLoop, loopKey } from "./waveform";
 
   type Stamp = DeckLive & { receivedAt: number };
 
-  let { index, track, live }: { index: number; track: LoadedTrack | null; live: Stamp | null } =
-    $props();
+  let {
+    index,
+    track,
+    live,
+    against,
+  }: {
+    index: number;
+    track: LoadedTrack | null;
+    live: Stamp | null;
+    /** What this deck is mixed into. Null on the deck that leads. */
+    against: { bpm: number | null; key: string | null } | null;
+  } = $props();
 
   let overviewCanvas = $state<HTMLCanvasElement | null>(null);
   let detailCanvas = $state<HTMLCanvasElement | null>(null);
@@ -35,6 +47,12 @@
   );
   const dropHere = $derived(drag.active && drag.target?.kind === "deck" && drag.target.deck === index);
   let shown = $state(0);
+  const rate = $derived(live?.sampleRate || view?.sampleRate || 0);
+  const length = $derived(live?.duration || view?.durationFrames || 0);
+  const left = $derived(view && rate > 0 && length > 0 ? Math.max(0, length - shown) / rate : null);
+  const bpmIs = $derived(bpmStatus(view?.bpm ?? null, bpm, against?.bpm ?? null));
+  const keyIs = $derived(keyStatus(view?.musicalKey ?? null, against?.key ?? null));
+  const timeIs = $derived(timeStatus(left, live?.playing ?? false, live?.loopEnd != null));
   let head: Glide | null = null;
   let ghostHead: Glide | null = null;
 
@@ -81,12 +99,6 @@
     return () => cancelAnimationFrame(handle);
   });
 
-  function clock(seconds: number | null): string {
-    if (seconds == null || !Number.isFinite(seconds)) return "—";
-    const whole = Math.max(0, Math.floor(seconds));
-    return `${Math.floor(whole / 60)}:${String(whole % 60).padStart(2, "0")}`;
-  }
-
   $effect(() => {
     const loaded = track;
     if (!overview || !detail) return;
@@ -129,20 +141,29 @@
 
 <section class="deck" class:drop-deck={dropHere} aria-label="Deck {index + 1}" data-deck={index}>
   <div class="facts" class:coloured={!!view?.colour} style:--track-colour={view?.colour ?? undefined}>
-    {#if view}
-      <div class="title">{view.title || "Untitled"}</div>
-      <div class="artist">{view.artist}</div>
-      <div class="meta">
-        <span class="bpm" title={view.bpm != null ? `${view.bpm.toFixed(2)} recorded` : undefined}
-          >{bpm != null ? bpm.toFixed(2) : "—"}</span
-        >
-        <span class="pitch" class:moved={percent !== "0.00%"}>{percent}</span>
-        <span>{view.musicalKey ?? "—"}</span>
-        <span>{clock((live?.sampleRate || view.sampleRate) ? shown / (live?.sampleRate || view.sampleRate || 1) : 0)} / {clock(view.durationFrames != null && view.sampleRate ? view.durationFrames / view.sampleRate : null)}</span>
-      </div>
-    {:else}
-      <div class="idle">Deck {index + 1}</div>
-    {/if}
+    <div>
+      <div class="title">{view ? view.title || "Untitled" : `Deck ${index + 1}`}</div>
+      <div class="artist">{view ? view.artist : "Empty"}</div>
+    </div>
+    <div class="boxes">
+      <StatusBox
+        label="BPM"
+        value={bpm != null ? bpm.toFixed(2) : "—"}
+        state={bpmIs.state}
+        note={bpmIs.note}
+        minor={view?.bpm != null ? { label: "Orig", value: view.bpm.toFixed(2) } : null}
+      />
+      <StatusBox label={keyIs.note || "Key"} value={view?.musicalKey?.trim() || "—"} state={keyIs.state} />
+      <StatusBox
+        label="Left"
+        value={clock(left, timeIs.state === "warn" || timeIs.state === "alarm")}
+        state={timeIs.state}
+        note={left != null ? `of ${clock(length / rate)}` : ""}
+        played={left != null ? shown / length : null}
+        blink={timeIs.blink}
+      />
+      <StatusBox label="Pitch %" value={view ? percent : "—"} state={view ? "idle" : "none"} />
+    </div>
   </div>
   <div class="waves">
     <div class="wave">
