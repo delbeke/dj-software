@@ -2,7 +2,7 @@
 //! by the language it is written in. The host refuses a peer whose protocol
 //! version does not match.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 pub mod crossover;
 
@@ -33,6 +33,15 @@ pub const PROTOCOL_VERSION: u32 = 1;
 /// `cues` is every cue the deck holds right now, so a cue set on the
 /// controller is marked before it reaches the catalogue. The main cue comes
 /// first, then the pads, then the memory cues.
+///
+/// `grid` is the grid the deck plays on, which an edit moves before the
+/// catalogue has it. `sync` is true while the deck follows the master, and
+/// `gliding` while its tempo is on its way to another.
+///
+/// `fader` is where the hardware tempo fader points, `-1` at the slow end and
+/// `1` at the fast end. Times `LiveState::tempo_range`, plus one, it is a
+/// tempo. It is absent until the fader has moved, because a controller cannot
+/// be asked.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DeckState {
@@ -49,12 +58,25 @@ pub struct DeckState {
     pub slip_position: Option<f64>,
     pub firing_cue: Option<f64>,
     pub cues: Vec<CuePoint>,
+    pub grid: Option<GridPoint>,
+    pub key_lock: bool,
+    pub sync: bool,
+    pub gliding: bool,
+    pub fader: Option<f64>,
+}
+
+/// A grid with one tempo. `origin` is the source frame of beat 1 of bar 1.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct GridPoint {
+    pub bpm: f64,
+    pub origin: f64,
 }
 
 /// One cue on a deck. `kind` is `main`, `hot`, or `memory`. `slot` is the
 /// pad or memory slot from 0, and absent on the main cue. `frame` is the
 /// exact source frame. `end_frame` is set on a pad that holds a loop: `frame`
-/// is its in point and `end_frame` its out point.
+/// is its in point and `end_frame` its out point. `auto` is set on a loop
+/// that turns on when the playhead reaches it.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CuePoint {
@@ -63,6 +85,8 @@ pub struct CuePoint {
     pub frame: f64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub end_frame: Option<f64>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub auto: bool,
 }
 
 /// Both decks, plus a counter that moves only when a deck takes a new file.
@@ -71,12 +95,101 @@ pub struct CuePoint {
 /// started, clockwise positive. `loads` counts the load button presses per
 /// deck. They are totals, not events, so a screen that misses a message still
 /// moves by the right amount: it acts on the change since the last one it saw.
+///
+/// `master` is the deck sync follows, absent until one is chosen.
+/// `tempo_range` is half the travel of the tempo faders: `0.08` is ±8%.
 #[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct LiveState {
     pub revision: u64,
     pub decks: Vec<DeckState>,
     pub browse: i64,
     pub loads: Vec<u64>,
+    pub master: Option<u8>,
+    pub tempo_range: f64,
+    pub quantize: Snap,
+}
+
+/// The quantize settings. `division` is the width of one step in beats, and
+/// 0 is off. Each flag is one gesture that snaps.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Snap {
+    pub division: f64,
+    pub cue_set: bool,
+    pub cue_jump: bool,
+    pub loops: bool,
+    pub play_start: bool,
+    pub beat_jump: bool,
+    /// A jump on a synced deck lands on the master's beat.
+    pub master_phase: bool,
+}
+
+/// What the screen asks of the decks: one text frame each, on the socket that
+/// carries [`LiveState`]. Values are absolute, so a message that arrives twice
+/// changes nothing. An edit names the track it was made for, and is dropped
+/// when the deck has moved on to another.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(
+    tag = "do",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub enum Control {
+    Quantize {
+        snap: Snap,
+    },
+    TempoRange {
+        range: f64,
+    },
+    KeyLock {
+        deck: u8,
+        on: bool,
+    },
+    Master {
+        deck: u8,
+    },
+    /// Move the tempo to `tempo` over `beats`. No beats is at once.
+    Glide {
+        deck: u8,
+        tempo: f64,
+        beats: f64,
+    },
+    StopGlide {
+        deck: u8,
+    },
+    /// The whole grid. Without one the deck has no grid.
+    Grid {
+        deck: u8,
+        track_id: i64,
+        grid: Option<GridPoint>,
+    },
+    /// Put a mark. An `end_frame` makes a pad hold a loop.
+    Mark {
+        deck: u8,
+        track_id: i64,
+        mark: MarkSlot,
+        frame: f64,
+        #[serde(default)]
+        end_frame: Option<f64>,
+        #[serde(default)]
+        auto: bool,
+    },
+    ClearMark {
+        deck: u8,
+        track_id: i64,
+        mark: MarkSlot,
+    },
+}
+
+/// Which mark. `slot` counts from 0 and the main cue has none.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum MarkSlot {
+    Main,
+    Hot { slot: u8 },
+    Memory { slot: u8 },
 }
 
 /// What a block is. Sent in the handshake so the host knows which role the

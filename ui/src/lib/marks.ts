@@ -39,6 +39,7 @@ const FLAG_MIN = 12;
 
 export type Tag = {
   kind: CueMark["kind"];
+  slot: number | null;
   /** The cue's own x, in CSS pixels from the left of the canvas. */
   x: number;
   /** Pad and memory cues count from 1, as the pads are printed. Main has none. */
@@ -47,6 +48,10 @@ export type Tag = {
   width: number;
   /** The flag hangs left of its line, because there is no room on the right. */
   flip: boolean;
+  /** The mark the settings strip has open. */
+  selected: boolean;
+  /** Where a pad's loop ends, in the same pixels. */
+  end: number | null;
 };
 
 /**
@@ -63,20 +68,52 @@ export function layoutTags(
   span: number,
   width: number,
   measure: (label: string) => number,
+  selected: Pick<CueMark, "kind" | "slot"> | null = null,
 ): Tag[] {
   if (!(duration > 0) || !(span > 0) || !(width > 0)) return [];
   const tags: Tag[] = [];
   for (const cue of layered(cues)) {
     const x = ((cue.frame / duration - origin) / span) * width;
-    const label = cue.kind === "main" ? "" : String((cue.slot ?? 0) + 1);
+    const number = String((cue.slot ?? 0) + 1);
+    // A loop that turns itself on says so beside its number.
+    const label = cue.kind === "main" ? "" : cue.auto ? `${number} ↻` : number;
     const flag = cue.kind === "main" ? 0 : Math.max(FLAG_MIN, Math.ceil(measure(label)) + FLAG_PAD * 2);
     if (x < -flag || x > width + flag) continue;
-    tags.push({ kind: cue.kind, x, label, width: flag, flip: flag > 0 && x + flag > width });
+    tags.push({
+      kind: cue.kind,
+      slot: cue.slot,
+      x,
+      label,
+      width: flag,
+      flip: flag > 0 && x + flag > width,
+      selected: !!selected && selected.kind === cue.kind && (selected.slot ?? 0) === (cue.slot ?? 0),
+      end: cue.endFrame != null ? ((cue.endFrame / duration - origin) / span) * width : null,
+    });
   }
   return tags;
 }
 
+/** How far from a mark's line a click still lands on it. */
+const REACH = 9;
+
+/** The mark under `x`: on its flag, or nearest to its line. */
+export function tagAt(tags: Tag[], x: number): Tag | null {
+  let best: Tag | null = null;
+  let near = REACH;
+  for (const tag of tags) {
+    const along = tag.flip ? tag.x - x : x - tag.x;
+    const far = along > 0 && along < tag.width ? 0 : Math.abs(along);
+    if (far < near || (far === near && best)) {
+      near = far;
+      best = tag;
+    }
+  }
+  return best;
+}
+
 const HEAD = 5;
+const HEAD_SELECTED = 8;
+const SELECTED = "#ffffff";
 
 /** Paint the heads and flags onto a 2D canvas the size of the wave. */
 export function paintTags(
@@ -91,21 +128,30 @@ export function paintTags(
   context.font = FLAG_FONT;
   context.textBaseline = "middle";
   context.textAlign = "center";
+  context.strokeStyle = SELECTED;
+  context.lineWidth = 2;
   for (const tag of tags) {
+    if (tag.selected) {
+      context.fillStyle = SELECTED;
+      context.fillRect(tag.x - 1, 0, 2, height);
+      if (tag.end != null) context.fillRect(tag.end - 1, 0, 2, height);
+    }
     if (tag.kind === "main") {
+      const head = tag.selected ? HEAD_SELECTED : HEAD;
       // A cue on the first or last pixel keeps a whole head, a few pixels in.
-      const x = Math.min(Math.max(tag.x, HEAD), width - HEAD);
+      const x = Math.min(Math.max(tag.x, head), width - head);
       context.fillStyle = css(MARK.main);
       context.beginPath();
-      context.moveTo(x - HEAD, 0);
-      context.lineTo(x + HEAD, 0);
-      context.lineTo(x, HEAD * 1.4);
+      context.moveTo(x - head, 0);
+      context.lineTo(x + head, 0);
+      context.lineTo(x, head * 1.4);
       context.closePath();
-      context.moveTo(x - HEAD, height);
-      context.lineTo(x + HEAD, height);
-      context.lineTo(x, height - HEAD * 1.4);
+      context.moveTo(x - head, height);
+      context.lineTo(x + head, height);
+      context.lineTo(x, height - head * 1.4);
       context.closePath();
       context.fill();
+      if (tag.selected) context.stroke();
       continue;
     }
     const top = tag.kind === "hot";
@@ -124,6 +170,7 @@ export function paintTags(
     context.beginPath();
     context.roundRect(left, y, tag.width, FLAG_HEIGHT, radii);
     context.fill();
+    if (tag.selected) context.stroke();
     context.fillStyle = "#101216";
     context.fillText(tag.label, left + tag.width / 2, y + FLAG_HEIGHT / 2 + 0.5);
   }

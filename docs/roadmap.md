@@ -128,7 +128,7 @@ The catalogue. The grid and the main and hot cues are copied in the blocks above
 
 ## 11. Screen
 
-The window follows the deck. It loads a track and listens for position and speed. It does not send cue, loop, tempo, or sync.
+The window follows the deck. It loads a track and listens for position and speed. The settings strip edits a grid, a mark, and the tempo. Play, sync, and the mixer stay on the controller.
 
 - [x] The host serves the catalogue on localhost. The window does not open the database
 - [x] Two stacked deck strips: facts on the left, the waveform on the right
@@ -143,6 +143,8 @@ The window follows the deck. It loads a track and listens for position and speed
 - [x] Tauri desktop shell, so the window is an app and not a browser tab
 - [x] The window says when the host is not running, and reconnects
 - [x] BPM, key, time left, and pitch are status boxes: the ground turns orange or red when the incoming deck does not fit the other, and the last seconds blink ([style.md](style.md))
+- [x] The settings strip between the decks and the library edits the grid and the marks, glides the tempo to the fader or to zero, and holds quantize, the fader range, key lock, and master ([direction.md](direction.md#settings-strip))
+- [x] The settings strip checked with the FLX4: the fader box against the real fader, an edit while a deck plays, and the fader range
 
 ## 12. Mixer and the FLX4 outputs
 
@@ -187,9 +189,10 @@ The catalogue and the waveform already know a memory cue and a saved loop. The d
 - [x] Auto cue: a track with no stored main cue gets one on its first sound, -60 dBFS by default. A first sound within the cue snap of a grid beat takes that beat. An untouched auto cue is not written back
 - [x] The live state carries the deck's cues, so the screen marks a cue as soon as it is set
 - [x] Each mark kind has its own colour: the main cue is amber with a head at both edges, pads are blue flags along the top, memory cues are red flags along the bottom, and a loop is green. Pads and memory cues show their number
-- [ ] Loading another track on a deck writes back the cues of the track it replaces
+- [x] Loading another track on a deck writes back the cues of the track it replaces
 - [x] Hot loops: shift and an empty pad while a loop is on stores that loop on the pad, and the pad jumps to its in point with the loop on. A roll is a hold, so a pad set during one stores a plain cue. The catalogue keeps the out point, loading does not arm it, and the waves draw it as a blue bar from the pad to its out point
 - [x] Hot loops checked on a plugged-in FLX4
+- [x] Auto hot loops: the loop turns on when the playhead reaches its in point. After loop exit it waits for the next pass
 
 ## 15. Catalogue follow-ups
 
@@ -227,7 +230,7 @@ Decode on a worker. The callback reads published chunks. Analysis stays off that
 - [x] Loudness (EBU R128) and peak, stored for replay gain
 - [ ] A partial waveform while a track is still being read
 - [ ] The analyser can store a flexible grid
-- [ ] A grid edit writes back. The deck still holds one tempo and a first beat
+- [x] A grid edit writes back. The deck still holds one tempo and a first beat, so a flexible grid is not edited
 
 ## 17. The rest of the controller
 
@@ -235,6 +238,7 @@ Read from the device, then bind. Master cue is block 12. The numbers come from a
 
 - [x] EQ and the filter on the hardware knobs, with soft takeover. Fully left kills the band, 12 o'clock is flat and bypassed, fully right is +6 dB
 - [x] The headphone cue-mix knob bound in the map
+- [x] The tempo fader has to catch the tempo again after sync, a glide, or another fader range. Its next step used to pull the deck back
 - [x] Headphone cue per deck on the hardware
 - [x] Browse knob and load buttons. The host counts them in the live state, and the screen moves its cursor and loads that row
 - [x] Beat loop on the pads and 4 BEAT/EXIT, halve and double on CUE/LOOP CALL, and the pad modes listed in the map
@@ -252,6 +256,7 @@ Many options, one file, a default for every key. Live controls win after launch.
 - [x] `deck.auto_cue` turns auto cue off, and `deck.auto_cue_db` sets its level
 - [x] `deck.cue_snap_ms` sets the cue snap for main, hot, and auto cues, 50 ms by default, 0 for off
 - [ ] One config file with a default for every key
+- [ ] The file sets quantize and the tempo fader range at launch. Today they start from their defaults and the map
 - [ ] Live controls win over the file for the rest of the session
 - [ ] The file chooses which cue kinds start-on-next-cue counts
 
@@ -259,7 +264,8 @@ Many options, one file, a default for every key. Live controls win after launch.
 
 The screen loads a track over localhost and listens for position and speed. This block is the shared control socket.
 
-- [ ] Control over a WebSocket: load, seek, cues, loops, tempo, quantize, library queries
+- [x] The live socket takes grid, mark, quantize, fader range, key lock, master, and glide messages from the screen
+- [ ] Control over a WebSocket: load, seek, play, loops, sync, library queries
 - [ ] Message types defined once in `protocol` and generated for TypeScript
 - [ ] Handshake with a protocol version, and a refusal for the wrong version
 - [ ] An external block can take over a role

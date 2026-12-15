@@ -20,6 +20,10 @@
   --alarm-text: #1d0200;
   --alarm-dark: #2b0703;
   --none-text: #2d6270;
+  --key: #1c1f26;
+  --key-hover: #2f333d;
+  --key-on: #414651;
+  --key-off-text: #5c616b;
 }
 
 * {
@@ -44,7 +48,7 @@ textarea {
 
 .app {
   display: grid;
-  grid-template-rows: 168px 168px minmax(0, 1fr);
+  grid-template-rows: 168px 168px 92px minmax(0, 1fr);
   height: 100%;
   overflow: hidden;
 }
@@ -227,6 +231,188 @@ textarea {
   text-transform: uppercase;
 }
 
+button.status-box {
+  border: 0;
+  text-align: left;
+  cursor: pointer;
+}
+
+button.status-box:hover {
+  outline: 1px solid var(--text);
+  outline-offset: -1px;
+}
+
+button.status-box.open,
+.status-box:focus-visible,
+.key:focus-visible {
+  outline: 2px solid #fff;
+  outline-offset: -2px;
+}
+
+.status-box.compact {
+  flex: none;
+  padding: 4px 6px;
+}
+
+.status-box.compact .value {
+  height: 20px;
+  font-size: 18px;
+  line-height: 20px;
+}
+
+/* The settings strip: one row of 44 px with empty ground above and below. */
+.strip {
+  display: grid;
+  grid-template-columns: 200px minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  min-width: 0;
+  padding: 20px 0 28px;
+  overflow: hidden;
+  container-type: inline-size;
+}
+
+.strip .subject {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 1px;
+  min-width: 0;
+  padding: 0 8px 0 14px;
+}
+
+.strip .subject.coloured::before {
+  content: "";
+  position: absolute;
+  top: 2px;
+  bottom: 2px;
+  left: 5px;
+  width: 4px;
+  background: var(--track-colour);
+}
+
+.strip .title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 15px;
+  line-height: 1.25;
+}
+
+.strip .artist {
+  overflow: hidden;
+  color: var(--text-quiet);
+  font-size: 13px;
+  line-height: 1.25;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.strip .flag {
+  flex: none;
+  min-width: 16px;
+  padding: 0 4px;
+  color: #101216;
+  font: 600 11px/16px "Segoe UI", sans-serif;
+  text-align: center;
+}
+
+.strip .controls {
+  display: flex;
+  gap: 28px;
+  min-width: 0;
+  padding: 0 16px;
+}
+
+.strip .set {
+  display: flex;
+  flex: none;
+  gap: 2px;
+}
+
+.strip .end {
+  margin-left: auto;
+}
+
+.strip input {
+  width: 96px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 0;
+  outline: 0;
+  background: var(--text);
+  color: var(--ground);
+  font: 600 20px Bahnschrift, sans-serif;
+}
+
+/* Something to press. Neutral ground, because teal is a fact. */
+.key {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  min-width: 34px;
+  padding: 0 6px;
+  border: 0;
+  background: var(--key);
+  color: var(--text);
+  font: 600 15px/1.1 Bahnschrift, "Arial Narrow", sans-serif;
+  font-variation-settings: "wdth" 85;
+  white-space: nowrap;
+  cursor: pointer;
+  user-select: none;
+  touch-action: manipulation;
+}
+
+.key small {
+  font-size: 10.5px;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+  opacity: 0.75;
+}
+
+.key.word {
+  min-width: 44px;
+  font-size: 13px;
+}
+
+.key:hover {
+  background: var(--key-hover);
+}
+
+.key[aria-pressed="true"] {
+  background: var(--key-on);
+  color: #fff;
+  box-shadow: inset 0 -3px 0 var(--text);
+}
+
+.key[aria-pressed="true"] small {
+  opacity: 1;
+}
+
+.key:disabled {
+  background: none;
+  box-shadow: none;
+  color: var(--key-off-text);
+  cursor: default;
+}
+
+@container (max-width: 1180px) {
+  .strip .controls {
+    gap: 14px;
+    padding: 0 8px;
+  }
+
+  .key {
+    min-width: 28px;
+    padding: 0 3px;
+  }
+
+  .key.word {
+    min-width: 36px;
+  }
+}
+
 .waves {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
@@ -243,6 +429,7 @@ textarea {
   min-height: 0;
   overflow: hidden;
   background: var(--wave-ground);
+  touch-action: none;
 }
 
 

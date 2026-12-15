@@ -6,7 +6,7 @@
 //! callback publishes, and send only the lights that changed.
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -46,7 +46,7 @@ impl Drop for Controller {
 pub(crate) fn attach(
     map: Map,
     port: &str,
-    mut producer: rtrb::Producer<Directed>,
+    producer: Arc<Mutex<rtrb::Producer<Directed>>>,
     panel: Arc<Panel>,
 ) -> Result<Controller, HostError> {
     let lights = match connect_output_first(port) {
@@ -63,12 +63,21 @@ pub(crate) fn attach(
             panel.set_pad_mode(deck, mode);
         }
     }
+    if let Some(range) = map.tempo_range() {
+        panel.set_tempo_range(range);
+    }
     let mut session = Session::new(map);
     let input = connect_first(port, move |_stamp, bytes, _| {
         let Some(message) = dj_controllers::parse_midi(bytes) else {
             return;
         };
-        for output in session.handle(message, &*panel) {
+        let outputs = session.handle(message, &*panel);
+        for deck in 0..2 {
+            if let Some(throw) = session.tempo_fader(deck) {
+                panel.set_tempo_fader(deck, throw);
+            }
+        }
+        for output in outputs {
             let command = match output {
                 Output::Deck { deck, command } => Directed { deck, command },
                 Output::Crossfader(position) => Directed {
@@ -92,7 +101,10 @@ pub(crate) fn attach(
                     continue;
                 }
             };
-            let _ = producer.push(command);
+            // Shared with the screen's thread, never with the callback.
+            if let Ok(mut producer) = producer.lock() {
+                let _ = producer.push(command);
+            }
         }
     })?;
     Ok(Controller {

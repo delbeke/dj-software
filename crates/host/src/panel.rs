@@ -21,6 +21,12 @@ pub struct Panel {
     /// One bit per pad, eight per deck.
     hot: AtomicU16,
     tempo: [AtomicU64; DECKS],
+    tempo_moves: [AtomicU64; DECKS],
+    /// Where the hardware tempo fader points, NaN until it has moved.
+    tempo_fader: [AtomicU64; DECKS],
+    /// Half the travel of the tempo faders. The map sets it and the screen
+    /// changes it.
+    tempo_range: AtomicU64,
     gain: [AtomicU64; DECKS],
     eq: [[AtomicU64; 3]; DECKS],
     filter: [AtomicU64; DECKS],
@@ -70,6 +76,9 @@ impl Default for Panel {
             following: AtomicU8::new(0),
             hot: AtomicU16::new(0),
             tempo: std::array::from_fn(|_| float(1.0)),
+            tempo_moves: std::array::from_fn(|_| AtomicU64::new(0)),
+            tempo_fader: std::array::from_fn(|_| float(f64::NAN)),
+            tempo_range: float(0.08),
             gain: std::array::from_fn(|_| float(1.0)),
             eq: std::array::from_fn(|_| std::array::from_fn(|_| float(1.0))),
             filter: std::array::from_fn(|_| float(0.5)),
@@ -135,6 +144,7 @@ impl Panel {
             }
             self.loop_beats[index].store(beats.to_bits(), Ordering::Relaxed);
             self.tempo[index].store(deck.tempo().to_bits(), Ordering::Relaxed);
+            self.tempo_moves[index].store(deck.tempo_moves(), Ordering::Relaxed);
             self.gain[index].store(f64::from(engine.gain(index)).to_bits(), Ordering::Relaxed);
             for band in [EqBand::Low, EqBand::Mid, EqBand::High] {
                 let gain = f64::from(deck.eq(band));
@@ -175,6 +185,26 @@ impl Panel {
         }
     }
 
+    pub fn set_tempo_range(&self, range: f64) {
+        self.tempo_range.store(range.to_bits(), Ordering::Relaxed);
+    }
+
+    pub fn range(&self) -> f64 {
+        read(&self.tempo_range)
+    }
+
+    /// The hardware tempo fader of `deck` is at `throw`, `-1` slow to `1` fast.
+    pub fn set_tempo_fader(&self, deck: u8, throw: f64) {
+        if let Some(cell) = self.tempo_fader.get(deck as usize) {
+            cell.store(throw.to_bits(), Ordering::Relaxed);
+        }
+    }
+
+    pub fn tempo_fader(&self, deck: u8) -> Option<f64> {
+        let throw = self.tempo_fader.get(deck as usize).map(read)?;
+        throw.is_finite().then_some(throw)
+    }
+
     /// Every browse click since the host started.
     pub fn browsed(&self) -> i64 {
         self.browse.load(Ordering::Relaxed)
@@ -200,6 +230,16 @@ impl dj_controllers::State for Panel {
 
     fn tempo(&self, deck: u8) -> f64 {
         self.tempo.get(deck as usize).map(read).unwrap_or(1.0)
+    }
+
+    fn tempo_moves(&self, deck: u8) -> u64 {
+        self.tempo_moves
+            .get(deck as usize)
+            .map_or(0, |count| count.load(Ordering::Relaxed))
+    }
+
+    fn tempo_range(&self) -> Option<f64> {
+        Some(self.range())
     }
 
     fn gain(&self, deck: u8) -> f64 {

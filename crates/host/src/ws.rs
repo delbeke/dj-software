@@ -1,7 +1,7 @@
 //! A small WebSocket writer for the deck feed.
 //!
-//! The window sends nothing we act on. We read only so a ping or a close
-//! does not fill the socket, and we write one text frame of deck state.
+//! We write one text frame of deck state at a time. What the window sends
+//! back is handed on as text: [`crate::desk`] reads it.
 
 use std::io::{self, Read, Write};
 use std::net::TcpStream;
@@ -21,8 +21,9 @@ impl Client {
         }
     }
 
-    /// Read whatever the browser has sent. `false` means the socket is done.
-    pub(crate) fn pump(&mut self) -> bool {
+    /// Read whatever the browser has sent and add its text frames to `heard`,
+    /// in order. `false` means the socket is done.
+    pub(crate) fn pump(&mut self, heard: &mut Vec<String>) -> bool {
         let mut buf = [0u8; 2048];
         loop {
             match self.stream.read(&mut buf) {
@@ -41,6 +42,7 @@ impl Client {
             match self.next_frame() {
                 Frame::NeedMore => return true,
                 Frame::Done => {}
+                Frame::Text(payload) => heard.extend(String::from_utf8(payload)),
                 Frame::Close => return false,
                 Frame::Ping(payload) => {
                     if !self.send(0xA, &payload) {
@@ -80,6 +82,7 @@ impl Client {
         if self.pending.len() < 2 {
             return Frame::NeedMore;
         }
+        let whole = self.pending[0] & 0x80 != 0;
         let opcode = self.pending[0] & 0x0f;
         let masked = self.pending[1] & 0x80 != 0;
         let short = (self.pending[1] & 0x7f) as usize;
@@ -116,6 +119,8 @@ impl Client {
         match opcode {
             0x8 => Frame::Close,
             0x9 => Frame::Ping(payload),
+            // A control message is one whole frame. Pieces are not joined.
+            0x1 if whole => Frame::Text(payload),
             _ => Frame::Done,
         }
     }
@@ -126,6 +131,7 @@ enum Frame {
     Done,
     Close,
     Ping(Vec<u8>),
+    Text(Vec<u8>),
 }
 
 pub(crate) fn accept_key(key: &str) -> String {

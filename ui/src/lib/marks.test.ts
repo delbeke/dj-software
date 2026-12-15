@@ -1,5 +1,5 @@
 import type { CueMark } from "./api.ts";
-import { layered, layoutTags } from "./marks.ts";
+import { layered, layoutTags, tagAt } from "./marks.ts";
 
 function check(name: string, ok: boolean) {
   if (!ok) throw new Error(name);
@@ -32,5 +32,11 @@ check("the main cue has no number and no flag", main?.label === "" && main.width
 const zoomed = layoutTags(cues, 1_000, 0.4, 0.2, 400, width);
 check("a zoomed view keeps only what it shows", zoomed.length === 1 && zoomed[0].label === "12");
 check("a zoomed cue sits at its place in the window", Math.abs(zoomed[0].x - 200) < 1e-9);
+
+check("a click on a line or a flag finds the mark", tagAt(tags, 46)?.label === "1" || tagAt(tags, 46)?.kind === "main");
+check("a click on a flag that hangs left", tagAt(tags, 486)?.label === "8");
+check("a click on the wave finds nothing", tagAt(tags, 200) === null);
+const auto = layoutTags([{ kind: "hot", slot: 1, frame: 100, endFrame: 300, auto: true }], 1_000, 0, 1, 500, width, { kind: "hot", slot: 1 })[0];
+check("an auto loop says so, and its end is known", auto.label === "2 ↻" && auto.selected && auto.end === 150);
 
 check("no track, no marks", layoutTags(cues, 0, 0, 1, 500, width).length === 0);

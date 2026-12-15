@@ -6,7 +6,7 @@
 
 use crate::command::{Command, CueSlot};
 use crate::deck::Deck;
-use crate::grid::{phase_error, Playhead, Quantize};
+use crate::grid::{matched_tempo, phase_error, wrap_phase, BeatGrid, Playhead, Quantize};
 
 /// Most frames rendered between two sync updates. The per-deck buffers are this long.
 const CHUNK: usize = 256;
@@ -261,6 +261,7 @@ impl Engine {
         }
         match command {
             Command::Sync => self.engage_sync(deck),
+            Command::SetGrid(grid) => self.edit_grid(deck, grid),
             // Play during a cue hold keeps the deck going when CUE comes up.
             // The deck is already moving, so there is no start to delay.
             Command::Play | Command::Pause if self.decks[deck].is_previewing_cue() => {
@@ -437,8 +438,15 @@ impl Engine {
     }
 
     /// How far the master is ahead of `deck` if `deck` were at `position`, in
-    /// `deck`'s beats. Nothing when either deck lacks a grid or a file.
+    /// `deck`'s beats, past the offset a grid edit told sync to keep. Nothing
+    /// when either deck lacks a grid or a file.
     fn phase_error_at(&self, deck: usize, position: f64, master: usize) -> Option<f64> {
+        let error = self.grid_error_at(deck, position, master)?;
+        Some(wrap_phase(error - self.decks[deck].sync_offset()))
+    }
+
+    /// The same distance measured on the grids alone.
+    fn grid_error_at(&self, deck: usize, position: f64, master: usize) -> Option<f64> {
         let leader = &self.decks[master];
         let follower = &self.decks[deck];
         let leader_grid = leader.grid()?;
@@ -459,11 +467,70 @@ impl Engine {
         ))
     }
 
+    /// Replace a grid by hand without moving what is heard.
+    ///
+    /// Sync compares grids, so moving the lines looks like a phase error and
+    /// the deck would bend to close it. Every deck that sync holds on either
+    /// side of this grid takes the difference as the offset to keep.
+    fn edit_grid(&mut self, deck: usize, grid: Option<BeatGrid>) {
+        let before = self.decks[deck].grid().map(|grid| grid.bpm);
+        self.shift_offsets(deck, -1.0);
+        self.decks[deck].set_grid(grid);
+        let after = self.decks[deck].grid().map(|grid| grid.bpm);
+        if before != after {
+            self.rematch(deck);
+        }
+        self.shift_offsets(deck, 1.0);
+    }
+
+    /// A deck sync holds, with `edited` on either side of it.
+    fn held_against(&self, index: usize, edited: usize) -> Option<usize> {
+        let master = self.master.filter(|master| *master != index)?;
+        let touched = index == edited || master == edited;
+        (touched && self.decks[index].is_following()).then_some(master)
+    }
+
+    fn shift_offsets(&mut self, edited: usize, sign: f64) {
+        for index in 0..self.decks.len() {
+            let Some(master) = self.held_against(index, edited) else {
+                continue;
+            };
+            let position = self.decks[index].position_frames();
+            let error = self.grid_error_at(index, position, master).unwrap_or(0.0);
+            let offset = self.decks[index].sync_offset() + sign * error;
+            self.decks[index].set_sync_offset(offset);
+        }
+    }
+
+    /// A corrected BPM corrects the match as well. A step sync could not have
+    /// bent through is a different tempo, not a correction: the deck keeps
+    /// its speed and sync lets go.
+    fn rematch(&mut self, edited: usize) {
+        for index in 0..self.decks.len() {
+            let Some(master) = self.held_against(index, edited) else {
+                continue;
+            };
+            let (Some(leader), Some(follower)) =
+                (self.decks[master].grid(), self.decks[index].grid())
+            else {
+                continue;
+            };
+            let now = self.decks[index].tempo();
+            let wanted = matched_tempo(leader.bpm, self.decks[master].tempo(), follower.bpm);
+            if (wanted - now).abs() <= now * MAX_BEND {
+                self.decks[index].move_tempo(wanted);
+            } else {
+                self.decks[index].set_following(false);
+            }
+        }
+    }
+
     fn engage_sync(&mut self, deck: usize) {
         let Some(master) = self.resolve_master(deck) else {
             return;
         };
         self.master = Some(master);
+        self.decks[deck].set_sync_offset(0.0);
         self.match_tempo(deck, master);
         self.align_phase(deck, master);
         self.decks[deck].set_following(true);
@@ -477,8 +544,8 @@ impl Engine {
             return;
         };
         let tempo =
-            crate::grid::matched_tempo(leader.bpm, self.decks[master].tempo(), follower.bpm);
-        self.decks[deck].set_tempo(tempo);
+            matched_tempo(leader.bpm, self.decks[master].tempo(), follower.bpm);
+        self.decks[deck].move_tempo(tempo);
     }
 
     fn align_phase(&mut self, deck: usize, master: usize) {
@@ -663,6 +730,7 @@ impl Engine {
         }
         let start = self.decks[deck].cue(CueSlot::Main).unwrap_or(0.0);
         self.decks[deck].seek_frames(start);
+        self.decks[deck].set_sync_offset(0.0);
         self.match_tempo(deck, master);
         self.align_phase(deck, master);
         self.decks[deck].set_following(true);

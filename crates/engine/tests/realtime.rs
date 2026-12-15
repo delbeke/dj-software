@@ -128,6 +128,37 @@ fn commands_and_rendering_do_not_allocate() {
         engine.apply(1, Command::ClearStartOnNextCue);
         engine.apply(4, Command::SetMaster);
         engine.process(&mut buffer);
+        engine.apply(1, Command::ClearLoop);
+        engine.apply(
+            1,
+            Command::PlaceCue {
+                slot: CueSlot::Hot(5),
+                start: 10_000.0,
+                end: Some(34_000.0),
+                auto: true,
+            },
+        );
+        engine.apply(1, Command::SeekFrames(9_900.0));
+        engine.apply(1, Command::Sync);
+        engine.apply(
+            1,
+            Command::SetGrid(Some(BeatGrid {
+                bpm: 121.0,
+                origin: 300.0,
+            })),
+        );
+        engine.process(&mut buffer);
+        engine.apply(
+            1,
+            Command::GlideTempo {
+                to: 0.98,
+                beats: 4.0,
+            },
+        );
+        for _ in 0..20 {
+            engine.process(&mut buffer);
+        }
+        engine.apply(1, Command::StopGlide);
     });
     assert_eq!(
         allocations, 0,

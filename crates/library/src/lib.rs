@@ -240,6 +240,8 @@ pub struct Cue {
     /// The out point of a hot loop. `position_frame` is its in point. Only a
     /// pad holds one.
     pub end_frame: Option<f64>,
+    /// The hot loop turns on when the playhead reaches its in point.
+    pub auto: bool,
 }
 
 /// A saved loop. Inclusive start, exclusive end, in source frames.
@@ -324,6 +326,7 @@ impl Library {
                 1 => tx.execute_batch(schema::TO_2)?,
                 2 => tx.execute_batch(&schema::to_3())?,
                 3 => tx.execute_batch(schema::TO_4)?,
+                4 => tx.execute_batch(schema::TO_5)?,
                 other => return Err(Error::Schema(other)),
             }
             version += 1;
@@ -743,6 +746,15 @@ impl Library {
         Ok(())
     }
 
+    /// Forget the grid, so the analyser measures the track again.
+    pub fn clear_grid(&mut self, track_id: i64) -> Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute("DELETE FROM beats WHERE track_id = ?1", [track_id])?;
+        tx.execute("DELETE FROM grids WHERE track_id = ?1", [track_id])?;
+        tx.commit()?;
+        Ok(())
+    }
+
     pub fn grid(&self, track_id: i64) -> Result<Option<Grid>> {
         let row = self
             .conn
@@ -799,13 +811,15 @@ impl Library {
     }
 
     /// Store a loop on a pad, replacing whatever the pad held. Calling the
-    /// pad turns the loop on. A range that does not run forward is refused.
+    /// pad turns the loop on, and with `auto` so does the playhead reaching
+    /// its in point. A range that does not run forward is refused.
     pub fn set_hot_loop(
         &mut self,
         track_id: i64,
         slot: u8,
         start_frame: f64,
         end_frame: f64,
+        auto: bool,
     ) -> Result<i64> {
         self.require_track(track_id)?;
         let (kind_name, slot) = cue_columns(CueKind::Hot(slot))?;
@@ -818,9 +832,9 @@ impl Library {
             params![track_id, kind_name, slot],
         )?;
         let id = tx.query_row(
-            "INSERT INTO cues (track_id, kind, slot, position_frame, end_frame)
-             VALUES (?1, ?2, ?3, ?4, ?5) RETURNING id",
-            params![track_id, kind_name, slot, start_frame, end_frame],
+            "INSERT INTO cues (track_id, kind, slot, position_frame, end_frame, auto)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6) RETURNING id",
+            params![track_id, kind_name, slot, start_frame, end_frame, auto],
             |row| row.get(0),
         )?;
         tx.commit()?;
@@ -837,7 +851,7 @@ impl Library {
 
     pub fn cues(&self, track_id: i64) -> Result<Vec<Cue>> {
         let mut statement = self.conn.prepare(
-            "SELECT id, kind, slot, position_frame, end_frame FROM cues
+            "SELECT id, kind, slot, position_frame, end_frame, auto FROM cues
              WHERE track_id = ?1
              ORDER BY CASE kind WHEN 'main' THEN 0 WHEN 'hot' THEN 1 ELSE 2 END, slot, id",
         )?;
@@ -858,6 +872,7 @@ impl Library {
                         CueKind::Hot(_) => row.get(4)?,
                         _ => None,
                     },
+                    auto: row.get(5)?,
                 })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -1561,12 +1576,13 @@ mod tests {
         library.clear_cue(id, memory).unwrap();
         assert_eq!(library.cues(id).unwrap().len(), 3);
         assert!(library.cues(id).unwrap().iter().all(|cue| cue.end_frame.is_none()));
-        library.set_hot_loop(id, 7, 250.0, 750.5).unwrap();
-        assert!(library.set_hot_loop(id, 6, 10.0, 10.0).is_err());
-        assert!(library.set_hot_loop(id, 8, 10.0, 20.0).is_err());
+        library.set_hot_loop(id, 7, 250.0, 750.5, true).unwrap();
+        assert!(library.set_hot_loop(id, 6, 10.0, 10.0, false).is_err());
+        assert!(library.set_hot_loop(id, 8, 10.0, 20.0, false).is_err());
         let pad = library.cues(id).unwrap()[2];
         assert_eq!(pad.kind, CueKind::Hot(7));
         assert_eq!((pad.position_frame, pad.end_frame), (250.0, Some(750.5)));
+        assert!(pad.auto);
         assert_eq!(library.cues(id).unwrap().len(), 3, "the loop replaced the pad");
         library.set_cue(id, CueKind::Hot(7), 200.0).unwrap();
         assert_eq!(library.cues(id).unwrap()[2].end_frame, None);
@@ -2444,7 +2460,8 @@ mod tests {
         assert_eq!(cues.len(), 1);
         assert_eq!(cues[0].kind, CueKind::Hot(2));
         assert_eq!((cues[0].position_frame, cues[0].end_frame), (480.5, None));
-        library.set_hot_loop(1, 2, 480.5, 960.0).unwrap();
+        assert!(!cues[0].auto);
+        library.set_hot_loop(1, 2, 480.5, 960.0, false).unwrap();
         assert_eq!(library.cues(1).unwrap()[0].end_frame, Some(960.0));
     }
 

@@ -28,6 +28,7 @@ use serde::{Deserialize, Serialize};
 use crate::analysis::Batch;
 use crate::booth::{Output as DeckOutput, Prepared, Stage};
 use crate::config::{config_path, Config};
+use crate::desk::{Desk, OnDeck};
 use crate::library::{database_path, engine_grid, memory_frames, Pad};
 use crate::output::Directed;
 use crate::played::{crossfader_gain, DeckSample, PlayWatch};
@@ -49,21 +50,13 @@ pub struct ScreenOptions {
 struct Gate {
     stage: Arc<Stage>,
     clients: Arc<Mutex<Vec<Client>>>,
-    loaded: Arc<Mutex<[Option<OnDeck>; 2]>>,
+    desk: Arc<Desk>,
     batch: Batch,
     /// Linear level of the first sound, or `None` when auto cue is off.
     auto_cue: Option<f32>,
     /// `deck.cue_snap_ms` in seconds. A first sound this close to a beat is
     /// that beat: the onset and the beat the analyser placed are one hit.
     cue_snap: f64,
-}
-
-/// The file on a deck, for the write-back when the host stops.
-struct OnDeck {
-    path: PathBuf,
-    /// The main cue auto cue placed. A main cue still on that frame is not
-    /// written back, so a later change of level still applies to the track.
-    auto_cue: Option<f64>,
 }
 
 /// How far into a track auto cue looks for the first sound. A quieter intro
@@ -90,14 +83,18 @@ pub fn serve(options: &ScreenOptions) -> Result<(), HostError> {
         consumer,
         Arc::clone(&stop),
     );
+    let producer = Arc::new(Mutex::new(producer));
     let midi = if options.midi {
-        attach_midi(producer, Arc::clone(&stage))
+        attach_midi(Arc::clone(&producer), Arc::clone(&stage))
     } else {
-        drop(producer);
         None
     };
     let clients = Arc::new(Mutex::new(Vec::new()));
-    let loaded = Arc::new(Mutex::new([None, None]));
+    let desk = Arc::new(Desk::new(
+        Arc::clone(&stage),
+        Arc::clone(&library),
+        producer,
+    ));
     let batch = Batch::start(Arc::clone(&library));
     let publishing = {
         let stage = Arc::clone(&stage);
@@ -105,7 +102,8 @@ pub fn serve(options: &ScreenOptions) -> Result<(), HostError> {
         let stop = Arc::clone(&stop);
         let library = Arc::clone(&library);
         let threshold = config.library.played_after_seconds;
-        thread::spawn(move || publish_loop(stage, clients, stop, library, threshold))
+        let desk = Arc::clone(&desk);
+        thread::spawn(move || publish_loop(stage, clients, stop, library, threshold, desk))
     };
     let listener = TcpListener::bind(bind).map_err(|err| HostError::Library(err.to_string()))?;
     listener
@@ -124,7 +122,7 @@ pub fn serve(options: &ScreenOptions) -> Result<(), HostError> {
                 let gate = Gate {
                     stage: Arc::clone(&stage),
                     clients: Arc::clone(&clients),
-                    loaded: Arc::clone(&loaded),
+                    desk: Arc::clone(&desk),
                     batch: batch.clone(),
                     auto_cue: config.deck.auto_cue_level(),
                     cue_snap: config.deck.cue_snap_seconds(),
@@ -147,7 +145,7 @@ pub fn serve(options: &ScreenOptions) -> Result<(), HostError> {
     drop(decks);
     let _ = publishing.join();
     batch.shutdown();
-    remember(&mirrors, &loaded, &options.db);
+    remember(&mirrors, &desk.loaded, &options.db);
     if xruns > 0 {
         eprintln!("{xruns} audio callback error(s)");
     }
@@ -317,6 +315,7 @@ fn publish_loop(
     stop: Arc<AtomicBool>,
     library: Arc<Mutex<Library>>,
     played_after: f64,
+    desk: Arc<Desk>,
 ) {
     let mut watch = PlayWatch::new(played_after, 2);
     let mut session = None;
@@ -340,16 +339,25 @@ fn publish_loop(
         for (deck, track) in watch.tick(elapsed, &samples) {
             log_play(&library, &mut session, deck, track);
         }
+        let mut heard = Vec::new();
+        if let Ok(mut clients) = clients.lock() {
+            clients.retain_mut(|client| client.pump(&mut heard));
+        }
+        for text in &heard {
+            desk.hear(text);
+        }
+        desk.store(false);
         let mut live = serde_json::to_value(stage.snapshot()).unwrap_or_default();
         if let Some(object) = live.as_object_mut() {
             object.insert("catalogue".into(), crate::pane::catalogue_revision().into());
         }
         let body = live.to_string();
         if let Ok(mut clients) = clients.lock() {
-            clients.retain_mut(|client| client.pump() && client.send_text(&body));
+            clients.retain_mut(|client| client.send_text(&body));
         }
         thread::sleep(Duration::from_millis(16));
     }
+    desk.store(true);
     if let (Some(id), Ok(mut library)) = (session, library.lock()) {
         let _ = library.end_session(id, now_ms());
     }
@@ -425,6 +433,8 @@ fn load_deck(library: &Mutex<Library>, gate: &Gate, request: &str, body: &[u8]) 
             origin,
         );
     };
+    // Before the lookup: the same track may be coming back.
+    write_back(gate, deck, asked.track_id);
     let looked = match lookup(library, asked.track_id) {
         Ok(looked) => looked,
         Err(reply) => return cors(reply, origin),
@@ -482,8 +492,12 @@ fn load_deck(library: &Mutex<Library>, gate: &Gate, request: &str, body: &[u8]) 
         if gate.stage.track(deck) == asked.track_id {
             let revision = gate.stage.revision();
             if gate.stage.track(deck) == asked.track_id {
-                if let Ok(mut loaded) = gate.loaded.lock() {
-                    loaded[deck] = Some(OnDeck { path, auto_cue });
+                if let Ok(mut loaded) = gate.desk.loaded.lock() {
+                    loaded[deck] = Some(OnDeck {
+                        track: asked.track_id,
+                        path,
+                        auto_cue,
+                    });
                 }
                 let body = serde_json::json!({
                     "deck": deck,
@@ -507,6 +521,17 @@ fn load_deck(library: &Mutex<Library>, gate: &Gate, request: &str, body: &[u8]) 
         }
         thread::sleep(Duration::from_millis(1));
     }
+}
+
+/// Write back what is about to be replaced on `deck`, and what the other deck
+/// holds when it is the track being loaded.
+fn write_back(gate: &Gate, deck: usize, track: i64) {
+    gate.desk.store(true);
+    let other = 1 - deck;
+    if gate.stage.track(other) == track {
+        gate.desk.keep(other);
+    }
+    gate.desk.keep(deck);
 }
 
 /// The first frame at `level` in the first [`AUTO_CUE_SECONDS`] of `audio`.
@@ -744,7 +769,7 @@ fn stream_opened(file: File, ticket: LoadTicket) -> Result<dj_engine::Audio, Rep
 }
 
 fn attach_midi(
-    producer: rtrb::Producer<Directed>,
+    producer: Arc<Mutex<rtrb::Producer<Directed>>>,
     stage: Arc<Stage>,
 ) -> Option<crate::controller::Controller> {
     let path = PathBuf::from(crate::DEFAULT_MAP);
@@ -790,9 +815,7 @@ fn remember(
         let Some(mut stored) = mirror.load() else {
             continue;
         };
-        if stored.main.is_some() && stored.main == on_deck.auto_cue {
-            stored.main = None;
-        }
+        on_deck.drop_auto_cue(&mut stored);
         crate::library::remember(&stored, db, &on_deck.path);
     }
 }
@@ -1141,6 +1164,7 @@ fn track_view(library: &Library, id: i64) -> Result<TrackView, Reply> {
                 },
                 frame: cue.position_frame,
                 end_frame: cue.end_frame,
+                auto: cue.auto,
             })
             .collect(),
         loops: loops
@@ -1359,6 +1383,8 @@ struct CueView {
     frame: f64,
     #[serde(skip_serializing_if = "Option::is_none")]
     end_frame: Option<f64>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    auto: bool,
 }
 
 #[derive(Serialize)]
@@ -1510,6 +1536,7 @@ mod tests {
             let mirrors = [mirror, Arc::new(CueMirror::new())];
             let loaded = Mutex::new([
                 Some(OnDeck {
+                    track: id,
                     path: file.clone(),
                     auto_cue: Some(12.0),
                 }),
@@ -2086,7 +2113,8 @@ mod tests {
         let stage = Stage::new();
         stage.set_output_rate(48_000);
         let mut engine = Engine::new(48_000);
-        let (mut producer, mut consumer) = RingBuffer::<Directed>::new(32);
+        let (producer, mut consumer) = RingBuffer::<Directed>::new(32);
+        let producer = Arc::new(Mutex::new(producer));
         let stop = Arc::new(AtomicBool::new(false));
         let pumping = {
             let stage = Arc::clone(&stage);
@@ -2100,14 +2128,19 @@ mod tests {
             })
         };
         let clients = Arc::new(Mutex::new(Vec::new()));
-        let loaded = Arc::new(Mutex::new([None, None]));
         let library = Arc::new(Mutex::new(Library::open(&db).unwrap()));
+        let desk = Arc::new(Desk::new(
+            Arc::clone(&stage),
+            Arc::clone(&library),
+            Arc::clone(&producer),
+        ));
         let publishing = {
             let stage = Arc::clone(&stage);
             let clients = Arc::clone(&clients);
             let stop = Arc::clone(&stop);
             let library = Arc::clone(&library);
-            thread::spawn(move || publish_loop(stage, clients, stop, library, 30.0))
+            let desk = Arc::clone(&desk);
+            thread::spawn(move || publish_loop(stage, clients, stop, library, 30.0, desk))
         };
         let listener = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0))).unwrap();
         let address = listener.local_addr().unwrap();
@@ -2116,7 +2149,7 @@ mod tests {
             let gate = Gate {
                 stage: Arc::clone(&stage),
                 clients: Arc::clone(&clients),
-                loaded,
+                desk: Arc::clone(&desk),
                 batch: Batch::idle(),
                 auto_cue: None,
                 cue_snap: 0.0,
@@ -2169,7 +2202,72 @@ mod tests {
         }
         assert!(saw_track, "the feed did not name the loaded track");
 
+        // The screen answers on the same socket.
+        let edits = [
+            format!(r#"{{"do":"grid","deck":0,"trackId":{id},"grid":{{"bpm":121.5,"origin":480}}}}"#),
+            format!(
+                r#"{{"do":"mark","deck":0,"trackId":{id},"mark":{{"kind":"hot","slot":2}},"frame":960,"endFrame":9600,"auto":true}}"#
+            ),
+            r#"{"do":"grid","deck":0,"trackId":999,"grid":null}"#.to_string(),
+            r#"{"do":"tempoRange","range":0.16}"#.to_string(),
+            "not a message".to_string(),
+        ];
+        for edit in &edits {
+            live.write_all(&masked(edit)).unwrap();
+        }
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let mut seen = serde_json::Value::Null;
+        while Instant::now() < deadline
+            && (seen["tempoRange"] != 0.16 || seen["decks"][0]["cues"][1]["auto"] != true)
+        {
+            seen = serde_json::from_slice(&read_frame(&mut live)).unwrap();
+        }
+        assert_eq!(seen["tempoRange"], 0.16, "{seen}");
+        assert_eq!(seen["decks"][0]["grid"]["bpm"], 121.5, "{seen}");
+        assert_eq!(seen["decks"][0]["cues"][1]["endFrame"], 9600.0, "{seen}");
+        while Instant::now() < deadline {
+            let stored = library.lock().unwrap().cues(id).unwrap();
+            if stored.iter().any(|cue| cue.auto) {
+                break;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        {
+            let library = library.lock().unwrap();
+            let stored = library.cues(id).unwrap();
+            let pad = stored.iter().find(|cue| cue.kind == CueKind::Hot(2)).unwrap();
+            assert_eq!(
+                (pad.position_frame, pad.end_frame, pad.auto),
+                (960.0, Some(9600.0), true)
+            );
+            assert_eq!(
+                library.grid(id).unwrap(),
+                Some(Grid::Fixed {
+                    bpm: 121.5,
+                    origin_frame: 480.0
+                })
+            );
+            assert_eq!(library.grid_analyser(id).unwrap(), None);
+        }
+
+        // A cue set on the controller is kept when the deck takes a new file.
         producer
+            .lock()
+            .unwrap()
+            .push(Directed {
+                deck: 0,
+                command: Command::SetCue(dj_engine::CueSlot::Hot(6)),
+            })
+            .unwrap();
+        thread::sleep(Duration::from_millis(60));
+        let again = post(address, id, "http://127.0.0.1:5173");
+        assert!(again.starts_with("HTTP/1.1 200"), "{again}");
+        let kept = library.lock().unwrap().cues(id).unwrap();
+        assert!(kept.iter().any(|cue| cue.kind == CueKind::Hot(6)), "{kept:?}");
+
+        producer
+            .lock()
+            .unwrap()
             .push(Directed {
                 deck: 0,
                 command: Command::Play,
@@ -2214,6 +2312,21 @@ mod tests {
         let mut received = Vec::new();
         stream.read_to_end(&mut received).unwrap();
         String::from_utf8(received).unwrap()
+    }
+
+    /// A text frame as a browser sends it, masked.
+    fn masked(text: &str) -> Vec<u8> {
+        let mut frame = vec![0x81];
+        if text.len() < 126 {
+            frame.push(0x80 | text.len() as u8);
+        } else {
+            frame.push(0x80 | 126);
+            frame.extend_from_slice(&(text.len() as u16).to_be_bytes());
+        }
+        let mask = [7u8, 21, 99, 200];
+        frame.extend_from_slice(&mask);
+        frame.extend(text.bytes().enumerate().map(|(at, byte)| byte ^ mask[at % 4]));
+        frame
     }
 
     fn read_head(stream: &mut TcpStream) -> String {

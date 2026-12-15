@@ -6,6 +6,7 @@ mod analysis;
 mod booth;
 pub mod config;
 mod controller;
+mod desk;
 mod library;
 mod midi;
 mod mix;

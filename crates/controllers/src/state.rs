@@ -24,6 +24,18 @@ pub trait State {
         1.0
     }
 
+    /// Counts the tempo changes the fader did not make: sync, or a glide.
+    /// When it moves, the fader has to catch the tempo again.
+    fn tempo_moves(&self, _deck: u8) -> u64 {
+        0
+    }
+
+    /// Half the travel of the tempo faders, `0.08` for ±8%. Absent leaves
+    /// each fader on the range its own row in the map names.
+    fn tempo_range(&self) -> Option<f64> {
+        None
+    }
+
     /// Channel fader, `0` to `1`.
     fn gain(&self, _deck: u8) -> f64 {
         1.0

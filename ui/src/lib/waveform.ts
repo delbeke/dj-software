@@ -1,5 +1,5 @@
 import type { CueMark, DeckLive, LoopMark } from "./api";
-import { FLAG_FONT, glsl, layered, layoutTags, MARK, paintTags } from "./marks.ts";
+import { FLAG_FONT, glsl, layered, layoutTags, MARK, paintTags, tagAt } from "./marks.ts";
 
 export type Wave = {
   peaks: Uint8Array;
@@ -208,7 +208,17 @@ void main() {
   color = vec4(shade, 1.0);
 }`;
 
+/** What the settings strip has open on this deck. */
+export type Edit = { kind: "grid" } | { kind: "mark"; mark: Pick<CueMark, "kind" | "slot"> } | null;
+
+/** The visible part of the track, as fractions of it. */
+export type View = { origin: number; span: number };
+
 const DETAIL_BEATS = 8;
+/** Closer by while a grid or a mark is open. */
+const EDIT_BEATS = 4;
+const OPEN_BAR = "#7fe3dc";
+const BAR_FONT = "600 11px 'Segoe UI', system-ui, sans-serif";
 const DETAIL_SECONDS = 8;
 
 export function attachWaveform(
@@ -221,6 +231,11 @@ export function attachWaveform(
     return {
       draw(_wave: Wave) {},
       marks(_cues: CueMark[]) {},
+      grid(_bpm: number | null, _originFrame: number | null) {},
+      edit(_edit: Edit) {},
+      centre(_fraction: number | null) {},
+      view: (): View => ({ origin: 0, span: 1 }),
+      markAt: (_x: number): CueMark | null => null,
       loop(_loop: LiveLoop) {},
       head(_fraction: number, _ghost = -1, _firing = -1) {},
       drop() {},
@@ -252,6 +267,11 @@ export function attachWaveform(
   let waveAt = 0;
   let waveSpan = 1;
   let drawnKey = "";
+  let editing: Edit = null;
+  let centreAt: number | null = null;
+  // The zoom of an open grid keeps the tempo it opened with. Otherwise an
+  // edit of the BPM would also zoom.
+  let zoomBpm: number | null = null;
   let parsed: ReturnType<typeof readWaveform> = {
     peak: new Uint8Array(),
     body: new Uint8Array(),
@@ -384,21 +404,45 @@ export function attachWaveform(
       overlay.width = width;
       overlay.height = height;
     }
-    tags.font = FLAG_FONT;
-    const placed = layoutTags(
+    const placed = visibleTags(cssWidth);
+    paintTags(tags, placed, cssWidth, cssHeight, devicePixelRatio);
+    if (detail && editing?.kind === "grid") paintBars(tags, cssWidth, cssHeight);
+  }
+
+  function visibleTags(cssWidth: number) {
+    if (tags) tags.font = FLAG_FONT;
+    return layoutTags(
       current.cues,
       current.durationFrames ?? 0,
       viewOrigin,
       viewSpan,
       cssWidth,
-      (label) => tags.measureText(label).width,
+      (label) => tags?.measureText(label).width ?? 0,
+      editing?.kind === "mark" ? editing.mark : null,
     );
-    paintTags(tags, placed, cssWidth, cssHeight, devicePixelRatio);
+  }
+
+  /** The bars of an open grid, with their numbers. */
+  function paintBars(on: CanvasRenderingContext2D, width: number, height: number) {
+    const { durationFrames: duration, sampleRate: rate, bpm, originFrame } = current;
+    if (!duration || !rate || !bpm || originFrame == null) return;
+    const bar = (rate * 240) / bpm / duration;
+    const first = originFrame / duration;
+    on.fillStyle = OPEN_BAR;
+    on.font = BAR_FONT;
+    on.textAlign = "left";
+    on.textBaseline = "alphabetic";
+    for (let n = Math.ceil((viewOrigin - first) / bar); first + n * bar < Math.min(1, viewOrigin + viewSpan); n++) {
+      if (first + n * bar < 0) continue;
+      const x = ((first + n * bar - viewOrigin) / viewSpan) * width;
+      on.fillRect(x - 1, 0, 2, height);
+      on.fillText(String(n + 1), x + 5, height - 5);
+    }
   }
 
   function frameView(width: number): Projected {
-    const span = detail ? visibleSpan(current) : 1;
-    const fraction = playAt < 0 ? 0 : playAt;
+    const span = detail ? visibleSpan(current, editing ? EDIT_BEATS : DETAIL_BEATS, zoomBpm) : 1;
+    const fraction = centreAt ?? (playAt < 0 ? 0 : playAt);
     // The detail needle stays at the centre. Before the start, and after
     // the end, that leaves an empty side instead of sliding the needle.
     const origin = detail ? fraction - span / 2 : 0;
@@ -456,6 +500,28 @@ export function attachWaveform(
     marks(cues: CueMark[]) {
       current = { ...current, cues };
       paint();
+    },
+    /** The grid the deck plays on, which moves while it is edited. */
+    grid(bpm: number | null, originFrame: number | null) {
+      current = { ...current, bpm, originFrame };
+      paint();
+    },
+    edit(next: Edit) {
+      editing = next;
+      zoomBpm = next?.kind === "grid" ? current.bpm : null;
+      paint();
+    },
+    /** Look at this part of the track instead of the playhead. */
+    centre(fraction: number | null) {
+      centreAt = fraction;
+    },
+    view(): View {
+      return { origin: viewOrigin, span: viewSpan };
+    },
+    /** The mark under `x`, in CSS pixels from the left. */
+    markAt(x: number): CueMark | null {
+      const tag = tagAt(visibleTags(canvas.clientWidth), x);
+      return tag ? (current.cues.find((cue) => cue.kind === tag.kind && cue.slot === tag.slot) ?? null) : null;
     },
     /** The deck's own loop. Drawn over the stored loops of the track. */
     loop(next: LiveLoop) {
@@ -532,12 +598,13 @@ export function sliceWindow(count: number, origin: number, span: number): SliceW
   };
 }
 
-function visibleSpan(wave: Wave): number {
+function visibleSpan(wave: Wave, beats: number, zoomBpm: number | null): number {
   const duration = wave.durationFrames ?? 0;
   const rate = wave.sampleRate ?? 0;
   if (duration <= 0 || rate <= 0) return 1;
+  const bpm = zoomBpm ?? wave.bpm;
   const seconds =
-    wave.bpm != null && wave.bpm > 0 ? (DETAIL_BEATS * 60) / wave.bpm : DETAIL_SECONDS;
+    bpm != null && bpm > 0 ? (beats * 60) / bpm : (DETAIL_SECONDS * beats) / DETAIL_BEATS;
   return Math.min(1, (seconds * rate) / duration);
 }
 

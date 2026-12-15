@@ -4,8 +4,6 @@
 export type State = "idle" | "good" | "warn" | "alarm" | "none";
 export type Status = { state: State; note: string };
 
-/** Half the travel of the tempo fader. The same `range` as the FLX4 map in crates/controllers. */
-export const TEMPO_REACH = 0.08;
 /** Closer than this is the same tempo. */
 const SAME_BPM = 0.05;
 
@@ -25,8 +23,8 @@ export function leadingDeck(first: Running | null, second: Running | null): 0 | 
   return first.playing && second.left < first.left ? 1 : 0;
 }
 
-/** `recorded` is the track's own BPM, `heard` and `other` include the faders. */
-export function bpmStatus(recorded: number | null, heard: number | null, other: number | null): Status {
+/** `recorded` is the track's own BPM, `heard` and `other` include the faders. `reach` is half the travel of the tempo fader. */
+export function bpmStatus(recorded: number | null, heard: number | null, other: number | null, reach = 0.08): Status {
   if (!recorded || !heard) return { state: "none", note: "" };
   if (!other) return { state: "idle", note: "" };
   let target = other;
@@ -34,7 +32,7 @@ export function bpmStatus(recorded: number | null, heard: number | null, other: 
   while (target / heard < Math.SQRT1_2) target *= 2;
   const gap = heard - target;
   if (Math.abs(gap) < SAME_BPM) return { state: "good", note: target === other ? "Match" : "Match ×2" };
-  if (Math.abs(target / recorded - 1) > TEMPO_REACH + 1e-9) return { state: "alarm", note: "No reach" };
+  if (Math.abs(target / recorded - 1) > reach + 1e-9) return { state: "alarm", note: "No reach" };
   return { state: "warn", note: `${gap < 0 ? "−" : "+"}${Math.abs(gap).toFixed(2)}` };
 }
 

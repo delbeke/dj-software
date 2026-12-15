@@ -42,6 +42,28 @@ Blinking is for something that needs a hand within seconds. Today that is one th
 - One clock drives every blink, so two boxes blink together.
 - With `prefers-reduced-motion` the box stays solid `alarm`.
 
+## Keys
+
+A box is a fact. A key is something to press. [design/settings-strip.html](../design/settings-strip.html) is the working example, and `ui/src/lib/Key.svelte` is the key in the app.
+
+- Square corners and flat, like a box, on a grey just above the ground, `#1c1f26`, with `#e7e8ec` text. Never teal, so a fact and a key cannot be confused. Hover is `#2f333d`.
+- The action is at 13–15 px. Its unit or its value sits under it as a small capital caption: `−10` over `ms`, `Auto` over `On`.
+- On is `#414651` with a 3 px bar of `#e7e8ec` along the bottom. The bar carries the state, not the grey alone.
+- Nothing to do: no fill and no outline, only dim text, `#5c616b`. The key keeps its place.
+- A value that can be stepped is a box between its keys, 2 px apart, smaller steps nearer the box. Groups sit 28 px apart, 14 px in a narrow window.
+- What is selected has a 2 px white outline: a mark on the wave, and the box that opened the strip. A box that can be opened shows a 1 px outline on hover.
+
+## Settings strip
+
+What it is for is in [direction.md](direction.md#settings-strip). It is drawn by `ui/src/lib/SettingsStrip.svelte`.
+
+- 92 px high: a 44 px row with 20 px of empty ground above it and 28 px below. The empty ground separates it from the library, not a line. There are no lines inside it either.
+- The left 200 px names the subject, in line with the deck facts and with the track's colour bar. The rest is keys and boxes.
+- One row, no scrolling and no second row, also at the minimum window of 960 px. When a subject does not fit, take a key out. A larger step is Shift or a drag on the wave, not another key.
+- With nothing wrong, General shows no fader box. It appears at the right end when a fader is out of line, so nothing else moves.
+- Undo and Close are always at the right end.
+- The fader box is `warn` when the hardware fader is too far from the deck's tempo for soft takeover to catch. The large value is how far to move it, with a drawn arrow for the way: `↓1.59`. The fader's own value is the small note. In line, the arrow is gone.
+
 ## Type
 
 - Large values are drawn as strokes on a 4 × 6 grid (`ui/src/lib/glyphs.ts`), 0.72 units thick with square ends. Digits have one width, so a running number does not jitter. A new character is drawn on the same grid.
@@ -66,7 +88,7 @@ The waveform and a track's own colour are data and keep their colours. The teal 
 
 | Box | `good` | `warn` | `alarm` |
 |---|---|---|---|
-| BPM | Within 0.05 of the other deck, half and double time included | Off, within reach of the tempo fader | Out of reach of the fader, which is ±8% in the FLX4 map |
+| BPM | Within 0.05 of the other deck, half and double time included | Off, within reach of the tempo fader | Out of reach of the fader at the range it is set to, ±8% at first |
 | Key | Same key, one step on the wheel, or relative major or minor | Two steps, or one step and a change of mode | Anything further |
 | Time left | — | Below 30 s | Below 10 s, blinking below 5 s while playing |
 | Pitch | — | — | — |

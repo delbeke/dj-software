@@ -41,6 +41,16 @@ pub enum Command {
     /// Source seconds per output second. `1.0` is the recorded speed.
     /// This is the fader. Sync may rewrite it when the deck engages.
     SetTempo(f64),
+    /// Move the tempo to `to` in a straight line over this many beats of the
+    /// track. Turns sync off, because the deck leaves the matched tempo. A
+    /// paused deck, or no beats, takes the tempo at once. A fader that has
+    /// caught the tempo, or sync, ends the move.
+    GlideTempo {
+        to: f64,
+        beats: f64,
+    },
+    /// End a glide where it is.
+    StopGlide,
     /// When on, a tempo other than 1 keeps the recorded pitch.
     SetKeyLock(bool),
     /// Store the playhead in `slot`. The sample saved is the playhead itself.
@@ -71,6 +81,24 @@ pub enum Command {
     ToggleCue(CueSlot),
     /// Empty `slot`. Takes effect at once, whatever the quantize setting.
     ClearCue(CueSlot),
+    /// Put a mark in `slot` at exactly `start`, whatever it held before. With
+    /// `end` a pad holds a loop up to that frame, and with `auto` that loop
+    /// turns on when the playhead reaches its in point. This is the settings
+    /// strip: the playhead never moves, and nothing snaps. A loop that is on
+    /// from this pad takes a new length at once, and a new in point the next
+    /// time it starts. A range that does not run forward, or one outside the
+    /// file, changes nothing.
+    PlaceCue {
+        slot: CueSlot,
+        start: f64,
+        end: Option<f64>,
+        auto: bool,
+    },
+    /// Replace the beat grid by hand. A deck that sync holds keeps the offset
+    /// that is heard now, so the edit does not bend it. A new BPM matches the
+    /// tempo again when that is a small step, and turns sync off when it is
+    /// not. The playhead stays where it is.
+    SetGrid(Option<crate::BeatGrid>),
     /// Remember a loop start at the playhead. With loop-in quantize on, a beat
     /// within the cue snap is taken instead. The playhead does not move.
     LoopIn,

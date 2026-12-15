@@ -1,9 +1,11 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { loadDeck, loadTrack, readTrackView, watchDecks, type DeckLive, type LoadedTrack } from "./lib/api";
+  import { loadDeck, loadTrack, readTrackView, watchDecks, type Control, type DeckLive, type LiveMessage, type LoadedTrack } from "./lib/api";
   import Deck from "./lib/Deck.svelte";
   import type { Row } from "./lib/pane/model";
   import LibraryPane from "./lib/pane/LibraryPane.svelte";
+  import SettingsStrip from "./lib/SettingsStrip.svelte";
+  import { Strip } from "./lib/strip.svelte";
   import { leadingDeck, type Running } from "./lib/status";
   import { heardBpm } from "./lib/tempo";
 
@@ -49,6 +51,23 @@
     };
   }
 
+  let desk = $state.raw<Pick<LiveMessage, "tempoRange" | "quantize" | "master">>({});
+  let send: (message: Control) => void = () => {};
+  const strip = new Strip(
+    () => decks,
+    () => live,
+    () => desk,
+    (message) => send(message),
+  );
+
+  /** Esc goes back to the general settings, unless something on top wants it. */
+  function onKey(event: KeyboardEvent) {
+    if (event.key !== "Escape" || event.defaultPrevented || strip.subject.kind === "general") return;
+    if (document.querySelector('[role="dialog"], [role="menu"]')) return;
+    if (event.target instanceof HTMLInputElement && event.target.value !== "") return;
+    strip.close();
+  }
+
   const onDecks = $derived(live.map((item) => item.trackId));
 
   function running(index: number): Running | null {
@@ -69,7 +88,8 @@
     const view = decks[leader]?.view;
     if (!view) return null;
     const tempo = live[leader].trackId === view.id ? (live[leader].tempo ?? 1) : 1;
-    return { bpm: heardBpm(view.bpm, tempo), key: view.musicalKey };
+    const bpm = strip.deck(leader)?.grid?.bpm ?? view.bpm;
+    return { bpm: heardBpm(bpm, tempo), key: view.musicalKey };
   });
 
   async function assign(deck: number, row: Row) {
@@ -139,7 +159,7 @@
   });
 
   onMount(() => {
-    return watchDecks(
+    const feed = watchDecks(
       (message) => {
         if (message.catalogue != null) catalogue = message.catalogue;
         followController(message.browse, message.loads);
@@ -149,6 +169,8 @@
         const next = message.decks.slice(0, 2).map((deck) => ({ ...deck, receivedAt: now }));
         while (next.length < 2) next.push(blank());
         live = next as [(typeof live)[0], (typeof live)[0]];
+        desk = { tempoRange: message.tempoRange, quantize: message.quantize, master: message.master };
+        strip.settle(now);
       },
       (open) => {
         if (!open) {
@@ -162,12 +184,17 @@
         hostDown = false;
       },
     );
+    send = feed.send;
+    return feed.stop;
   });
 </script>
 
+<svelte:window onkeydown={onKey} />
+
 <div class="app">
-  <Deck index={0} track={decks[0]} live={live[0]?.trackId === decks[0]?.view.id ? live[0] : null} against={leader === 0 ? null : lead} />
-  <Deck index={1} track={decks[1]} live={live[1]?.trackId === decks[1]?.view.id ? live[1] : null} against={leader === 1 ? null : lead} />
+  <Deck index={0} track={decks[0]} live={live[0]?.trackId === decks[0]?.view.id ? live[0] : null} against={leader === 0 ? null : lead} {strip} />
+  <Deck index={1} track={decks[1]} live={live[1]?.trackId === decks[1]?.view.id ? live[1] : null} against={leader === 1 ? null : lead} {strip} />
+  <SettingsStrip {strip} />
   <LibraryPane
     bind:this={pane}
     {onDecks}
