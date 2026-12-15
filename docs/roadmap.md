@@ -144,7 +144,7 @@ The window follows the deck. It loads a track and listens for position and speed
 - [x] The window says when the host is not running, and reconnects
 - [x] BPM, key, time left, and pitch are status boxes: the ground turns orange or red when the incoming deck does not fit the other, and the last seconds blink ([style.md](style.md))
 - [x] The settings strip between the decks and the library edits the grid and the marks, glides the tempo to the fader or to zero, and holds quantize, the fader range, key lock, and master ([direction.md](direction.md#settings-strip))
-- [ ] The settings strip checked with the FLX4: the fader box against the real fader, an edit while a deck plays, and the fader range
+- [x] The settings strip checked with the FLX4: the fader box against the real fader, an edit while a deck plays, and the fader range
 
 ## 12. Mixer and the FLX4 outputs
 
