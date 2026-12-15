@@ -68,15 +68,15 @@
   {@const out = strip.outOfLine[number]}
   <StatusBox
     {label}
-    value={at.percent == null ? "—" : signed(at.percent, 2)}
+    value={at.percent == null ? "—" : `${out ? (at.gap > 0 ? "↓" : "↑") : ""}${Math.abs(at.gap).toFixed(2)}`}
     state={at.percent == null ? "none" : out ? "warn" : "idle"}
-    note={at.percent == null ? "Not moved" : out ? `${at.gap > 0 ? "↓" : "↑"} ${Math.abs(at.gap).toFixed(2)}` : "In line"}
+    note={at.percent == null ? "Move it" : signed(at.percent, 2)}
     title={at.percent == null
       ? "The controller tells where its fader is once it moves"
       : out
         ? `Move the fader ${at.gap > 0 ? "down" : "up"} by ${Math.abs(at.gap).toFixed(2)}`
-        : "Where the fader on the controller points"}
-    width={112}
+        : "The fader on the controller is in line with the deck"}
+    width={96}
     press={open}
   />
 {/snippet}

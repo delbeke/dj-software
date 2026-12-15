@@ -34,8 +34,6 @@
   } = $props();
 
   let box = $state<HTMLElement | null>(null);
-  // An arrow says which way to move a fader, so it is larger than the note.
-  const arrow = $derived(/^[↑↓]/.test(note) ? note[0] : "");
   const drawn = $derived(strokes(value));
   const gauge = $derived(played == null ? null : (Math.min(1, Math.max(0, played)) * 100).toFixed(1));
 
@@ -67,7 +65,7 @@
   onclick={(event: MouseEvent) => event.detail === 0 && press?.()}
 >
   {#if gauge != null && level === "idle"}<i class="gauge" style:width="{gauge}%"></i>{/if}
-  <div class="top"><span>{label}</span>{#if note}<span>{#if arrow}<i class="arrow">{arrow}</i>{/if}{arrow ? note.slice(1) : note}</span>{/if}</div>
+  <div class="top"><span>{label}</span>{#if note}<span>{note}</span>{/if}</div>
   <div class="values">
     <div class="value">
       {#if drawn}

@@ -24,7 +24,6 @@ button,input,select{font:inherit;color:inherit}
 .box[data-s=alarm]{background:var(--alarm);color:var(--alarm-t)}
 .box[data-s=none]{background:repeating-linear-gradient(135deg,var(--idle) 0 2px,transparent 2px 7px);color:var(--none-t)}
 .box .top{display:flex;justify-content:space-between;gap:6px;text-transform:uppercase}
-.box .top i{font:700 17px/0 "Segoe UI",sans-serif}
 .box .vals{display:flex;align-items:flex-end;gap:5px}
 .box .num{flex:1;height:var(--h,27px)}
 .box svg{display:block;width:100%;height:100%}
@@ -114,7 +113,7 @@ const GLYPH = {0:"10 30 41 45 36 16 05 01 10",1:"11 20 26|06 46",2:"01 10 30 41 
   6:"30 10 01 05 16 36 45 44 33 03",7:"00 40 26",8:"13 02 01 10 30 41 42 33 13 04 05 16 36 45 44 33",9:"43 13 02 01 10 30 41 45 36 16",
   A:"06 02 20 42 46|04 44",B:"03 00 30 41 42 33 03 06 36 45 44 33",C:"41 30 10 01 05 16 36 45",D:"00 30 41 45 36 06 00",E:"40 00 06 46|03 33",F:"40 00 06|03 33",G:"41 30 10 01 05 16 36 45 43 23",
   O:"10 30 41 45 36 16 05 01 10",R:"06 00 30 41 42 33 03|23 46",b:"00 06 36 45 43 32 02",m:"06 02 12 23 26|23 32 42 46","#":"11 15|31 35|02 42|04 44",
-  "/":"40 06","±":"02 42|20 24|06 46","+":"03 43|21 25","−":"03 43","—":"03 43",".":"06 06",":":"02 02|05 05"};
+  "/":"40 06","±":"02 42|20 24|06 46","↑":"20 26|02 20 42","↓":"20 26|04 26 44","+":"03 43|21 25","−":"03 43","—":"03 43",".":"06 06",":":"02 02|05 05"};
 function digits(text) {
   let x = 0, d = "";
   for (const c of text) {
@@ -126,7 +125,7 @@ function digits(text) {
 /* With `act` the box is a button that opens a subject. Without it, a plain fact. */
 function box({label, note = "", v, s = "idle", minor = "", act = "", w = 0, on = false, title = ""}) {
   const tag = act ? "button" : "div";
-  return `<${tag} class="box ${on ? "open" : ""}" data-s="${s}" ${act ? `data-a="${act}"` : ""} ${w ? `style="--w:${w}px"` : ""} ${title ? `title="${esc(title)}"` : ""} aria-label="${esc(`${label} ${v} ${note}`)}"><div class="top"><span>${esc(label)}</span><span>${esc(note).replace(/[↑↓]/, "<i>$&</i>")}</span></div><div class="vals"><div class="num">${digits(v)}</div>${minor ? `<div class="minor">${esc(minor)}</div>` : ""}</div></${tag}>`;
+  return `<${tag} class="box ${on ? "open" : ""}" data-s="${s}" ${act ? `data-a="${act}"` : ""} ${w ? `style="--w:${w}px"` : ""} ${title ? `title="${esc(title)}"` : ""} aria-label="${esc(`${label} ${v} ${note}`)}"><div class="top"><span>${esc(label)}</span><span>${esc(note)}</span></div><div class="vals"><div class="num">${digits(v)}</div>${minor ? `<div class="minor">${esc(minor)}</div>` : ""}</div></${tag}>`;
 }
 const key = (act, text, small = "", {on = null, off = false, cls = "", title = ""} = {}) =>
   `<button class="key ${/^[A-Za-z]/.test(text) ? "word" : ""} ${cls}" data-a="${act}" ${on == null ? "" : `aria-pressed="${on}"`} ${off ? "disabled" : ""} ${title ? `title="${esc(title)}"` : ""}><span>${esc(text)}</span>${small ? `<small>${esc(small)}</small>` : ""}</button>`;
@@ -206,7 +205,7 @@ function place(d, at) { // bar.beat, and how many ms off it is
 }
 const clock = (s, p) => { const k = 10 ** p, r = Math.round(s * k) / k; return `${Math.floor(r / 60)}:${(r % 60).toFixed(p).padStart(p ? 3 + p : 2, "0")}`; };
 const faderBox = (d, label, act, w) => { const off = outOfLine(d); // Pioneer: down is faster
-  return box({label, v:signed(pct(d), 2), s:off ? "warn" : "idle", note:off ? `${gap(d) > 0 ? "↓" : "↑"} ${Math.abs(gap(d)).toFixed(2)}` : "In line", act, w, title:off ? `Move the fader ${gap(d) > 0 ? "down" : "up"} by ${Math.abs(gap(d)).toFixed(2)}` : "Where the fader on the controller points"}); };
+  return box({label, v:`${off ? (gap(d) > 0 ? "↓" : "↑") : ""}${Math.abs(gap(d)).toFixed(2)}`, s:off ? "warn" : "idle", note:signed(pct(d), 2), act, w, title:off ? `Move the fader ${gap(d) > 0 ? "down" : "up"} by ${Math.abs(gap(d)).toFixed(2)}` : "The fader on the controller is in line with the deck"}); };
 const length = n => n >= 1 ? String(n) : `1/${Math.round(1 / n)}`;
 const sub = s => `Deck ${s.d + 1} · ${esc(deck[s.d].t.title)}`;
 const close = (canUndo = true) => group((canUndo ? key("undo", "Undo", "", {off:!undo.length}) : "") + key("close", "Close", "Esc"), "end");
@@ -219,7 +218,7 @@ const VIEW = {
       group(key("range-", "−", "", {off:set.range === RANGE[0]}) + box({label:"Range %",v:"±" + set.range,w:76}) + key("range+", "+", "", {off:set.range === RANGE.at(-1)})) +
       group([0, 1].map(i => key(`keylock:${i}`, `Deck ${i + 1}`, "Key lock", {on:deck[i].keylock})).join("")) +
       group([0, 1].map(i => key(`master:${i}`, `Deck ${i + 1}`, "Master", {on:set.master === i})).join("")) +
-      group([0, 1].map(i => outOfLine(deck[i]) ? faderBox(deck[i], `Fader ${i + 1}`, `open:tempo:${i}`, 100) : "").join(""), "end")];
+      group([0, 1].map(i => outOfLine(deck[i]) ? faderBox(deck[i], `Fader ${i + 1}`, `open:tempo:${i}`, 96) : "").join(""), "end")];
   },
   quantize() {
     return ["Quantize", "Both decks", "",
@@ -240,7 +239,7 @@ const VIEW = {
   tempo(s) {
     const d = deck[s.d];
     return ["Tempo", sub(s), d.t.colour,
-      group(box({label:"Deck",v:signed(d.tempo, 2),note:d.glide ? "Moving" : d.sync ? "Sync" : "%",w:92}) + faderBox(d, "Fader", "", 112)) +
+      group(box({label:"Deck",v:signed(d.tempo, 2),note:d.glide ? "Moving" : d.sync ? "Sync" : "%",w:92}) + faderBox(d, "Fader", "", 96)) +
       group(GLIDE.map((n, i) => key(`glide:${i}`, n ? String(n) : "Now", n ? (n === 1 ? "bar" : "bars") : "", {on:set.glide === i})).join("")) +
       group(d.glide ? key("stop", "Stop", "Hold here") : key("go:fader", "To fader", d.sync ? "Sync off" : signed(pct(d), 2), {off:!outOfLine(d)}) + key("go:zero", "To zero", d.sync ? "Sync off" : "0.00", {off:Math.abs(d.tempo) < .005})) + close(false)];
   },

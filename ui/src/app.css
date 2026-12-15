@@ -249,10 +249,6 @@ button.status-box.open,
   outline-offset: -2px;
 }
 
-.status-box .arrow {
-  font: 700 17px/0 "Segoe UI", sans-serif;
-}
-
 .status-box.compact {
   flex: none;
   padding: 4px 6px;

@@ -62,7 +62,7 @@ What it is for is in [direction.md](direction.md#settings-strip). It is drawn by
 - One row, no scrolling and no second row, also at the minimum window of 960 px. When a subject does not fit, take a key out. A larger step is Shift or a drag on the wave, not another key.
 - With nothing wrong, General shows no fader box. It appears at the right end when a fader is out of line, so nothing else moves.
 - Undo and Close are always at the right end.
-- The fader box is `warn` when the hardware fader is too far from the deck's tempo for soft takeover to catch, with an arrow for the way to move it in the note: `↓ 1.59`. The arrow is 17 px, larger than the other notes, so it reads at a glance.
+- The fader box is `warn` when the hardware fader is too far from the deck's tempo for soft takeover to catch. The large value is how far to move it, with a drawn arrow for the way: `↓1.59`. The fader's own value is the small note. In line, the arrow is gone.
 
 ## Type
 
