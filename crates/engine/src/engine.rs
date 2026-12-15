@@ -504,7 +504,7 @@ impl Engine {
         };
         target = self.slide_onto_master(deck, target);
         let snap = self.decks[deck].quantize().cue_jump;
-        self.decks[deck].jump_to(target, snap);
+        self.decks[deck].call_cue(slot, target, snap);
     }
 
     fn return_to_cue(&mut self, deck: usize) {

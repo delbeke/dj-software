@@ -28,7 +28,7 @@ use serde::{Deserialize, Serialize};
 use crate::analysis::Batch;
 use crate::booth::{Output as DeckOutput, Prepared, Stage};
 use crate::config::{config_path, Config};
-use crate::library::{database_path, engine_grid, memory_frames};
+use crate::library::{database_path, engine_grid, memory_frames, Pad};
 use crate::output::Directed;
 use crate::played::{crossfader_gain, DeckSample, PlayWatch};
 use crate::ws::{accept_key, Client};
@@ -610,7 +610,7 @@ struct LookedUp {
     path: PathBuf,
     grid: Option<dj_engine::BeatGrid>,
     main: Option<f64>,
-    hot: [Option<f64>; 8],
+    hot: [Option<Pad>; 8],
     memory: [Option<f64>; dj_engine::MEMORY_CUES],
     needs_analysis: bool,
 }
@@ -646,7 +646,7 @@ fn lookup(library: &Mutex<Library>, track_id: i64) -> Result<LookedUp, Reply> {
             CueKind::Main => main = Some(cue.position_frame),
             CueKind::Hot(slot) => {
                 if let Some(place) = hot.get_mut(slot as usize) {
-                    *place = Some(cue.position_frame);
+                    *place = Some(Pad::of(cue));
                 }
             }
             // Packed below. This arm keeps a new kind from disappearing here.
@@ -1140,6 +1140,7 @@ fn track_view(library: &Library, id: i64) -> Result<TrackView, Reply> {
                     _ => None,
                 },
                 frame: cue.position_frame,
+                end_frame: cue.end_frame,
             })
             .collect(),
         loops: loops
@@ -1351,10 +1352,13 @@ struct TrackView {
 }
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 struct CueView {
     kind: &'static str,
     slot: Option<u8>,
     frame: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    end_frame: Option<f64>,
 }
 
 #[derive(Serialize)]

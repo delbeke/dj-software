@@ -11,9 +11,12 @@
 //! list of fields an edit wrote, so a rescan does not undo the edit. Sessions
 //! and plays are the history.
 //!
+//! Version 4 lets a pad hold a loop. A hot cue with an end frame is a hot
+//! loop: its position is the in point and the end is the out point.
+//!
 //! A track is an audio hash. A location is a root plus a relative path.
 
-pub const VERSION: i64 = 3;
+pub const VERSION: i64 = 4;
 
 const CREATE: &str = "
 CREATE TABLE schema_version (
@@ -141,9 +144,10 @@ CREATE INDEX plays_by_session ON plays(session_id, played_ms);
 CREATE INDEX plays_by_track ON plays(track_id, played_ms);
 ";
 
-/// A new catalogue at [`VERSION`].
+/// A new catalogue at [`VERSION`]. The step to version 4 only adds a column,
+/// so a new catalogue takes the same step and the older shapes stay as they were.
 pub fn create() -> String {
-    format!("{CREATE}{PANE}{INDEXES}")
+    format!("{CREATE}{PANE}{INDEXES}{TO_4}")
 }
 
 /// From version 1. The columns are added last, which is where `CREATE` puts
@@ -201,6 +205,17 @@ CREATE INDEX plays_by_session ON plays(session_id, played_ms);
 CREATE INDEX plays_by_track ON plays(track_id, played_ms);
 "
     )
+}
+
+/// From version 3. Every stored pad is a plain cue until a loop is set on one.
+pub const TO_4: &str = "
+ALTER TABLE cues ADD COLUMN end_frame REAL;
+";
+
+/// The version 3 catalogue, for the test that opens an old file.
+#[cfg(test)]
+pub fn version_3() -> String {
+    format!("{CREATE}{PANE}{INDEXES}")
 }
 
 /// The version 2 catalogue, for the tests that open an old file.
