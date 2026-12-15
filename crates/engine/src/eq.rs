@@ -6,6 +6,10 @@
 //! the band this EQ turns down. A gain of 0 removes that band. All three
 //! gains at 1 skip the filters, so a flat EQ plays the file back unchanged.
 //!
+//! The bands sum flat in level but not in phase, so switching between the file
+//! and the isolator is a step in the sound. The two are crossfaded instead, and
+//! a gain glides to its new value, both over [`GLIDE_SECONDS`].
+//!
 //! The low band is passed through the high split's allpass. Low, mid, and
 //! high then add back to a flat signal when every gain is 1.
 //!
@@ -21,6 +25,10 @@ use crate::crossover::{HIGH_HZ, LOW_HZ};
 /// further half-travel over which the filter fades in. A few percent of the
 /// throw around the centre leaves the file untouched.
 const FILTER_FADE: f32 = 0.04;
+
+/// How long a band gain takes to reach the knob, and how long the isolator
+/// takes to fade in when the EQ leaves flat and out when it returns.
+const GLIDE_SECONDS: f32 = 0.01;
 
 /// Low-pass cutoff at the centre side of the sweep, and at a fully closed knob.
 const LP_OPEN_HZ: f32 = 20_000.0;
@@ -177,11 +185,57 @@ impl Channel {
         low_band * low + mid_band * mid + high_band * high
     }
 
-    fn reset(&mut self) {
+    fn reset_isolator(&mut self) {
         self.low.reset();
         self.high.reset();
         self.align.reset();
+    }
+
+    fn reset(&mut self) {
+        self.reset_isolator();
         self.filter.reset();
+    }
+}
+
+/// A value that moves to its target in a straight line, one step per frame.
+#[derive(Debug, Clone, Copy)]
+struct Glide {
+    now: f32,
+    target: f32,
+    step: f32,
+    left: u32,
+}
+
+impl Glide {
+    fn at(value: f32) -> Self {
+        Self {
+            now: value,
+            target: value,
+            step: 0.0,
+            left: 0,
+        }
+    }
+
+    /// Head for `target` over `frames`. The same target again changes nothing.
+    fn aim(&mut self, target: f32, frames: u32) {
+        if target != self.target {
+            self.target = target;
+            self.left = frames.max(1);
+            self.step = (target - self.now) / self.left as f32;
+        }
+    }
+
+    fn next(&mut self) -> f32 {
+        if self.left > 0 {
+            self.left -= 1;
+            // The last step lands exactly, so a gain of 1 really is 1.
+            self.now = if self.left == 0 {
+                self.target
+            } else {
+                self.now + self.step
+            };
+        }
+        self.now
     }
 }
 
@@ -195,6 +249,12 @@ pub(crate) struct Tone {
     low: f32,
     mid: f32,
     high: f32,
+    /// The gains as heard, following `low`, `mid`, and `high`.
+    heard: [Glide; 3],
+    /// How much of the isolator is heard: 0 is the file, 1 is the three bands.
+    isolator: Glide,
+    /// Nothing has been heard since the load, so the knobs apply at once.
+    fresh: bool,
     filter: f32,
     filter_ready: bool,
 }
@@ -208,6 +268,9 @@ impl Tone {
             low: 1.0,
             mid: 1.0,
             high: 1.0,
+            heard: [Glide::at(1.0); 3],
+            isolator: Glide::at(0.0),
+            fresh: true,
             filter: 0.5,
             filter_ready: false,
         }
@@ -218,6 +281,7 @@ impl Tone {
         self.left.reset();
         self.right.reset();
         self.rate = 0;
+        self.fresh = true;
         self.filter_ready = false;
     }
 
@@ -276,10 +340,14 @@ impl Tone {
     /// Shape `output` in place. A flat EQ and a centred filter return without
     /// writing, so those samples stay identical to the file.
     pub(crate) fn apply(&mut self, output: &mut [[f32; 2]], rate: u32) {
-        if rate == 0 || output.is_empty() || self.is_bypassed() {
+        if rate == 0 || output.is_empty() {
             return;
         }
-        let flat = self.low == 1.0 && self.mid == 1.0 && self.high == 1.0;
+        self.aim_isolator(rate);
+        if self.is_bypassed() {
+            return;
+        }
+        let isolating = self.isolator_is_heard();
         let wet = filter_wet(self.filter);
         self.ensure_crossover(rate);
         if wet == 0.0 {
@@ -289,13 +357,18 @@ impl Tone {
             self.design_filter();
             self.filter_ready = true;
         }
-        let low = self.low;
-        let mid = self.mid;
-        let high = self.high;
         for frame in output.iter_mut() {
-            if !flat {
-                frame[0] = self.left.isolate(frame[0], low, mid, high);
-                frame[1] = self.right.isolate(frame[1], low, mid, high);
+            if isolating {
+                let [low, mid, high] = self.heard.each_mut().map(Glide::next);
+                let amount = self.isolator.next();
+                let left = self.left.isolate(frame[0], low, mid, high);
+                let right = self.right.isolate(frame[1], low, mid, high);
+                if amount == 1.0 {
+                    *frame = [left, right];
+                } else if amount > 0.0 {
+                    frame[0] += (left - frame[0]) * amount;
+                    frame[1] += (right - frame[1]) * amount;
+                }
             }
             if wet > 0.0 {
                 let left = frame[0];
@@ -308,8 +381,39 @@ impl Tone {
         }
     }
 
+    fn is_flat(&self) -> bool {
+        self.low == 1.0 && self.mid == 1.0 && self.high == 1.0
+    }
+
+    /// The isolator is in the path, or still fading out of it.
+    fn isolator_is_heard(&self) -> bool {
+        self.isolator.now > 0.0 || self.isolator.target > 0.0
+    }
+
     fn is_bypassed(&self) -> bool {
-        self.low == 1.0 && self.mid == 1.0 && self.high == 1.0 && filter_wet(self.filter) == 0.0
+        self.is_flat() && !self.isolator_is_heard() && filter_wet(self.filter) == 0.0
+    }
+
+    /// Point the glides at the knobs. An isolator coming in from bypass starts
+    /// with empty filters, since what they last held is from an earlier turn.
+    fn aim_isolator(&mut self, rate: u32) {
+        let gains = [self.low, self.mid, self.high];
+        let amount = if self.is_flat() { 0.0 } else { 1.0 };
+        if self.fresh {
+            self.fresh = false;
+            self.heard = gains.map(Glide::at);
+            self.isolator = Glide::at(amount);
+            return;
+        }
+        if amount > 0.0 && !self.isolator_is_heard() {
+            self.left.reset_isolator();
+            self.right.reset_isolator();
+        }
+        let frames = (GLIDE_SECONDS * rate as f32) as u32;
+        for (glide, gain) in self.heard.iter_mut().zip(gains) {
+            glide.aim(gain, frames);
+        }
+        self.isolator.aim(amount, frames);
     }
 
     fn ensure_crossover(&mut self, rate: u32) {
