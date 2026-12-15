@@ -224,3 +224,66 @@ fn a_value_that_is_not_a_number_is_ignored() {
     assert!((engine.deck(0).unwrap().filter() - 0.3).abs() < 1.0e-6);
     assert_eq!(engine.deck(1).unwrap().filter(), 0.5);
 }
+
+/// The largest kink (second difference) in the left channel. A smooth low sine
+/// has almost none; a click is a step, and stands out by its full height.
+fn kink(samples: &[f32]) -> f32 {
+    samples
+        .windows(3)
+        .map(|w| (w[2] - 2.0 * w[1] + w[0]).abs())
+        .fold(0.0, f32::max)
+}
+
+#[test]
+fn turning_an_eq_knob_does_not_click() {
+    let moves: [&[(EqBand, f32)]; 4] = [
+        // The first small step away from flat, which switches the isolator in.
+        &[(EqBand::High, 0.98)],
+        &[(EqBand::Low, 0.98), (EqBand::Low, 1.0)],
+        &[(EqBand::Low, 0.0), (EqBand::Low, 1.0)],
+        // Back to flat and out again before the first fade is over.
+        &[(EqBand::Mid, 2.0), (EqBand::Mid, 1.0), (EqBand::Mid, 0.0)],
+    ];
+    for hz in [low_hz(), f64::from(LOW_HZ), 440.0] {
+        for moves in moves {
+            // Different buffer sizes land the move on different phases of the sine.
+            for buffer in [64, 111, 480, 1_024] {
+                let mut engine = engine_with(hz, hz);
+                let mut heard = Vec::new();
+                let mut output = vec![[0.0; 2]; buffer];
+                for _ in 0..8 {
+                    engine.process(&mut output);
+                    heard.extend(output.iter().map(|frame| frame[0]));
+                }
+                let smooth = kink(&heard);
+                for (band, gain) in moves {
+                    engine.apply(0, Command::SetEq(*band, *gain));
+                    for _ in 0..3 {
+                        engine.process(&mut output);
+                        heard.extend(output.iter().map(|frame| frame[0]));
+                    }
+                }
+                let worst = kink(&heard);
+                assert!(
+                    worst < smooth * 2.0 + 0.01,
+                    "{hz} Hz, {moves:?} in buffers of {buffer}: kink {worst}, sine alone {smooth}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_flat_eq_is_the_file_again_after_a_turn() {
+    let source = stereo(440.0, 440.0);
+    let mut engine = engine_with(440.0, 440.0);
+    let mut output = vec![[0.0; 2]; 4_800];
+    engine.apply(0, Command::SetEq(EqBand::Low, 0.5));
+    engine.process(&mut output);
+    engine.apply(0, Command::SetEq(EqBand::Low, 1.0));
+    engine.process(&mut output);
+    engine.process(&mut output);
+    for (got, want) in output.iter().zip(&source.frames[9_600..]) {
+        assert_eq!(got, want);
+    }
+}
