@@ -1,0 +1,361 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Deck status boxes</title>
+<!-- A design draft, not app code. Open it from disk: no server, no network. -->
+<style>
+:root{color-scheme:dark;--warn:#ff9d1c;--warnink:#1c0f00;--alarm:#ff3a26;--alarmink:#1d0200;--stroke:.72;--glow:0px}
+/* Quiet colours per palette. Orange and red stay reserved for "look here". */
+[data-palette=ice]{--idle:#143540;--ink:#c3f1f0;--good:#23786f;--goodink:#eafffa;--line:#2d6270}
+[data-palette=phosphor]{--idle:#11331d;--ink:#aef5b5;--good:#2b7f3d;--goodink:#efffe9;--line:#2a6a3b}
+[data-palette=amber]{--idle:#35260d;--ink:#ffd796;--good:#7a5c18;--goodink:#fff3d6;--line:#6b4f1d}
+[data-palette=bone]{--idle:#2a2c30;--ink:#ece6d8;--good:#4c685c;--goodink:#f4fff8;--line:#565a61}
+
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:#0e0f12;color:#e7e8ec;font:15px/1.5 "Segoe UI",system-ui,sans-serif;overflow-x:clip}
+button,input,select{font:inherit;color:inherit}
+:focus-visible{outline:2px solid #fff;outline-offset:2px}
+
+/* ---------- the box ---------- */
+.box{position:relative;display:flex;flex-direction:column;justify-content:space-between;overflow:hidden;padding:4px 6px 5px;
+  font:600 11px/1.15 Bahnschrift,"DIN Alternate","Arial Narrow",sans-serif;font-stretch:85%;letter-spacing:.02em;text-transform:uppercase;white-space:nowrap;
+  background:var(--bg);color:var(--fg)}
+.box,.chip{--bg:var(--idle);--fg:var(--ink)}
+[data-s=good]{--bg:var(--good);--fg:var(--goodink)}
+[data-s=warn]{--bg:var(--warn);--fg:var(--warnink)}
+[data-s=alarm]{--bg:var(--alarm);--fg:var(--alarmink)}
+.box[data-s=none]{--bg:repeating-linear-gradient(135deg,var(--idle) 0 2px,transparent 2px 7px);--fg:var(--line)}
+/* Blink: swap ink and ground, so the number is readable in both halves. */
+.off .box.blink,.off .chip.blink{--bg:#2b0703;--fg:var(--alarm)}
+.box .row{display:flex;justify-content:space-between;gap:6px}
+.box .row>*{overflow:hidden;text-overflow:clip}
+.box .num{position:relative;height:var(--h,27px);font-size:calc(var(--h,27px)*1.12);line-height:.95;letter-spacing:-.02em;font-weight:500}
+.box svg{display:block;width:100%;height:100%;overflow:visible;filter:drop-shadow(0 0 var(--glow) currentColor)}
+[data-glow="0"] .box svg{filter:none}
+.box path{fill:none;stroke:currentColor;stroke-width:var(--stroke);stroke-linecap:square;stroke-linejoin:miter}
+[data-type=heavy]{--stroke:1.15}
+[data-type=din] .box .num{font-stretch:75%;letter-spacing:-.035em;font-size:calc(var(--h,27px)*.98);line-height:1.05}
+/* The track's own BPM: small, beside the BPM you hear. */
+.val{display:flex;align-items:flex-end;gap:5px}
+.val .num{flex:1}
+.orig{flex:none;font-size:10.5px;font-stretch:75%;line-height:1.1;letter-spacing:0;text-align:right;opacity:.8}
+.orig i{display:block;font-style:normal}
+[data-layout=squares] .deck .val{flex-direction:column;align-items:stretch;gap:3px}
+[data-layout=squares] .deck .val .num{flex:none;order:2}
+[data-layout=squares] .deck .orig{text-align:left}
+[data-layout=squares] .deck .orig i{display:inline;margin-right:4px}
+[data-layout=strip] .deck .val{flex:1;align-items:center}
+/* The time box empties as the track runs out. */
+.box .drain{position:absolute;inset:0 auto 0 0;background:#000;opacity:.17;width:0;right:0;left:auto}
+/* Orange and red stay at full strength. */
+.box:not([data-s=idle]) .drain{display:none}
+.box>*:not(.drain){position:relative}
+[data-shape=notch] .box{clip-path:polygon(0 0,100% 0,100% calc(100% - 9px),calc(100% - 9px) 100%,0 100%)}
+[data-shape=bracket] .box::before{content:"";position:absolute;inset:2px;pointer-events:none;opacity:.75;
+  --c:linear-gradient(currentColor,currentColor);
+  background:var(--c) 0 0/7px 1px,var(--c) 0 0/1px 7px,var(--c) 100% 0/7px 1px,var(--c) 100% 0/1px 7px,var(--c) 0 100%/7px 1px,var(--c) 0 100%/1px 7px,var(--c) 100% 100%/7px 1px,var(--c) 100% 100%/1px 7px;background-repeat:no-repeat}
+[data-shape=bracket] .box{padding:6px 8px}
+[data-quiet=outline] .box[data-s=idle]{--bg:transparent;box-shadow:inset 0 0 0 1px var(--line)}
+[data-quiet=outline] .chip[data-s=idle]{--bg:transparent}
+
+/* ---------- the app, at real size ---------- */
+.app{border-bottom:1px solid #2a2d34}
+.deck{display:grid;grid-template-columns:200px minmax(0,1fr);height:168px;border-bottom:1px solid #2a2d34;overflow:hidden}
+.facts{position:relative;display:flex;flex-direction:column;gap:6px;padding:8px 8px 8px 14px;border-right:1px solid #2a2d34}
+.facts::before{content:"";position:absolute;left:5px;top:8px;bottom:8px;width:4px;background:var(--track,#0000)}
+.title,.artist{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.title{font-size:15px;line-height:1.25}.artist{font-size:13px;line-height:1.25;color:#8b909a}
+.boxes{flex:1;display:grid;gap:4px;grid-template-columns:2fr 1fr;grid-template-rows:1fr 1fr}
+.waves{display:grid;grid-template-columns:1fr 1fr;gap:12px;padding:0 16px}
+.waves canvas{width:100%;height:167px;display:block;background:#12141a}
+[data-layout=squares] .deck{grid-template-columns:322px minmax(0,1fr)}
+[data-layout=squares] .boxes{grid-template:72px/repeat(4,72px);align-content:end}
+[data-layout=squares] .boxes{--h:25px}
+[data-layout=strip] .deck{grid-template:46px minmax(0,1fr)/minmax(0,1fr)}
+[data-layout=strip] .facts{flex-direction:row;align-items:center;padding:3px 16px 3px 14px;border:0;gap:12px}
+[data-layout=strip] .name{flex:1}
+[data-layout=strip] .boxes{flex:none;width:min(560px,66%);height:40px;grid-template:1fr/3fr 2fr 3fr 2fr;--h:30px}
+[data-layout=strip] .box{flex-direction:row;align-items:center;gap:8px}
+[data-layout=strip] .box .row{flex-direction:column;flex:none;gap:2px}
+[data-layout=strip] .box .num{flex:1}
+[data-layout=strip] .waves canvas{height:121px}
+
+.lib{font-size:13px}
+.lib button{display:grid;grid-template-columns:20px minmax(0,2fr) minmax(0,1.4fr) 62px 46px 52px;gap:10px;align-items:center;width:100%;height:28px;padding:0 16px;border:0;border-bottom:1px solid #1a1d24;background:none;text-align:left;cursor:pointer;font-variant-numeric:tabular-nums}
+.lib button:hover{background:#171a21}.lib span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.lib .dim{color:#8b909a}
+.chip{position:relative;display:block;height:20px;padding:0 6px;background:var(--bg);color:var(--fg);font:600 14px/21px Bahnschrift,"Arial Narrow",sans-serif;text-align:center}
+
+/* ---------- the bench ---------- */
+main{max-width:1240px;margin:auto;padding:28px 16px 56px}
+h1{font-size:30px;line-height:1.1;font-weight:600;margin:0 0 6px}h2{font-size:18px;margin:0 0 12px;font-weight:600}
+p{margin:0 0 20px;max-width:70ch;color:#b4b8c1}
+.bench{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:32px;margin-bottom:40px}
+.situations{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:32px}
+.act{border:1px solid #3a3f4a;background:#1a1d24;padding:8px 14px;min-height:40px;cursor:pointer}
+.act:hover{background:#262a33}.act[aria-pressed=true]{background:#e7e8ec;color:#0e0f12}
+.field{display:grid;grid-template-columns:96px minmax(0,1fr) 62px;align-items:center;gap:10px;min-height:36px;font-size:14px}
+.field output{text-align:right;font-variant-numeric:tabular-nums}
+.field select,.field input[type=number]{grid-column:2/4;background:#1a1d24;border:1px solid #3a3f4a;padding:5px 8px;width:100%}
+.field input[type=range]{width:100%;accent-color:#c9ced8}
+.sheet{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:24px 20px}
+.sheet figure{margin:0}.sheet .box{width:118px;height:53px}.sheet .box.sq{width:60px}
+.sheet figcaption{margin-top:8px;font-size:14px;color:#b4b8c1;line-height:1.4}.sheet b{color:#e7e8ec;font-weight:600}
+#copied{color:#b4b8c1;margin-left:10px;font-size:14px}
+@media(max-width:860px){.bench{grid-template-columns:minmax(0,1fr)}.waves{grid-template-columns:1fr}.waves canvas:first-child{display:none}}
+</style>
+</head>
+<body>
+<div class="app" id="app" aria-label="The app at real size">
+  <div id="decks"></div>
+  <div class="lib" id="lib"></div>
+</div>
+<main>
+  <h1>Deck status boxes</h1>
+  <p>The strips above are drawn at the app's real size, with made-up tracks. Pick a situation, or drive the decks yourself. Click a library row to load it onto deck 2.</p>
+  <div class="situations" id="situations"></div>
+  <div class="bench">
+    <section><h2>Deck 1</h2><div id="c0"></div></section>
+    <section><h2>Deck 2</h2><div id="c1"></div></section>
+    <section><h2>Look and rules</h2><div id="look"></div>
+      <div style="margin-top:14px"><button class="act" id="copy">Copy settings</button><span id="copied" role="status"></span></div></section>
+  </div>
+  <h2>Every state</h2>
+  <div class="sheet" id="sheet"></div>
+</main>
+<script>
+{
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/[&<>"]/g, c => `&#${c.charCodeAt(0)};`);
+
+/* ---- vector numerals: strokes on a 4 x 6 grid, "xy xy xy|xy xy" ---- */
+const GLYPH = {
+  0:"10 30 41 45 36 16 05 01 10",1:"11 20 26|06 46",2:"01 10 30 41 42 06 46",3:"00 40 22 32 43 45 36 16 05",
+  4:"36 30 04 44",5:"40 00 02 32 43 45 36 06",6:"30 10 01 05 16 36 45 44 33 03",7:"00 40 26",
+  8:"13 02 01 10 30 41 42 33 13 04 05 16 36 45 44 33",9:"43 13 02 01 10 30 41 45 36 16",
+  C:"41 30 10 01 05 16 36 45",D:"00 30 41 45 36 06 00",E:"40 00 06 46|03 33",F:"40 00 06|03 33",G:"41 30 10 01 05 16 36 45 43 23",
+  b:"00 06 36 45 43 32 02",m:"06 02 12 23 26|23 32 42 46","#":"11 15|31 35|02 42|04 44",
+  A:"06 02 20 42 46|04 44",B:"03 00 30 41 42 33 03 06 36 45 44 33","+":"03 43|21 25","−":"03 43","—":"03 43",
+  ".":"06 06",":":"02 02|05 05"," ":""};
+function digits(text) {
+  if (set.type === "din") return esc(text);
+  let x = 0, d = "";
+  for (const c of text) {
+    const narrow = c === "." || c === ":";
+    for (const line of (GLYPH[c] ?? "").split("|")) if (line)
+      line.split(" ").forEach((p, i) => d += `${i ? "L" : "M"}${(x + p[0] * .62).toFixed(2)} ${p[1]}`);
+    x += narrow ? 1.5 : 4 * .62 + 1.5;
+  }
+  return `<svg viewBox="-.6 -.6 ${(x - .3).toFixed(2)} 7.2" preserveAspectRatio="xMinYMid meet" aria-hidden="true"><path d="${d}"/></svg>`;
+}
+
+/* ---- settings ---- */
+const LOOK = {
+  layout:["Layout",{block:"Block, 200 px column",squares:"Four squares, 322 px column",strip:"Strip above the wave"}],
+  palette:["Quiet colour",{ice:"Ice",phosphor:"Green phosphor",amber:"Amber",bone:"Bone"}],
+  type:["Numerals",{vector:"Vector strokes",heavy:"Vector, heavy",din:"Bahnschrift"}],
+  shape:["Corners",{square:"Square",notch:"Notched",bracket:"Target brackets"}],
+  quiet:["Quiet boxes",{filled:"Filled",outline:"Outline only"}],
+  glow:["Glow",{0:"Off",2:"Soft",5:"Strong"}],
+  who:["Who warns",{incoming:"Incoming deck only",both:"Both decks"}],
+  blink:["Blink",{250:"Fast, 2 per second",500:"Slow, 1 per second",0:"Never"}],
+};
+const RULES = {warnAt:["Orange below",30],alarmAt:["Red below",10],blinkAt:["Blink below",5]};
+const set = {layout:"block",palette:"ice",type:"vector",shape:"square",quiet:"filled",glow:"0",who:"incoming",blink:"250",warnAt:30,alarmAt:10,blinkAt:5};
+const STORE = "deck-status-boxes";
+try { const old = JSON.parse(localStorage.getItem(STORE) || "{}"); for (const k in set) if (k in RULES ? Number.isFinite(old[k]) : LOOK[k][1][old[k]]) set[k] = old[k]; } catch {}
+
+/* ---- sample tracks ---- */
+const TRACKS = [
+  ["Glass Harbour","Nell Okada",128,"8A",372,"#d9634c"],["Second Orbit","Parallel Yard",126,"9A",401,"#4c8fd9"],
+  ["Cold Relay","Tessel",130,"3B",345,"#b7c94a"],["Low Ceiling","Ines Varga",127.5,"8B",388,""],
+  ["Night Freight","Morrow & Pike",122,"10A",422,"#a56bd1"],["Halfway Down","Osk",64,"8A",296,""],
+  ["Paper Engines","Lio Brandt",174,"7A",318,"#e0a13a"],["Untagged field recording","",null,null,254,""],
+].map(([title,artist,bpm,key,dur,colour]) => ({title,artist,bpm,key,dur,colour}));
+/* Rules count on the wheel; the screen shows the note name the catalogue stores. */
+const NAMES = {"1A":"G#m","1B":"B","2A":"Ebm","2B":"F#","3A":"Bbm","3B":"Db","4A":"Fm","4B":"Ab","5A":"Cm","5B":"Eb","6A":"Gm","6B":"Bb","7A":"Dm","7B":"F","8A":"Am","8B":"C","9A":"Em","9B":"G","10A":"Bm","10B":"D","11A":"F#m","11B":"A","12A":"C#m","12B":"E"};
+const deck = [], mk = (t, pitch, left, playing) => ({t:t == null ? null : {...TRACKS[t]},pitch,left,playing});
+const SITUATIONS = {
+  "Good mix":() => [mk(0,0,96,true), mk(1,1.59,371,true)],
+  "Key is near":() => [mk(0,0,96,true), mk(4,4.92,390,true)],
+  "Key clashes":() => [mk(0,0,96,true), mk(2,-1.54,330,true)],
+  "Tempo is off":() => [mk(0,0,96,true), mk(1,0,380,false)],
+  "Tempo out of reach":() => [mk(0,0,96,true), mk(6,0,318,false)],
+  "Half time":() => [mk(0,0,96,true), mk(5,0,280,true)],
+  "Track running out":() => [mk(0,0,34,true), mk(1,1.59,371,false)],
+  "Last seconds":() => [mk(0,0,8,true), mk(2,0,345,false)],
+  "Not analysed":() => [mk(0,0,96,true), mk(7,0,254,false)],
+  "Empty deck":() => [mk(0,0,200,true), mk(null,0,0,false)],
+};
+let situation = "Good mix";
+const reset = name => { situation = name; deck.splice(0, 2, ...SITUATIONS[name]()); };
+
+/* ---- the rules: what a value means ---- */
+const REACH = 8; // percent the tempo fader can cover
+const heard = d => d.t?.bpm ? d.t.bpm * (1 + d.pitch / 100) : null;
+const signed = (n, p) => (n < 0 ? "−" : "+") + Math.abs(n).toFixed(p);
+function keyState(a, b) {
+  if (!a) return ["none",""];
+  if (!b) return ["idle",""];
+  const p = k => [parseInt(k), k.slice(-1)], [n, m] = p(a), [o, q] = p(b);
+  const s = Math.min((n - o + 12) % 12, (o - n + 12) % 12);
+  if (s === 0 || (s === 1 && m === q)) return ["good","Match"];
+  if (s === 1 || (s === 2 && m === q)) return ["warn","Near"];
+  return ["alarm","Clash"];
+}
+function bpmState(bpm, own, other) {
+  if (!bpm) return ["none",""];
+  if (!other) return ["idle",""];
+  let to = other; // 70 against 140 counts as the same tempo
+  while (to / bpm > Math.SQRT2) to /= 2;
+  while (to / bpm < Math.SQRT1_2) to *= 2;
+  const gap = bpm - to;
+  if (Math.abs(gap) < .05) return ["good", to === other ? "Match" : "Match ×2"];
+  return Math.abs(to / own - 1) * 100 <= REACH ? ["warn", signed(gap, 2)] : ["alarm","No reach"];
+}
+const timeState = left => left < set.alarmAt ? "alarm" : left < set.warnAt ? "warn" : "idle";
+const clock = (s, tenths) => { s = Math.max(0, s); const m = Math.floor(s / 60);
+  return tenths ? `${m}:${(Math.floor(s % 60 * 10) / 10).toFixed(1).padStart(4, "0")}` : `${m}:${String(Math.floor(s % 60)).padStart(2, "0")}`; };
+/* The deck that leads is the playing one; with both playing, the one that ends first. */
+function leader() {
+  const [a, b] = deck;
+  if (!a.t || !b.t) return a.t ? 0 : 1;
+  if (a.playing !== b.playing) return a.playing ? 0 : 1;
+  return a.playing && b.left < a.left ? 1 : 0;
+}
+function facts(i) {
+  const d = deck[i], o = deck[1 - i], hush = set.who === "incoming" && leader() === i;
+  if (!d.t) return ["BPM","Key","Left","Pitch"].map(label => ({label,s:"none",v:"—"}));
+  const b = heard(d), bs = bpmState(b, d.t.bpm, hush ? null : heard(o)), ks = keyState(d.t.key, hush ? null : o.t?.key);
+  const ts = timeState(d.left);
+  return [
+    {label:"BPM", s:bs[0], sub:bs[1], v:b ? b.toFixed(2) : "—", orig:d.t.bpm?.toFixed(2)},
+    {label:ks[1] || "Key", s:ks[0], v:NAMES[d.t.key] ?? "—"},
+    {label:"Left", s:ts, sub:"of " + clock(d.t.dur), v:clock(d.left, d.left < set.warnAt), blink:d.playing && d.left < set.blinkAt && d.left > 0, drain:1 - d.left / d.t.dur},
+    {label:"Pitch %", s:"idle", v:Math.abs(d.pitch) < .005 ? "0.00" : signed(d.pitch, 2)},
+  ];
+}
+const inner = f => `${f.drain != null ? `<i class="drain" style="width:${(f.drain * 100).toFixed(1)}%"></i>` : ""}<div class="row"><span>${esc(f.label)}</span>${f.sub ? `<span>${esc(f.sub)}</span>` : ""}</div><div class="val"><div class="num" role="img" aria-label="${esc(f.v)}">${digits(f.v)}</div>${f.orig ? `<div class="orig"><i>Orig</i>${esc(f.orig)}</div>` : ""}</div>`;
+const box = (f, cls = "") => `<div class="box ${cls} ${f.blink && set.blink !== "0" ? "blink" : ""}" data-s="${f.s}">${inner(f)}</div>`;
+
+/* ---- drawing ---- */
+$("decks").innerHTML = [0, 1].map(i => `<div class="deck"><div class="facts"><div class="name"><div class="title"></div><div class="artist"></div></div><div class="boxes"></div></div><div class="waves"><canvas></canvas><canvas></canvas></div></div>`).join("");
+const strips = [...document.querySelectorAll(".deck")].map(el => ({el, q:s => el.querySelector(s), box:"", c:[...el.querySelectorAll("canvas")]}));
+const level = (seed, x) => { const n = Math.sin(x * 12.9898 + seed) * 43758.5453; return n - Math.floor(n); };
+function wave(canvas, d, detail, seed) {
+  const r = devicePixelRatio || 1, w = canvas.clientWidth, h = canvas.clientHeight;
+  if (!w) return;
+  if (canvas.width !== Math.round(w * r) || canvas.height !== Math.round(h * r)) { canvas.width = Math.round(w * r); canvas.height = Math.round(h * r); }
+  const g = canvas.getContext("2d"); g.setTransform(r, 0, 0, r, 0, 0); g.clearRect(0, 0, w, h);
+  if (!d.t) return;
+  const pos = d.t.dur - d.left, beat = 60 / (d.t.bpm || 120), step = 3;
+  const bar = (x, a) => { g.fillStyle = "#34506f"; g.fillRect(x, h / 2 - a * h * .46, 2, a * h * .92); g.fillStyle = "#86a9cf"; g.fillRect(x, h / 2 - a * h * .24, 2, a * h * .48); };
+  if (detail) {
+    const pps = 90, first = Math.floor((pos - w / 2 / pps) * pps / step);
+    for (let n = first; n < first + w / step + 1; n++) { const t = n * step / pps; if (t < 0 || t > d.t.dur) continue;
+      const ph = (t / beat) % 1; bar(w / 2 + (t - pos) * pps, Math.min(1, .18 + Math.exp(-ph * 5) * .7 + level(seed, n) * .18)); }
+    g.fillStyle = "#e7e8ec"; g.fillRect(w / 2, 0, 2, h);
+  } else {
+    for (let x = 0; x < w; x += step) { const t = x / w, part = level(seed, Math.floor(t * 12)); bar(x, (.3 + part * .45) * (.75 + level(seed, x) * .25)); }
+    g.fillStyle = "#0e0f12aa"; g.fillRect(0, 0, pos / d.t.dur * w, h);
+    g.fillStyle = "#e7e8ec"; g.fillRect(pos / d.t.dur * w, 0, 2, h);
+  }
+}
+function draw() {
+  strips.forEach((s, i) => {
+    const d = deck[i], html = facts(i).map(f => box(f)).join("");
+    if (html !== s.box) s.q(".boxes").innerHTML = s.box = html;
+    const title = d.t?.title ?? `Deck ${i + 1}`;
+    if (s.q(".title").textContent !== title) s.q(".title").textContent = title;
+    s.q(".artist").textContent = d.t?.artist ?? "Empty";
+    s.q(".facts").style.setProperty("--track", d.t?.colour || "transparent");
+    const seed = (d.t?.dur ?? 1) * .37;
+    wave(s.c[0], d, false, seed); wave(s.c[1], d, true, seed);
+  });
+}
+let libHtml = "";
+function library() {
+  const lead = deck[leader()];
+  const html = TRACKS.map((t, i) => { const k = keyState(t.key, lead.t?.key), b = bpmState(t.bpm, t.bpm, heard(lead)), on = deck.findIndex(d => d.t?.title === t.title);
+    return `<button data-i="${i}"><span class="dim">${on < 0 ? "" : on + 1}</span><span>${esc(t.title)}</span><span class="dim">${esc(t.artist)}</span><span class="chip" data-s="${b[0] === "alarm" ? "idle" : b[0] === "warn" ? "idle" : b[0]}">${t.bpm?.toFixed(1) ?? "—"}</span><span class="chip" data-s="${k[0]}">${NAMES[t.key] ?? "—"}</span><span class="dim">${clock(t.dur)}</span></button>`; }).join("");
+  if (html !== libHtml) $("lib").innerHTML = libHtml = html;
+}
+function sheet() {
+  const F = (f, name, text, sq) => `<figure>${box(f, sq ? "sq" : "")}<figcaption><b>${name}.</b> ${text}</figcaption></figure>`;
+  $("sheet").innerHTML =
+    F({label:"BPM",s:"idle",v:"128.00",orig:"128.00"},"Quiet","A fact, nothing to do. The leading deck stays here.") +
+    F({label:"BPM",s:"good",sub:"Match",v:"128.00",orig:"126.00"},"Good","Within 0.05 BPM of the other deck, half and double time included. The small number is the track's original BPM.") +
+    F({label:"BPM",s:"warn",sub:"−2.00",v:"126.00",orig:"126.00"},"Orange","Off, but the fader can fix it. The gap is in the corner.") +
+    F({label:"BPM",s:"alarm",sub:"No reach",v:"174.00",orig:"174.00"},"Red",`More than ${REACH}% away, so the fader cannot get there.`) +
+    F({label:"Match",s:"good",v:"Em"},"Key match","Same key, a neighbour on the wheel, or the relative major or minor.",1) +
+    F({label:"Near",s:"warn",v:"Bm"},"Key near","Two steps away, or one step and a change of mode.",1) +
+    F({label:"Clash",s:"alarm",v:"Db"},"Key clash","Anything further. The word changes too, so it does not rely on colour.",1) +
+    F({label:"Key",s:"none",v:"—"},"No data","Hatched: not analysed, or no track loaded.",1) +
+    F({label:"Left",s:"idle",sub:"of 6:12",v:"4:08",drain:.33},"Time left","The dark part grows as the track plays.") +
+    F({label:"Left",s:"warn",sub:"of 6:12",v:"0:24.6",drain:.93},"Time short",`Below ${set.warnAt} seconds, tenths appear.`) +
+    F({label:"Left",s:"alarm",sub:"of 6:12",v:"0:08.2",drain:.98},"Time critical",`Below ${set.alarmAt} seconds.`) +
+    F({label:"Left",s:"alarm",sub:"of 6:12",v:"0:03.4",drain:.99,blink:true},"Blinking",`Below ${set.blinkAt} seconds while playing. Nothing else blinks.`);
+}
+
+/* ---- controls ---- */
+const KEYS = Array.from({length:24}, (_, i) => `${(i >> 1) + 1}${i % 2 ? "B" : "A"}`);
+const pick = (id, label, opts, v) => `<label class="field" for="${id}"><span>${label}</span><select id="${id}">${opts.map(([k, t]) => `<option value="${k}" ${String(k) === String(v) ? "selected" : ""}>${t}</option>`).join("")}</select></label>`;
+const slide = (id, label, min, max, step) => `<label class="field" for="${id}"><span>${label}</span><input type="range" id="${id}" min="${min}" max="${max}" step="${step}"><output id="${id}o"></output></label>`;
+[0, 1].forEach(i => {
+  $("c" + i).innerHTML = pick(`track${i}`, "Track", [["","Empty"], ...TRACKS.map((t, n) => [n, t.title])]) + pick(`key${i}`, "Key", [["","Not analysed"], ...KEYS.map(k => [k, `${NAMES[k]} (${k})`])]) +
+    slide(`bpm${i}`, "Track BPM", 60, 180, .5) + slide(`pitch${i}`, "Pitch", -8, 8, .01) + slide(`left${i}`, "Time left", 0, 420, .1) +
+    `<button class="act" id="play${i}" style="margin-top:8px"></button>`;
+  const on = (name, fn) => $(name + i).addEventListener("input", e => { if (name === "track" || deck[i].t) fn(deck[i], e.target.value); situation = ""; panel(); });
+  on("track", (d, v) => { deck[i] = v === "" ? mk(null, 0, 0, false) : mk(+v, 0, TRACKS[v].dur, d.playing); });
+  on("key", (d, v) => d.t.key = v || null);
+  on("bpm", (d, v) => d.t.bpm = +v);
+  on("pitch", (d, v) => d.pitch = +v);
+  on("left", (d, v) => d.left = Math.min(+v, d.t.dur));
+  $("play" + i).onclick = () => { const d = deck[i]; if (d.t) d.playing = !d.playing; panel(); };
+});
+$("situations").innerHTML = Object.keys(SITUATIONS).map(n => `<button class="act" data-n="${n}">${n}</button>`).join("");
+$("situations").onclick = e => { const n = e.target.dataset.n; if (n) { reset(n); panel(); } };
+$("look").innerHTML = Object.entries(LOOK).map(([k, [label, o]]) => pick(k, label, Object.entries(o), set[k])).join("") +
+  Object.entries(RULES).map(([k, [label]]) => `<label class="field" for="${k}"><span>${label}</span><input type="number" id="${k}" min="0" max="120" value="${set[k]}" aria-label="${label}, seconds"></label>`).join("");
+$("look").addEventListener("input", e => { const k = e.target.id; set[k] = k in RULES ? +e.target.value || 0 : e.target.value; look(); });
+$("lib").onclick = e => { const b = e.target.closest("button"); if (b) { const n = +b.dataset.i; deck[1] = mk(n, 0, TRACKS[n].dur, false); situation = ""; panel(); } };
+$("copy").onclick = async () => { const text = JSON.stringify(set); try { await navigator.clipboard.writeText(text); $("copied").textContent = "Copied. Paste it in the chat."; } catch { $("copied").textContent = text; } };
+function look() {
+  for (const k of Object.keys(LOOK)) document.body.dataset[k] = set[k];
+  document.body.style.setProperty("--glow", set.glow + "px");
+  try { localStorage.setItem(STORE, JSON.stringify(set)); } catch {}
+  strips.forEach(s => s.box = ""); sheet();
+}
+function panel() {
+  deck.forEach((d, i) => {
+    const t = d.t;
+    $("track" + i).value = t ? TRACKS.findIndex(x => x.title === t.title) : "";
+    $("key" + i).value = t?.key ?? "";
+    $("bpm" + i).value = t?.bpm ?? 120; $(`bpm${i}o`).textContent = t?.bpm ? t.bpm.toFixed(1) : "—";
+    $("pitch" + i).value = d.pitch; $(`pitch${i}o`).textContent = signed(d.pitch, 2) + "%";
+    $("left" + i).max = t?.dur ?? 420; times(i);
+    $("play" + i).textContent = d.playing ? "Stop deck" : "Start deck"; $("play" + i).disabled = !t;
+    for (const n of ["key","bpm","pitch","left"]) $(n + i).disabled = !t;
+  });
+  for (const b of $("situations").children) b.setAttribute("aria-pressed", b.dataset.n === situation);
+  library();
+}
+function times(i) { const d = deck[i]; if (document.activeElement !== $("left" + i) || d.playing) $("left" + i).value = d.left; $(`left${i}o`).textContent = clock(d.left); }
+
+/* One clock drives every blink, so two blinking boxes never drift apart. */
+const still = matchMedia("(prefers-reduced-motion: reduce)");
+let last = performance.now();
+function tick(now) {
+  const dt = Math.min(.25, (now - last) / 1000); last = now;
+  deck.forEach((d, i) => { if (d.playing) { d.left = Math.max(0, d.left - dt * (1 + d.pitch / 100)); if (!d.left) { d.playing = false; panel(); } times(i); } });
+  document.body.classList.toggle("off", !still.matches && +set.blink > 0 && Math.floor(now / +set.blink) % 2 === 1);
+  draw(); library();
+  requestAnimationFrame(tick);
+}
+reset(situation); look(); panel(); requestAnimationFrame(tick);
+}
+</script>
+</body>
+</html>

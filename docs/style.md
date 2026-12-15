@@ -1,0 +1,84 @@
+# Screen style
+
+How the screen looks, for every new or changed UI element. [direction.md](direction.md#screen) says what the screen shows. This file says how it is drawn. The working example is [design/status-boxes.html](../design/status-boxes.html): open it from disk to try every state. Its defaults are the chosen style. The other options in its menus are not.
+
+The style is a computer display from an old space film: flat colour panels, drawn numerals, short capital labels. It borrows the display, not the machine around it. No bezels, knobs, screws, or curved glass, and no scanlines (tried, too busy) or glow.
+
+## The box
+
+A fact that can change or need attention goes in a box. The number and the background both carry information, so a state can be read without reading the number.
+
+- Square corners, flat fill, no border, no shadow, no gradient. Boxes sit 4 px apart.
+- Top line: the label on the left, and a short note on the right when there is one (`Match`, `−2.00`, `of 6:12`).
+- Below it: one large value. A second value that matters less sits beside it, small and dimmed, with its own label: the heard BPM is large, `Orig 126.00` is small.
+- One fact per box. The most important box is wider, not a different colour.
+- A box keeps its size and place when its value or state changes.
+- In a table the box becomes a chip: the value alone, 20 px high, with the same states.
+
+Names and prose are not boxed: titles, artists, menus, dialogs, messages. They stay plain text on the dark ground.
+
+## States
+
+| State | Meaning | Background | Text |
+|---|---|---|---|
+| `idle` | A fact, nothing to do | `#143540` | `#c3f1f0` |
+| `good` | Fits the other deck | `#23786f` | `#eafffa` |
+| `warn` | Off, and it can be fixed or there is still time | `#ff9d1c` | `#1c0f00` |
+| `alarm` | Wrong, or about to go wrong | `#ff3a26` | `#1d0200` |
+| `none` | No data: not analysed, or no track | `#143540` hatching, 2 px in every 7 | `#2d6270` |
+
+- Orange and red mean a state and nothing else. Do not use them for decoration, hover, selection, or a brand accent.
+- Colour is never the only signal. The label or the note changes too: `Key` becomes `Near` or `Clash`.
+- A problem between two decks is shown once, on the incoming deck. The leading deck stays `idle`. With one deck playing, that one leads. With both playing, the one that ends first leads. With neither playing, deck 1 leads.
+- No data is never shown as `good` or `warn`.
+- A box can fill as a gauge: a 17% black layer grows behind the text. It shows only in `idle`, so orange and red stay at full strength.
+
+## Blinking
+
+Blinking is for something that needs a hand within seconds. Today that is one thing: the time left on a playing deck, below 5 seconds. A deck in a loop is not running out, so it does not blink. Adding a second one is a decision for Pieter.
+
+- A hard swap every 250 ms, two blinks per second, no fade. Never faster than three per second.
+- The second half is `#ff3a26` text on `#2b0703`, so the value is readable in both halves.
+- One clock drives every blink, so two boxes blink together.
+- With `prefers-reduced-motion` the box stays solid `alarm`.
+
+## Type
+
+- Large values are drawn as strokes on a 4 × 6 grid (`ui/src/lib/glyphs.ts`), 0.72 units thick with square ends. Digits have one width, so a running number does not jitter. A new character is drawn on the same grid.
+- Labels, notes, small values, and chips are Bahnschrift, condensed. Labels are capitals at 11 px. Nothing in a box is below 10.5 px.
+- Names and prose are Segoe UI: titles 15 px, the rest 13 px.
+- Both fonts ship with Windows. Do not load a web font.
+- A minus is `−`, a missing value is `—`. Seconds show tenths only when the time box is orange or red.
+
+## Ground
+
+| Use | Colour |
+|---|---|
+| Window | `#0e0f12` |
+| Behind a waveform | `#12141a` |
+| Divider | `#2a2d34` |
+| Text | `#e7e8ec` |
+| Quiet text | `#8b909a` |
+
+The waveform and a track's own colour are data and keep their colours. The teal belongs to boxes, not to the whole window.
+
+## Rules for the deck boxes
+
+| Box | `good` | `warn` | `alarm` |
+|---|---|---|---|
+| BPM | Within 0.05 of the other deck, half and double time included | Off, within reach of the tempo fader | Out of reach of the fader, which is ±8% in the FLX4 map |
+| Key | Same key, one step on the wheel, or relative major or minor | Two steps, or one step and a change of mode | Anything further |
+| Time left | — | Below 30 s | Below 10 s, blinking below 5 s while playing |
+| Pitch | — | — | — |
+
+In the 200 px column, BPM and time left are the wide boxes, and key and pitch are the narrow ones beside them.
+
+The key is shown as the catalogue stores it, a note name such as `C#m`. The rule also reads `12A`.
+
+## In the code
+
+The colours are custom properties at the top of `ui/src/app.css`. The box is `ui/src/lib/StatusBox.svelte`, its numerals are `glyphs.ts`, and the rules above are `status.ts`. Use those. Do not write a hex value or a second box in a component. A state is worked out in a plain function with a test, and the component only draws it.
+
+The deck strips have this style. The library list does not have its chips yet.
+
+When the style changes, change this file and the example together.

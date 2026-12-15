@@ -50,6 +50,10 @@ When a file under a library root is played, the host copies the stored grid and 
 
 [docs/roadmap.md](docs/roadmap.md) is the order of work. Tick an item when its commit is on `master`, and add an item there when new work comes up. Do not start the next block unless asked. The DDJ-FLX4 map is in. The SQLite library is in. The screen is in. The next block is the mixer and the FLX4 outputs, starting with the master cue so the headphones play the master sum. The lighting OSC feed is last. The screen does not open the database or the sound card: the host serves the catalogue on localhost, loads a chosen file onto a deck, and publishes that deck's position and speed. The screen does not draw a play button or a fake mixer.
 
+## Screen style
+
+Read [docs/style.md](docs/style.md) before adding or changing anything in `ui/`, and apply it without being asked. A fact that changes goes in a status box with one of its five states. Orange, red, and blinking are reserved for warnings. [design/status-boxes.html](design/status-boxes.html) is the working example. Try a new kind of element there first, and change the doc and the example together.
+
 ## Controller mappings
 
 MIDI message numbers come from the hardware vendor, so they can be looked up in vendor MIDI documentation, public references, or another project's mapping file, including GPL ones. Take the numbers only. Write our own rows and comments, and respect the licence of whatever you read. Then confirm the behaviour with `dj-host listen`, because documentation lists numbers and not the order of messages. Before binding anything that uses shift, read the FLX4 shift section in [docs/research/08-controllers.md](docs/research/08-controllers.md#shift-on-the-ddj-flx4). The FLX4 shifts in hardware: a shifted control sends a different number, which needs its own row.

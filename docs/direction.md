@@ -67,7 +67,7 @@ The left column stays small: title, artist, BPM, key, time. Cues and loops are m
 
 Zoom, search, and loading a track still need a way to happen from the laptop when a hand is not on the controller. Those are keyboard shortcuts and direct manipulation of the waveform and the list, not a copied mixer.
 
-The look is modern, and it is not skeuomorphic. No fake platters, knobs, metal, or wood. A deck on screen is type and a waveform. The hardware already is the physical object.
+The look is in [style.md](style.md). It is modern, and it is not skeuomorphic. No fake platters, knobs, metal, or wood. A deck on screen is type and a waveform. The hardware already is the physical object.
 
 ## Library
 
