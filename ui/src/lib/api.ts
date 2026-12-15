@@ -29,6 +29,8 @@ export type CueMark = {
   frame: number;
   /** A pad that holds a loop: `frame` is the in point and this the out point. */
   endFrame?: number | null;
+  /** The loop turns on when the playhead reaches its in point. */
+  auto?: boolean;
 };
 
 export type LoopMark = {
@@ -166,7 +168,41 @@ export type DeckLive = {
   firingCue: number | null;
   /** Every cue the deck holds now: main, then pads, then memory cues. */
   cues?: CueMark[];
+  /** The grid the deck plays on. An edit moves it before the catalogue has it. */
+  grid?: { bpm: number; origin: number } | null;
+  keyLock?: boolean;
+  /** The deck follows the master. */
+  sync?: boolean;
+  /** The tempo is on its way to another. */
+  gliding?: boolean;
+  /** Where the hardware tempo fader points: -1 slow, 1 fast. Null until it has moved. */
+  fader?: number | null;
 };
+
+/** The quantize settings. `division` is in beats and 0 is off. */
+export type Snap = {
+  division: number;
+  cueSet: boolean;
+  cueJump: boolean;
+  loops: boolean;
+  playStart: boolean;
+  beatJump: boolean;
+  masterPhase: boolean;
+};
+
+type MarkSlot = { kind: "main" } | { kind: "hot" | "memory"; slot: number };
+
+/** What the screen asks of the decks. The same messages as `Control` in crates/protocol. */
+export type Control =
+  | { do: "quantize"; snap: Snap }
+  | { do: "tempoRange"; range: number }
+  | { do: "keyLock"; deck: number; on: boolean }
+  | { do: "master"; deck: number }
+  | { do: "glide"; deck: number; tempo: number; beats: number }
+  | { do: "stopGlide"; deck: number }
+  | { do: "grid"; deck: number; trackId: number; grid: { bpm: number; origin: number } | null }
+  | { do: "mark"; deck: number; trackId: number; mark: MarkSlot; frame: number; endFrame: number | null; auto: boolean }
+  | { do: "clearMark"; deck: number; trackId: number; mark: MarkSlot };
 
 export type LiveMessage = {
   revision: number;
@@ -177,6 +213,11 @@ export type LiveMessage = {
   browse?: number;
   /** LOAD button presses per deck since the host started. */
   loads?: number[];
+  /** The deck sync follows. */
+  master?: number | null;
+  /** Half the travel of the tempo faders: 0.08 is ±8%. */
+  tempoRange?: number;
+  quantize?: Snap;
 };
 
 export type LoadResult = {
@@ -197,10 +238,11 @@ export async function loadDeck(deck: number, trackId: number): Promise<LoadResul
   return (await response.json()) as LoadResult;
 }
 
+/** Follows the decks. `send` asks something of them, and does nothing while the host is away. */
 export function watchDecks(
   onMessage: (message: LiveMessage) => void,
   onConnection: (open: boolean) => void,
-): () => void {
+): { send: (message: Control) => void; stop: () => void } {
   let closed = false;
   let socket: WebSocket | null = null;
   let wait: number | null = null;
@@ -226,10 +268,15 @@ export function watchDecks(
     };
   };
   connect();
-  return () => {
-    closed = true;
-    if (wait != null) window.clearTimeout(wait);
-    socket?.close();
+  return {
+    send(message) {
+      if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify(message));
+    },
+    stop() {
+      closed = true;
+      if (wait != null) window.clearTimeout(wait);
+      socket?.close();
+    },
   };
 }
 

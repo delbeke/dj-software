@@ -106,6 +106,33 @@ Defaults aimed at a booth with a DDJ-FLX4:
 - Control API on localhost only; show stream off until asked
 - Analysis yields while a deck is playing, and a loaded track is analysed before the batch queue
 
+## Settings strip
+
+One narrow row between the decks and the library, for settings the hardware has no control for and the wave cannot show. It holds one subject at a time.
+
+| Subject | Opens from | Holds |
+|---|---|---|
+| General | Nothing open, or Esc | Quantize division, fader range, key lock and master per deck, and the box of a fader that is out of line |
+| Quantize | The quantize box | Division, what snaps, phase source |
+| Beat grid | A deck's BPM box | Move by beat or ms, beat 1 at the playhead, BPM by step, typing, tap, half, double |
+| Tempo | A deck's pitch box, or a fader box | Deck and fader side by side, and a glide to the fader or to zero: now, or over 1, 4, or 16 bars |
+| Mark | A cue or hot loop on a wave | Move, put at the playhead, snap to the beat, clear. A hot cue becomes a loop and back; a loop has a length and auto |
+
+- The strip is always there, so opening a subject never moves the library under the mouse.
+- Only a click, a key, or unloading the track changes the subject. A warning colours its box and does not take over the strip.
+- It does not repeat the controller: no play, no loop exit, no sync.
+- With a grid or a mark open, that deck's zoomed wave closes in to four beats, and dragging it moves the grid or the mark. A paused deck looks at the mark. A playing deck keeps its playhead.
+- An edit applies at once and is stored. Undo steps back through the edits made since the subject was opened.
+- An edit never moves the playhead. A grid edit on a synced, playing deck must not make sync bend: the offset that is heard becomes the one sync keeps.
+- A BPM edit on a synced deck, or on the master, keeps the two decks together when the step is 3% or less. A larger step, such as half or double, turns sync off and leaves the speed alone.
+- Changing the BPM holds beat 1 in place. Put beat 1 on a clear beat, then go late in the track and adjust the BPM until the grid fits there too.
+- Auto starts a hot loop when the playhead reaches its in point. Loop exit leaves it, and it starts again only after the playhead passes the in point again.
+- Moving the in point of a loop that is sounding applies the next time it starts. Changing its length applies at once.
+- A glide to the fader turns sync off, because the deck leaves the matched tempo.
+- The hardware fader is unknown until it has moved once. Until then its box is empty and the glide to it is off.
+- A track with a flexible grid is not edited here: one tempo would replace its beat markers.
+- Quantize, the fader range, and the glide length last until the host stops. The config file does not hold them yet.
+
 ## Quantize
 
 Snap is a runtime control, not a preference buried in a dialog. The engine reads it every buffer from the control table, so a controller button can change it mid-phrase.

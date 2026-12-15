@@ -1,0 +1,460 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Settings strip</title>
+<!-- A design draft, not app code. Open it from disk: no server, no network. Rules: docs/style.md -->
+<style>
+:root{color-scheme:dark;--ground:#0e0f12;--wave:#12141a;--divider:#2a2d34;--text:#e7e8ec;--quiet:#8b909a;
+  --idle:#143540;--idle-t:#c3f1f0;--good:#23786f;--good-t:#eafffa;--warn:#ff9d1c;--warn-t:#1c0f00;--alarm:#ff3a26;--alarm-t:#1d0200;--none-t:#2d6270;
+  --key:#1c1f26;--key-hover:#2f333d;--key-on:#414651}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--ground);color:var(--text);font:15px/1.5 "Segoe UI",system-ui,sans-serif;overflow-x:clip}
+button,input,select{font:inherit;color:inherit}
+:focus-visible{outline:2px solid #fff;outline-offset:1px}
+.title,.artist{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.title{font-size:15px;line-height:1.25}.artist{font-size:13px;line-height:1.25;color:var(--quiet)}
+
+/* ---------- status box, as in status-boxes.html ---------- */
+.box{position:relative;display:flex;flex-direction:column;justify-content:space-between;overflow:hidden;padding:4px 6px 5px;border:0;text-align:left;
+  font:600 11px/1.15 Bahnschrift,"Arial Narrow",sans-serif;font-variation-settings:"wdth" 85;letter-spacing:.02em;white-space:nowrap;background:var(--idle);color:var(--idle-t)}
+.box[data-s=good]{background:var(--good);color:var(--good-t)}
+.box[data-s=warn]{background:var(--warn);color:var(--warn-t)}
+.box[data-s=alarm]{background:var(--alarm);color:var(--alarm-t)}
+.box[data-s=none]{background:repeating-linear-gradient(135deg,var(--idle) 0 2px,transparent 2px 7px);color:var(--none-t)}
+.box .top{display:flex;justify-content:space-between;gap:6px;text-transform:uppercase}
+.box .top i{font:700 17px/0 "Segoe UI",sans-serif}
+.box .vals{display:flex;align-items:flex-end;gap:5px}
+.box .num{flex:1;height:var(--h,27px)}
+.box svg{display:block;width:100%;height:100%}
+.box path{fill:none;stroke:currentColor;stroke-width:.72;stroke-linecap:square}
+.box .minor{flex:none;font-size:10.5px;font-variation-settings:"wdth" 75;line-height:1.1;opacity:.8}
+/* A box that opens a subject. */
+button.box{cursor:pointer}
+button.box:hover::after{content:"";position:absolute;inset:0;box-shadow:inset 0 0 0 1px currentColor}
+.box.open::after,.box.open:hover::after{content:"";position:absolute;inset:0;box-shadow:inset 0 0 0 2px #fff}
+
+/* ---------- the app, at real size ---------- */
+.app{border-bottom:1px solid var(--divider)}
+.deck{display:grid;grid-template-columns:200px minmax(0,1fr);height:168px;border-bottom:1px solid var(--divider);overflow:hidden}
+.facts,.subject{position:relative;display:flex;flex-direction:column;gap:6px;padding:8px 8px 8px 14px;border-right:1px solid var(--divider)}
+.facts::before,.subject::before{content:"";position:absolute;left:5px;top:8px;bottom:8px;width:4px;background:var(--track,#0000)}
+.boxes{flex:1;display:grid;gap:4px;grid-template-columns:minmax(0,2fr) minmax(0,1fr);grid-template-rows:1fr 1fr}
+.waves{display:grid;grid-template-columns:1fr 1fr;gap:12px;padding:0 16px}
+.waves canvas{width:100%;height:167px;display:block;background:var(--wave);touch-action:none}
+
+/* ---------- the strip ---------- */
+.strip{display:grid;grid-template-columns:200px minmax(0,1fr);height:92px;padding:20px 0 28px;overflow:hidden;container-type:inline-size}
+.strip.gone{display:none}
+.subject{justify-content:center;gap:1px;padding-block:0;border-right:0}
+.subject::before{top:2px;bottom:2px}
+.subject .title{display:flex;align-items:center;gap:6px}
+.flag{flex:none;min-width:16px;height:16px;padding:0 4px;font:600 11px/16px "Segoe UI",sans-serif;text-align:center;color:#101216;background:var(--c)}
+.controls{display:flex;align-items:stretch;gap:28px;padding:0 16px}
+.set{display:flex;gap:2px;flex:none}
+.set .box{--h:20px;width:var(--w,96px);padding:4px 6px}
+.end{margin-left:auto}
+/* A key: something to press. Neutral ground, never teal. */
+.key{display:flex;flex-direction:column;align-items:center;justify-content:center;min-width:34px;padding:0 6px;border:0;background:var(--key);color:var(--text);cursor:pointer;
+  font:600 15px/1.1 Bahnschrift,"Arial Narrow",sans-serif;font-variation-settings:"wdth" 85;white-space:nowrap;user-select:none;touch-action:manipulation}
+.key small{font-size:10.5px;letter-spacing:.02em;text-transform:uppercase;opacity:.75}
+.key.word{font-size:13px;min-width:44px}
+.key:hover{background:var(--key-hover)}
+.key[aria-pressed=true]{background:var(--key-on);color:#fff;box-shadow:inset 0 -3px 0 var(--text)}
+.key[aria-pressed=true] small{opacity:1}
+.key:disabled,.key:disabled[aria-pressed]{background:none;box-shadow:none;color:#5c616b;cursor:default}
+.set input{width:96px;border:0;border-radius:0;background:var(--text);color:var(--ground);padding:0 6px;font:600 20px Bahnschrift,sans-serif;outline:0}
+@container (max-width:1180px){.controls{gap:14px;padding:0 8px}.key{min-width:28px;padding:0 3px}.key.word{min-width:36px}}
+
+.lib{font-size:13px}
+.lib div{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,1.4fr) 62px 52px;gap:10px;align-items:center;height:30px;padding:0 16px}
+.lib span+span{color:var(--quiet)}
+
+/* ---------- the bench ---------- */
+main{max-width:1240px;margin:auto;padding:28px 16px 56px}
+h1{font-size:30px;line-height:1.1;font-weight:600;margin:0 0 6px}h2{font-size:18px;margin:0 0 10px;font-weight:600}
+p,li{max-width:70ch;color:#b4b8c1}p{margin:0 0 20px}ul{margin:8px 0 0;padding-left:18px;font-size:14px}
+.row{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:28px}
+.act{border:1px solid #3a3f4a;background:#1a1d24;padding:7px 14px;min-height:38px;cursor:pointer}
+.act:hover{background:#262a33}.act[aria-pressed=true]{background:var(--text);color:var(--ground)}.act:disabled{opacity:.45;cursor:default}
+.bench{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:32px}
+.field{display:grid;grid-template-columns:96px minmax(0,1fr) 62px;align-items:center;gap:10px;min-height:36px;font-size:14px}
+.field input{width:100%;accent-color:#c9ced8}
+.field output{text-align:right;font-variant-numeric:tabular-nums}.field select{grid-column:2/4;background:#1a1d24;border:1px solid #3a3f4a;padding:5px 8px}
+@media(max-width:860px){.bench{grid-template-columns:minmax(0,1fr)}}
+</style>
+</head>
+<body>
+<div class="app" aria-label="The app at real size">
+  <div id="decks"></div>
+  <section class="strip" id="strip" aria-label="Settings"></section>
+  <div class="lib" id="lib"></div>
+</div>
+<main>
+  <h1>Settings strip</h1>
+  <p>The strip sits between the decks and the library and holds one subject at a time. Click a mark on a wave, the BPM box, or the Pitch box to open it. Esc goes back to the general settings. With a grid or a mark open, drag the zoomed wave to move it.</p>
+  <div class="row" id="situations"></div>
+  <div class="bench">
+    <section><h2>Deck 1 hardware</h2><div id="h0"></div></section>
+    <section><h2>Deck 2 hardware</h2><div id="h1"></div></section>
+    <section><h2>At rest</h2>
+      <label class="field"><span>Strip</span><select id="rest"><option value="show">Always there, general settings</option><option value="hide">Hidden until something opens</option></select></label>
+      <ul><li>Hold a step key to repeat it. Shift makes the smallest step ten times larger.</li><li>Click the BPM in the strip to type it.</li><li>Dragging a mark snaps to the beat. Shift turns that off.</li></ul></section>
+  </div>
+</main>
+<script>
+{
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/[&<>"]/g, c => `&#${c.charCodeAt(0)};`);
+const signed = (n, p) => (Math.abs(n) < .5 / 10 ** p ? "" : n < 0 ? "−" : "+") + Math.abs(n).toFixed(p);
+
+/* ---- numerals. New on the grid: O R / ± ---- */
+const GLYPH = {0:"10 30 41 45 36 16 05 01 10",1:"11 20 26|06 46",2:"01 10 30 41 42 06 46",3:"00 40 22 32 43 45 36 16 05",4:"36 30 04 44",5:"40 00 02 32 43 45 36 06",
+  6:"30 10 01 05 16 36 45 44 33 03",7:"00 40 26",8:"13 02 01 10 30 41 42 33 13 04 05 16 36 45 44 33",9:"43 13 02 01 10 30 41 45 36 16",
+  A:"06 02 20 42 46|04 44",B:"03 00 30 41 42 33 03 06 36 45 44 33",C:"41 30 10 01 05 16 36 45",D:"00 30 41 45 36 06 00",E:"40 00 06 46|03 33",F:"40 00 06|03 33",G:"41 30 10 01 05 16 36 45 43 23",
+  O:"10 30 41 45 36 16 05 01 10",R:"06 00 30 41 42 33 03|23 46",b:"00 06 36 45 43 32 02",m:"06 02 12 23 26|23 32 42 46","#":"11 15|31 35|02 42|04 44",
+  "/":"40 06","±":"02 42|20 24|06 46","+":"03 43|21 25","−":"03 43","—":"03 43",".":"06 06",":":"02 02|05 05"};
+function digits(text) {
+  let x = 0, d = "";
+  for (const c of text) {
+    for (const line of (GLYPH[c] ?? "").split("|")) if (line) line.split(" ").forEach((p, i) => d += `${i ? "L" : "M"}${(x + p[0] * .62).toFixed(2)} ${p[1]}`);
+    x += c === "." || c === ":" ? 1.5 : 3.98;
+  }
+  return `<svg viewBox="-.6 -.6 ${(x - .3).toFixed(2)} 7.2" preserveAspectRatio="xMinYMid meet" aria-hidden="true"><path d="${d}"/></svg>`;
+}
+/* With `act` the box is a button that opens a subject. Without it, a plain fact. */
+function box({label, note = "", v, s = "idle", minor = "", act = "", w = 0, on = false, title = ""}) {
+  const tag = act ? "button" : "div";
+  return `<${tag} class="box ${on ? "open" : ""}" data-s="${s}" ${act ? `data-a="${act}"` : ""} ${w ? `style="--w:${w}px"` : ""} ${title ? `title="${esc(title)}"` : ""} aria-label="${esc(`${label} ${v} ${note}`)}"><div class="top"><span>${esc(label)}</span><span>${esc(note).replace(/[↑↓]/, "<i>$&</i>")}</span></div><div class="vals"><div class="num">${digits(v)}</div>${minor ? `<div class="minor">${esc(minor)}</div>` : ""}</div></${tag}>`;
+}
+const key = (act, text, small = "", {on = null, off = false, cls = "", title = ""} = {}) =>
+  `<button class="key ${/^[A-Za-z]/.test(text) ? "word" : ""} ${cls}" data-a="${act}" ${on == null ? "" : `aria-pressed="${on}"`} ${off ? "disabled" : ""} ${title ? `title="${esc(title)}"` : ""}><span>${esc(text)}</span>${small ? `<small>${esc(small)}</small>` : ""}</button>`;
+const group = (html, cls = "") => `<div class="set ${cls}">${html}</div>`;
+
+/* ---- sample tracks: `beat` is where the beats really are ---- */
+const TRACKS = [
+  {title:"Glass Harbour",artist:"Nell Okada",k:"Am",dur:372,colour:"#d9634c",beat:{bpm:128,first:.412}},
+  {title:"Second Orbit",artist:"Parallel Yard",k:"Em",dur:401,colour:"#4c8fd9",beat:{bpm:126,first:.655}},
+  {title:"Cold Relay",artist:"Tessel",k:"Db",dur:345,colour:"#b7c94a",beat:{bpm:130,first:.2}},
+  {title:"Night Freight",artist:"Morrow & Pike",k:"Bm",dur:422,colour:"#a56bd1",beat:{bpm:122,first:.31}},
+];
+/* The mark colours of ui/src/lib/marks.ts. */
+const COLOUR = {main:"rgb(255 181 51)", hot:"rgb(77 153 255)", memory:"rgb(255 82 102)"};
+const KIND = {main:"Main cue", hot:"Hot cue", memory:"Memory cue"};
+const DIV = ["OFF","1/16","1/8","1/4","1/2","1","2","BAR"], RANGE = [6,8,10,16,50], GLIDE = [0,1,4,16];
+const CATCH = 3 / 128; // of the throw: crates/controllers/src/takeover.rs
+let deck, set, subject, undo, typing, taps, centre;
+
+function mk(n, at, playing) {
+  const t = TRACKS[n], on = b => t.beat.first + b * 60 / t.beat.bpm;
+  return {t, pos:on(at), playing, tempo:0, fader:0, caught:true, glide:null, sync:false, keylock:true, loop:null, grid:{...t.beat},
+    marks:[{id:"main",kind:"main",n:0,at:on(0)},{id:"h1",kind:"hot",n:1,at:on(32)},{id:"h2",kind:"hot",n:2,at:on(128),beats:8,auto:false},{id:"h3",kind:"hot",n:3,at:on(256) + .021},{id:"m1",kind:"memory",n:1,at:on(448)}]};
+}
+function reset(extra = () => {}) {
+  deck = [mk(0, 96, false), mk(1, 124, false)];
+  set = {div:5, range:8, master:0, glide:2, snaps:{"Cue set":true,"Cue jump":true,"Loop":true,"Play":true,"Beat jump":true}, phase:true};
+  open({k:"rest"}); extra(); hardware();
+}
+const SITUATIONS = {
+  "At rest":() => {},
+  "Grid is late":() => { deck[1].grid = {bpm:125.98, first:.69}; open({k:"grid",d:1}); },
+  "No grid":() => { deck[1].grid = null; open({k:"grid",d:1}); },
+  "Hot cue off the beat":() => open({k:"mark",d:0,id:"h3"}),
+  "Hot loop, auto":() => { deck[1].marks[2].auto = true; deck[1].playing = true; open({k:"mark",d:1,id:"h2"}); },
+  "Fader out of line":() => { sync(1); deck[0].playing = deck[1].playing = true; open({k:"tempo",d:1}); },
+  "Quantize":() => open({k:"quantize"}),
+};
+
+/* ---- what the engine would do ---- */
+const beatOf = d => d.grid ? 60 / d.grid.bpm : .5;
+const pct = d => d.fader * set.range;         // where the hardware fader points
+const gap = d => d.tempo - pct(d);            // how far the fader has to move to meet the deck
+const outOfLine = d => Math.abs(gap(d)) > CATCH * 2 * set.range;
+function setTempo(d, v) { d.tempo = v; if (outOfLine(d)) d.caught = false; }
+function sync(i) { const d = deck[i], o = deck[1 - i]; if (!d.grid || !o.grid) return; d.glide = null; d.sync = true; setTempo(d, (o.grid.bpm * (1 + o.tempo / 100) / d.grid.bpm - 1) * 100); }
+function moveFader(d, v) { // soft takeover
+  const before = gap(d); d.fader = v;
+  if (!d.caught && (!outOfLine(d) || before * gap(d) <= 0)) d.caught = true;
+  if (d.caught) { d.tempo = pct(d); d.glide = null; d.sync = false; }
+}
+function glide(d, to) {
+  d.sync = false; const bars = GLIDE[set.glide];
+  if (!bars || !d.playing) { d.glide = null; setTempo(d, to); return; }
+  d.glide = {from:d.tempo, to, t:0, len:bars * 4 * beatOf(d)};
+}
+function advance(d, dt) {
+  if (!d.playing) return;
+  if (d.glide) { const g = d.glide; g.t = Math.min(g.len, g.t + dt); setTempo(d, g.from + (g.to - g.from) * g.t / g.len); if (g.t >= g.len) d.glide = null; }
+  const before = d.pos; d.pos += dt * (1 + d.tempo / 100);
+  if (!d.loop) for (const m of d.marks) if (m.auto && m.beats && before < m.at && d.pos >= m.at) d.loop = m.id;
+  const m = d.loop && d.marks.find(x => x.id === d.loop);
+  if (d.loop && !m?.beats) d.loop = null;
+  else if (m) { const len = m.beats * beatOf(d); while (d.pos >= m.at + len) d.pos -= len; }
+  if (d.pos >= d.t.dur) { d.pos = d.t.dur; d.playing = false; hardware(); }
+}
+
+/* ---- subjects ---- */
+function open(next) { subject = next; undo = []; typing = false; taps = []; centre = null; render(); }
+const same = s => subject.k === s.k && subject.d === s.d && subject.id === s.id;
+const markOf = s => deck[s.d].marks.find(m => m.id === s.id);
+const save = () => undo.push(JSON.stringify(deck.map(d => [d.grid, d.marks])));
+function place(d, at) { // bar.beat, and how many ms off it is
+  if (!d.grid) return {name:"—", off:0};
+  const n = Math.round((at - d.grid.first) / beatOf(d)), bar = Math.floor(n / 4) + 1;
+  return {name:`${bar < 0 ? "−" : ""}${Math.abs(bar)}.${((n % 4) + 4) % 4 + 1}`, off:(at - d.grid.first - n * beatOf(d)) * 1000};
+}
+const clock = (s, p) => { const k = 10 ** p, r = Math.round(s * k) / k; return `${Math.floor(r / 60)}:${(r % 60).toFixed(p).padStart(p ? 3 + p : 2, "0")}`; };
+const faderBox = (d, label, act, w) => { const off = outOfLine(d); // Pioneer: down is faster
+  return box({label, v:signed(pct(d), 2), s:off ? "warn" : "idle", note:off ? `${gap(d) > 0 ? "↓" : "↑"} ${Math.abs(gap(d)).toFixed(2)}` : "In line", act, w, title:off ? `Move the fader ${gap(d) > 0 ? "down" : "up"} by ${Math.abs(gap(d)).toFixed(2)}` : "Where the fader on the controller points"}); };
+const length = n => n >= 1 ? String(n) : `1/${Math.round(1 / n)}`;
+const sub = s => `Deck ${s.d + 1} · ${esc(deck[s.d].t.title)}`;
+const close = (canUndo = true) => group((canUndo ? key("undo", "Undo", "", {off:!undo.length}) : "") + key("close", "Close", "Esc"), "end");
+
+/* Each view answers: title, second line, track colour, controls. */
+const VIEW = {
+  rest() {
+    return ["General", "Both decks", "",
+      group(key("div-", "−", "", {off:!set.div}) + box({label:"Quantize",v:DIV[set.div],note:["","","","","","Beat","Beats",""][set.div],act:"open:quantize",w:100,title:"Choose what snaps"}) + key("div+", "+", "", {off:set.div === DIV.length - 1})) +
+      group(key("range-", "−", "", {off:set.range === RANGE[0]}) + box({label:"Range %",v:"±" + set.range,w:76}) + key("range+", "+", "", {off:set.range === RANGE.at(-1)})) +
+      group([0, 1].map(i => key(`keylock:${i}`, `Deck ${i + 1}`, "Key lock", {on:deck[i].keylock})).join("")) +
+      group([0, 1].map(i => key(`master:${i}`, `Deck ${i + 1}`, "Master", {on:set.master === i})).join("")) +
+      group([0, 1].map(i => outOfLine(deck[i]) ? faderBox(deck[i], `Fader ${i + 1}`, `open:tempo:${i}`, 100) : "").join(""), "end")];
+  },
+  quantize() {
+    return ["Quantize", "Both decks", "",
+      group(DIV.map((n, i) => key(`div:${i}`, i === 7 ? "Bar" : i ? n : "Off", "", {on:set.div === i})).join("")) +
+      group(Object.entries(set.snaps).map(([n, on]) => key(`snap:${n}`, n, on ? "Snaps" : "Free", {on, off:!set.div})).join("")) +
+      group(key("phase", set.phase ? "Master" : "Own", "Phase", {on:set.phase, off:!set.div, title:"While sync is on, snap to the master's beats"})) + close(false)];
+  },
+  grid(s) {
+    const d = deck[s.d], g = d.grid, was = undo.length ? JSON.parse(undo[0])[s.d][0] : g, moved = g && was ? (g.first - was.first) * 1000 : 0, off = !g;
+    return ["Beat grid", sub(s), d.t.colour,
+      group(key("g:-beat", "−1", "beat", {off}) + key("g:-1", "−1", "ms", {off}) +
+        box({label:"Beat 1",v:g ? clock(g.first, 3) : "—",s:g ? "idle" : "none",note:Math.abs(moved) >= .5 ? `${signed(moved, 0)} ms` : "",w:112}) +
+        key("g:+1", "+1", "ms", {off}) + key("g:+beat", "+1", "beat", {off}) + key("g:here", "Here", "Beat 1", {off, title:"The playhead is beat 1 of a bar"})) +
+      group(key("b:/2", "½", "", {off}) + key("b:-", "−.01", "", {off}) +
+        (typing ? `<input data-type aria-label="BPM" value="${g ? g.bpm.toFixed(2) : ""}">` : box({label:"BPM",v:g ? g.bpm.toFixed(2) : "—",s:g ? "idle" : "none",note:g ? "" : "No grid",act:"type",title:"Click to type"})) +
+        key("b:+", "+.01", "", {off}) + key("b:*2", "×2", "", {off}) + key("tap", "Tap", taps.length ? `${Math.min(taps.length, 4)} of 4` : "Beat")) + close()];
+  },
+  tempo(s) {
+    const d = deck[s.d];
+    return ["Tempo", sub(s), d.t.colour,
+      group(box({label:"Deck",v:signed(d.tempo, 2),note:d.glide ? "Moving" : d.sync ? "Sync" : "%",w:92}) + faderBox(d, "Fader", "", 112)) +
+      group(GLIDE.map((n, i) => key(`glide:${i}`, n ? String(n) : "Now", n ? (n === 1 ? "bar" : "bars") : "", {on:set.glide === i})).join("")) +
+      group(d.glide ? key("stop", "Stop", "Hold here") : key("go:fader", "To fader", d.sync ? "Sync off" : signed(pct(d), 2), {off:!outOfLine(d)}) + key("go:zero", "To zero", d.sync ? "Sync off" : "0.00", {off:Math.abs(d.tempo) < .005})) + close(false)];
+  },
+  mark(s) {
+    const d = deck[s.d], m = markOf(s), kind = s.id === "main" ? "main" : s.id[0] === "h" ? "hot" : "memory";
+    const flag = kind === "main" ? "" : `<span class="flag" style="--c:${COLOUR[kind]}">${s.id.slice(1)}</span>`;
+    if (!m) return [flag + KIND[kind], "Cleared", d.t.colour, group(key("m:set", "Set here", "Playhead")) + close()];
+    const p = place(d, m.at), off = !d.grid, on = Math.abs(p.off) < .5;
+    return [flag + (m.beats ? "Hot loop" : KIND[kind]), sub(s), d.t.colour,
+      group(key("m:-beat", "−1", "beat", {off}) + key("m:-1", "−1", "ms") +
+        box({label:"Bar",v:p.name,note:off ? "No grid" : on ? "On beat" : `${signed(p.off, 0)} ms`,minor:clock(m.at, 2),w:118}) +
+        key("m:+1", "+1", "ms") + key("m:+beat", "+1", "beat", {off})) +
+      group(key("m:here", "Here", "Playhead") + key("m:snap", "Snap", "To beat", {off:off || on})) +
+      (kind === "hot" ? group(key("m:loop", "Loop", m.beats ? "On" : "Off", {on:!!m.beats, off}) + (m.beats ?
+        key("m:/2", "½", "", {off:m.beats <= 1 / 32}) + box({label:"Beats",v:length(m.beats),w:76}) + key("m:*2", "×2", "", {off:m.beats >= 64}) +
+        key("m:auto", "Auto", m.auto ? "On" : "Off", {on:!!m.auto, title:"The loop starts when the playhead reaches it"}) : "")) : "") +
+      group(key("m:clear", "Clear")) + close()];
+  },
+};
+
+let shown = "";
+function render() {
+  const [title, line, colour, controls] = VIEW[subject.k](subject);
+  const html = `<div class="subject" style="--track:${colour || "transparent"}"><div class="title">${title}</div><div class="artist">${line}</div></div><div class="controls">${controls}</div>`;
+  $("strip").classList.toggle("gone", subject.k === "rest" && $("rest").value === "hide");
+  if (html === shown) return;
+  const held = document.activeElement?.closest?.("#strip") && document.activeElement.dataset.a;
+  $("strip").innerHTML = shown = html;
+  const input = $("strip").querySelector("[data-type]");
+  if (input) { input.focus(); input.select(); }
+  else if (held) [...$("strip").querySelectorAll("[data-a]")].find(e => e.dataset.a === held)?.focus({preventScroll:true});
+}
+
+/* ---- pressing keys ---- */
+function act(a, big) {
+  const d = deck[subject.d], [head, arg, more] = a.split(":"), x = big ? 10 : 1;
+  const by = {"-beat":-1,"+beat":1}[arg] * (d ? beatOf(d) : 0) || {"-1":-.001 * x,"+1":.001 * x}[arg];
+  if (head === "open") return open(more == null ? {k:arg} : {k:arg, d:+more});
+  if (head === "close") return open({k:"rest"});
+  if (head === "undo") { const old = undo.pop(); if (old) JSON.parse(old).forEach(([g, m], i) => { deck[i].grid = g; deck[i].marks = m; }); }
+  if (head === "div-") set.div = Math.max(0, set.div - 1);
+  if (head === "div+") set.div = Math.min(DIV.length - 1, set.div + 1);
+  if (head === "div") set.div = +arg;
+  if (head === "snap") set.snaps[arg] = !set.snaps[arg];
+  if (head === "phase") set.phase = !set.phase;
+  if (head === "range-" || head === "range+") { // the deck keeps its tempo, so the fader may fall out of line
+    set.range = RANGE[Math.max(0, Math.min(RANGE.length - 1, RANGE.indexOf(set.range) + (head === "range+" ? 1 : -1)))];
+    deck.forEach(k => { if (outOfLine(k)) k.caught = false; });
+  }
+  if (head === "keylock") deck[arg].keylock = !deck[arg].keylock;
+  if (head === "master") set.master = +arg;
+  if (head === "glide") set.glide = +arg;
+  if (head === "go") glide(d, arg === "fader" ? pct(d) : 0);
+  if (head === "stop") d.glide = null;
+  if (head === "type") typing = true;
+  if (head === "g") { if (arg === "here") d.grid.first = d.pos; else d.grid.first += by; settle(d); }
+  if (head === "b") { const g = d.grid; g.bpm = Math.min(400, Math.max(20, {"/2":g.bpm / 2,"*2":g.bpm * 2,"-":g.bpm - .01 * x,"+":g.bpm + .01 * x}[arg])); }
+  if (head === "tap") {
+    const now = performance.now(); if (taps.length && now - taps.at(-1) > 2000) taps = [];
+    taps.push(now);
+    if (taps.length === 4) save();
+    if (taps.length >= 4) d.grid = {bpm:60000 * (taps.length - 1) / (now - taps[0]) / (1 + d.tempo / 100), first:d.grid?.first ?? d.pos};
+  }
+  if (head === "m") {
+    const m = markOf(subject);
+    if (arg === "set") d.marks.push({id:subject.id, kind:subject.id[0] === "h" ? "hot" : subject.id === "main" ? "main" : "memory", n:+subject.id.slice(1) || 0, at:d.pos});
+    else if (arg === "clear") d.marks = d.marks.filter(k => k !== m);
+    else if (arg === "here") m.at = d.pos;
+    else if (arg === "snap") m.at -= place(d, m.at).off / 1000;
+    else if (arg === "loop") { if (m.beats) { delete m.beats; m.auto = false; } else m.beats = 4; }
+    else if (arg === "auto") m.auto = !m.auto;
+    else if (arg === "/2") m.beats /= 2; else if (arg === "*2") m.beats *= 2;
+    else m.at = Math.min(d.t.dur, Math.max(0, m.at + by));
+  }
+  render(); hardware();
+}
+function settle(d) { if (d.grid.first < 0) d.grid.first += 4 * beatOf(d); }
+const stores = a => /^(g:|b:|m:)/.test(a), repeats = a => /^((g|m):[-+]1|b:[-+])$/.test(a);
+let hold = 0;
+$("strip").addEventListener("pointerdown", e => {
+  const k = e.target.closest("[data-a]"); if (!k || k.disabled || e.button) return;
+  e.preventDefault(); k.focus({preventScroll:true});
+  const a = k.dataset.a, big = e.shiftKey; if (stores(a)) save(); act(a, big);
+  clearTimeout(hold); if (repeats(a)) hold = setTimeout(function again() { act(a, big); hold = setTimeout(again, 45); }, 350);
+});
+for (const n of ["pointerup","pointercancel","blur"]) addEventListener(n, () => clearTimeout(hold));
+$("strip").addEventListener("click", e => { const k = e.target.closest("[data-a]"); if (k && e.detail === 0) { if (stores(k.dataset.a)) save(); act(k.dataset.a, e.shiftKey); } });
+function typed(keep) {
+  const v = parseFloat($("strip").querySelector("[data-type]")?.value.replace(",", ".")), d = deck[subject.d]; typing = false;
+  if (keep && v >= 20 && v <= 400) { save(); d.grid = {bpm:v, first:d.grid?.first ?? d.pos}; } render();
+}
+$("strip").addEventListener("keydown", e => { if (e.target.matches("[data-type]") && (e.key === "Enter" || e.key === "Escape")) { e.stopPropagation(); typed(e.key === "Enter"); } });
+$("strip").addEventListener("focusout", e => { if (typing && e.target.matches("[data-type]")) setTimeout(() => typing && typed(true)); });
+addEventListener("keydown", e => { if (e.key === "Escape" && subject.k !== "rest") open({k:"rest"}); });
+
+/* ---- decks ---- */
+$("decks").innerHTML = [0, 1].map(() => `<div class="deck"><div class="facts"><div><div class="title"></div><div class="artist"></div></div><div class="boxes"></div></div><div class="waves"><canvas></canvas><canvas></canvas></div></div>`).join("");
+const strips = [...document.querySelectorAll(".deck")].map(el => ({q:s => el.querySelector(s), c:[...el.querySelectorAll("canvas")], html:""}));
+const edits = i => subject.d === i && (subject.k === "grid" ? deck[i].grid : subject.k === "mark" && markOf(subject));
+function view(i, detail) {
+  const d = deck[i]; if (!detail) return {from:0, span:d.t.dur};
+  const mine = edits(i), span = (mine ? 4 : 16) * 60 / d.t.beat.bpm;
+  // A paused deck looks at the mark. A playing deck keeps its playhead.
+  return {from:(centre ?? (mine && subject.k === "mark" && !d.playing ? mine.at : d.pos)) - span / 2, span};
+}
+const noise = (seed, x) => { const n = Math.sin(x * 12.9898 + seed) * 43758.5453; return n - Math.floor(n); };
+function wave(canvas, i, detail) {
+  const d = deck[i], r = devicePixelRatio || 1, w = canvas.clientWidth, h = canvas.clientHeight; if (!w) return;
+  if (canvas.width !== Math.round(w * r)) { canvas.width = Math.round(w * r); canvas.height = Math.round(h * r); }
+  const g = canvas.getContext("2d"), {from, span} = view(i, detail), X = t => (t - from) / span * w, seed = d.t.dur * .37, beat = 60 / d.t.beat.bpm;
+  g.setTransform(r, 0, 0, r, 0, 0); g.clearRect(0, 0, w + 1, h + 1);
+  const bar = (x, a, wd) => { g.fillStyle = "#34506f"; g.fillRect(x, h / 2 - a * h * .42, wd, a * h * .84); g.fillStyle = "#86a9cf"; g.fillRect(x, h / 2 - a * h * .22, wd, a * h * .44); };
+  if (detail) {
+    const step = span / w * 2;
+    for (let n = Math.floor(from / step); n * step < from + span; n++) { const t = n * step; if (t < 0 || t > d.t.dur) continue;
+      const b = (t - d.t.beat.first) / beat, ph = b - Math.floor(b), one = ((Math.floor(b) % 4) + 4) % 4 === 0; bar(X(t), Math.min(1, .12 + Math.exp(-ph * 6) * (one ? .85 : .6) + noise(seed, n) * .14), 1.6); }
+  } else for (let x = 0; x < w; x += 3) bar(x, (.3 + noise(seed, Math.floor(x / w * 12)) * .45) * (.75 + noise(seed, x) * .25), 2);
+  const mine = subject.d === i;
+  if (d.grid) {
+    const b = beatOf(d), by = detail ? 1 : 64, lit = mine && subject.k === "grid";
+    for (let n = Math.ceil((from - d.grid.first) / b / by) * by; d.grid.first + n * b < from + span; n += by) {
+      if (d.grid.first + n * b < 0) continue;
+      const one = n % 4 === 0, x = X(d.grid.first + n * b);
+      g.fillStyle = one ? (lit ? "#7fe3dc" : "#3f9c98") : lit ? "#c9ced8" : "#6b707a"; g.fillRect(x - .5, 0, one && lit ? 2 : 1, h);
+      if (lit && detail && one) { g.font = "600 11px 'Segoe UI'"; g.textAlign = "left"; g.fillText(Math.floor(n / 4) + 1, x + 5, h - 5); }
+    }
+  }
+  const layer = {memory:0, hot:1, main:2};
+  for (const m of [...d.marks].sort((a, b) => layer[a.kind] - layer[b.kind])) {
+    const x = X(m.at), sel = mine && subject.id === m.id, c = COLOUR[m.kind];
+    if (m.beats) {
+      const e = X(m.at + m.beats * beatOf(d)), on = d.loop === m.id;
+      g.fillStyle = on ? "rgb(115 217 89 / .28)" : "rgb(77 153 255 / .16)"; g.fillRect(x, 0, e - x, h);
+      g.fillStyle = on ? "rgb(115 217 89)" : c; g.fillRect(x, 0, e - x, 3); g.fillStyle = sel ? "#fff" : c; g.fillRect(e - 1, 0, sel ? 2 : 1, h);
+    }
+    if (x < -30 || x > w + 10) continue;
+    g.fillStyle = sel ? "#fff" : c; g.fillRect(x - (sel ? 1 : .5), 0, sel ? 2 : 1, h); g.strokeStyle = "#fff"; g.lineWidth = 2;
+    if (m.kind === "main") {
+      const s = sel ? 8 : 5; g.beginPath(); g.moveTo(x - s, 0); g.lineTo(x + s, 0); g.lineTo(x, s * 1.4); g.closePath(); g.moveTo(x - s, h); g.lineTo(x + s, h); g.lineTo(x, h - s * 1.4); g.closePath();
+      g.fillStyle = c; g.fill(); if (sel) g.stroke(); continue;
+    }
+    const fw = m.auto ? 26 : 14, y = m.kind === "hot" ? 0 : h - 14; g.fillStyle = c; g.fillRect(x, y, fw, 14); if (sel) g.strokeRect(x, y ? y - 1 : 1, fw, 14);
+    g.fillStyle = "#101216"; g.font = "600 10px 'Segoe UI',sans-serif"; g.textAlign = "center"; g.fillText(m.n + (m.auto ? " ↻" : ""), x + fw / 2, y + 11);
+  }
+  if (!detail) { g.fillStyle = "#0e0f1288"; g.fillRect(0, 15, X(d.pos), h - 30); }
+  g.fillStyle = "#ff5a36"; g.fillRect(X(d.pos) - 1, 0, 2, h);
+}
+function hit(i, detail, e) {
+  const r = strips[i].c[+detail].getBoundingClientRect(), x = e.clientX - r.left, {from, span} = view(i, detail); let best = null, near = 9;
+  for (const m of deck[i].marks) { const dx = x - (m.at - from) / span * r.width, far = dx > 0 && dx < (m.auto ? 26 : 14) ? 0 : Math.abs(dx); if (far < near) { near = far; best = m; } }
+  return best;
+}
+strips.forEach((s, i) => s.c.forEach((c, n) => {
+  let grab = null; const gridOpen = () => !!n && subject.k === "grid" && subject.d === i;
+  c.addEventListener("pointermove", e => {
+    const d = deck[i];
+    if (!grab) { c.style.cursor = !gridOpen() && hit(i, !!n, e) ? "pointer" : n && edits(i) ? "ew-resize" : ""; return; }
+    if (!grab.moved && Math.abs(e.clientX - grab.x) < 3) return;
+    if (!grab.moved) { grab.moved = true; save(); if (!d.playing) centre = grab.mid; }
+    const to = grab.at + (e.clientX - grab.x) / c.clientWidth * grab.span;
+    if (subject.k === "grid") { d.grid.first = to; settle(d); }
+    else { const m = markOf(subject); m.at = Math.min(d.t.dur, Math.max(0, to)); const off = place(d, m.at).off / 1000; if (!e.shiftKey && Math.abs(off) / grab.span * c.clientWidth < 8) m.at -= off; }
+    render();
+  });
+  c.addEventListener("pointerdown", e => {
+    const m = gridOpen() ? null : hit(i, !!n, e), next = m && {k:"mark", d:i, id:m.id}; if (next && !same(next)) open(next);
+    const target = n && edits(i); if (!target) return;
+    const v = view(i, true); grab = {x:e.clientX, at:target.first ?? target.at, span:v.span, mid:v.from + v.span / 2}; c.setPointerCapture(e.pointerId);
+  });
+  for (const up of ["pointerup","pointercancel"]) c.addEventListener(up, () => { grab = null; centre = null; });
+}));
+/* pointerdown, because a playing deck redraws its boxes before a click lands. */
+$("decks").addEventListener("pointerdown", e => { const b = e.target.closest(".box[data-a]"); if (b) { e.preventDefault(); act(b.dataset.a); } });
+$("decks").addEventListener("click", e => { const b = e.target.closest(".box[data-a]"); if (b && !e.detail) act(b.dataset.a); });
+
+const heard = d => d.grid ? d.grid.bpm * (1 + d.tempo / 100) : null;
+function facts(i) {
+  const d = deck[i], b = heard(d), o = heard(deck[1 - i]), lead = i === 0; let s = "idle", note = "";
+  if (!b) s = "none";
+  else if (!lead && o) [s, note] = Math.abs(b - o) < .05 ? ["good","Match"] : Math.abs(o / d.grid.bpm - 1) * 100 <= set.range ? ["warn",signed(b - o, 2)] : ["alarm","No reach"];
+  return box({label:"BPM",v:b ? b.toFixed(2) : "—",s,note,minor:d.grid ? d.grid.bpm.toFixed(2) : "",act:`open:grid:${i}`,on:same({k:"grid",d:i}),title:"Open the beat grid"}) +
+    box({label:lead ? "Key" : "Match",v:d.t.k,s:lead ? "idle" : "good"}) + box({label:"Left",v:clock(Math.max(0, d.t.dur - d.pos), 0),note:`of ${clock(d.t.dur, 0)}`}) +
+    box({label:"Pitch %",v:signed(d.tempo, 2),act:`open:tempo:${i}`,on:same({k:"tempo",d:i}),title:"Open the tempo"});
+}
+
+/* ---- the controller, played by the bench ---- */
+[0, 1].forEach(i => {
+  $("h" + i).innerHTML = `<div class="row" style="margin:0 0 6px"><button class="act" data-h="play"></button><button class="act" data-h="sync">Sync</button><button class="act" data-h="exit">Loop exit</button></div>
+  <label class="field"><span>Tempo fader</span><input type="range" min="-1" max="1" step=".002" data-h="fader"><output></output></label><label class="field"><span>Playhead</span><input type="range" min="0" max="400" step=".01" data-h="pos"><output></output></label>`;
+  $("h" + i).addEventListener("click", e => { const h = e.target.dataset.h, d = deck[i];
+    if (h === "play") d.playing = !d.playing; else if (h === "sync") { if (d.sync) d.sync = false; else sync(i); } else if (h === "exit") d.loop = null; else return; render(); hardware(); });
+  $("h" + i).addEventListener("input", e => { const d = deck[i]; if (e.target.dataset.h === "fader") moveFader(d, +e.target.value); else { d.pos = Math.min(d.t.dur, +e.target.value); d.loop = null; } render(); hardware(); });
+});
+function hardware() { deck.forEach((d, i) => { const q = h => $("h" + i).querySelector(`[data-h=${h}]`), name = d.playing ? "Stop" : "Play";
+  if (q("play").textContent !== name) q("play").textContent = name; q("sync").setAttribute("aria-pressed", d.sync); q("exit").disabled = !d.loop;
+  q("fader").value = d.fader; q("fader").nextElementSibling.textContent = signed(pct(d), 2); q("pos").value = d.pos; q("pos").nextElementSibling.textContent = clock(d.pos, 1); }); }
+$("situations").innerHTML = Object.keys(SITUATIONS).map(n => `<button class="act" data-n="${n}">${n}</button>`).join("");
+$("situations").onclick = e => { const n = e.target.dataset.n; if (n) reset(SITUATIONS[n]); };
+$("rest").oninput = render;
+$("lib").innerHTML = TRACKS.map(t => `<div><span>${esc(t.title)}</span><span>${esc(t.artist)}</span><span>${t.beat.bpm.toFixed(1)}</span><span>${clock(t.dur, 0)}</span></div>`).join("");
+
+let last = performance.now();
+function tick(now) {
+  const dt = Math.min(.1, (now - last) / 1000); last = now;
+  deck.forEach(d => advance(d, dt));
+  strips.forEach((s, i) => { const d = deck[i], html = facts(i);
+    if (html !== s.html) s.q(".boxes").innerHTML = s.html = html;
+    if (s.q(".title").textContent !== d.t.title) { s.q(".title").textContent = d.t.title; s.q(".artist").textContent = d.t.artist; s.q(".facts").style.setProperty("--track", d.t.colour); }
+    wave(s.c[0], i, false); wave(s.c[1], i, true); });
+  if (deck.some(d => d.playing)) { hardware(); render(); }
+  requestAnimationFrame(tick);
+}
+reset(); requestAnimationFrame(tick);
+}
+</script>
+</body>
+</html>

@@ -113,7 +113,7 @@ pub fn mix(options: &MixOptions) -> Result<(), HostError> {
         Some(crate::controller::attach(
             map,
             &query,
-            producer,
+            Arc::new(std::sync::Mutex::new(producer)),
             Arc::clone(&live.panel),
         )?)
     } else {

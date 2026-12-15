@@ -35,6 +35,7 @@ check("slower by two", bpm(126, 126, 128).state === "warn" && bpm(126, 126, 128)
 check("the end of the fader still reaches", bpm(100, 100, 108).state === "warn");
 check("past the fader does not", bpm(100, 100, 108.2).state === "alarm");
 check("the fader does not move its own reach", bpm(100, 108, 109).state === "alarm");
+check("a wider fader reaches further", bpmStatus(100, 100, 112, 0.16).state === "warn");
 check("no grid", bpm(null, null, 128).state === "none");
 check("alone", bpm(128, 128, null).state === "idle");
 

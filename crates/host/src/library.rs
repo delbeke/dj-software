@@ -134,12 +134,18 @@ pub(crate) fn engine_grid(grid: &Grid) -> Option<BeatGrid> {
 pub struct Pad {
     pub frame: f64,
     pub end: Option<f64>,
+    /// The loop turns on when the playhead reaches its in point.
+    pub auto: bool,
 }
 
 impl Pad {
     #[cfg(test)]
     pub fn cue(frame: f64) -> Self {
-        Self { frame, end: None }
+        Self {
+            frame,
+            end: None,
+            auto: false,
+        }
     }
 
     #[cfg(test)]
@@ -147,6 +153,7 @@ impl Pad {
         Self {
             frame: start,
             end: Some(end),
+            auto: false,
         }
     }
 
@@ -154,6 +161,7 @@ impl Pad {
         Self {
             frame: cue.position_frame,
             end: cue.end_frame,
+            auto: cue.auto,
         }
     }
 
@@ -161,7 +169,10 @@ impl Pad {
     /// dropped, and the pad keeps its cue.
     pub fn restore(self, deck: &mut Deck, slot: u8) {
         match kept_loop(self.end.map(|end| (self.frame, end))) {
-            Some((start, end)) => deck.restore_hot_loop(slot, start, end),
+            Some((start, end)) => {
+                deck.restore_hot_loop(slot, start, end);
+                deck.set_hot_loop_auto(slot, self.auto);
+            }
             None => deck.restore_cue(CueSlot::Hot(slot), self.frame),
         }
     }
@@ -188,6 +199,7 @@ impl DeckCues {
             hot[slot as usize] = kept_cue(deck.cue(CueSlot::Hot(slot))).map(|frame| Pad {
                 frame,
                 end: kept_loop(deck.hot_loop_end(slot).map(|end| (frame, end))).map(|(_, end)| end),
+                auto: deck.hot_loop_auto(slot),
             });
         }
         let mut memory = [None; MEMORY_CUES];
@@ -215,6 +227,7 @@ pub struct CueMirror {
     /// The out point of each pad that holds a loop, and a bit per such pad.
     hot_end: [AtomicU64; 8],
     hot_loop: AtomicU16,
+    hot_auto: AtomicU16,
     memory: [AtomicU64; MEMORY_CUES],
     memory_present: AtomicU32,
     loop_start: AtomicU64,
@@ -230,6 +243,7 @@ impl CueMirror {
             present: AtomicU16::new(0),
             hot_end: std::array::from_fn(|_| AtomicU64::new(0)),
             hot_loop: AtomicU16::new(0),
+            hot_auto: AtomicU16::new(0),
             memory: std::array::from_fn(|_| AtomicU64::new(0)),
             memory_present: AtomicU32::new(0),
             loop_start: AtomicU64::new(0),
@@ -249,10 +263,12 @@ impl CueMirror {
             present |= 1;
         }
         let mut hot_loop = 0u16;
+        let mut hot_auto = 0u16;
         for (index, pad) in cues.hot.into_iter().enumerate() {
             if let Some(pad) = pad {
                 self.bits[index + 1].store(pad.frame.to_bits(), Ordering::Relaxed);
                 present |= 1 << (index + 1);
+                hot_auto |= u16::from(pad.auto) << index;
                 if let Some(end) = pad.end {
                     self.hot_end[index].store(end.to_bits(), Ordering::Relaxed);
                     hot_loop |= 1 << index;
@@ -260,6 +276,7 @@ impl CueMirror {
             }
         }
         self.hot_loop.store(hot_loop, Ordering::Relaxed);
+        self.hot_auto.store(hot_auto, Ordering::Relaxed);
         let mut memory_present = 0u32;
         for (index, position) in cues.memory.into_iter().enumerate() {
             if let Some(position) = position {
@@ -291,6 +308,7 @@ impl CueMirror {
         let main =
             ((present & 1) != 0).then(|| f64::from_bits(self.bits[0].load(Ordering::Relaxed)));
         let hot_loop = self.hot_loop.load(Ordering::Relaxed);
+        let hot_auto = self.hot_auto.load(Ordering::Relaxed);
         let mut hot = [None; 8];
         for (index, slot) in hot.iter_mut().enumerate() {
             if present & (1 << (index + 1)) != 0 {
@@ -298,6 +316,7 @@ impl CueMirror {
                     frame: f64::from_bits(self.bits[index + 1].load(Ordering::Relaxed)),
                     end: (hot_loop & (1 << index) != 0)
                         .then(|| f64::from_bits(self.hot_end[index].load(Ordering::Relaxed))),
+                    auto: hot_auto & (1 << index) != 0,
                 });
             }
         }
@@ -344,21 +363,28 @@ pub fn remember(cues: &DeckCues, db: &Path, file: &Path) -> bool {
     let Ok(Some(id)) = library.track_for_file(file) else {
         return false;
     };
+    keep(&mut library, id, cues)
+}
+
+/// Write the cues and the latched loop of one track into an open catalogue.
+pub(crate) fn keep(library: &mut Library, id: i64, cues: &DeckCues) -> bool {
+    keep_cues(library, id, cues) && sync_loop(library, id, cues.loop_region).is_ok()
+}
+
+/// Write the cues alone. The loop of a deck that still plays is not final.
+pub(crate) fn keep_cues(library: &mut Library, id: i64, cues: &DeckCues) -> bool {
     let Ok(stored) = library.cues(id) else {
         return false;
     };
-    if sync_slot(&mut library, id, &stored, CueKind::Main, cues.main).is_err() {
+    if sync_slot(library, id, &stored, CueKind::Main, cues.main).is_err() {
         return false;
     }
     for slot in 0..8u8 {
-        if sync_pad(&mut library, id, &stored, slot, cues.hot[slot as usize]).is_err() {
+        if sync_pad(library, id, &stored, slot, cues.hot[slot as usize]).is_err() {
             return false;
         }
     }
-    if sync_memory(&mut library, id, &stored, &cues.memory).is_err() {
-        return false;
-    }
-    sync_loop(&mut library, id, cues.loop_region).is_ok()
+    sync_memory(library, id, &stored, &cues.memory).is_ok()
 }
 
 /// Write a forward latched loop. No loop, or a range that does not run
@@ -480,11 +506,12 @@ fn sync_pad(
     let same = stored.iter().filter(|cue| cue.kind == CueKind::Hot(slot)).count() == 1
         && stored.iter().any(|cue| {
             cue.kind == CueKind::Hot(slot)
+                && cue.auto == pad.auto
                 && cue.position_frame.to_bits() == start.to_bits()
                 && cue.end_frame.map(f64::to_bits) == Some(end.to_bits())
         });
     if !same {
-        library.set_hot_loop(track_id, slot, start, end)?;
+        library.set_hot_loop(track_id, slot, start, end, pad.auto)?;
     }
     Ok(())
 }
@@ -1058,10 +1085,18 @@ mod tests {
         assert!(deck.set_loop(1_000.0, 13_000.0));
         deck.apply(Command::ToggleCue(CueSlot::Hot(3)));
         deck.restore_cue(CueSlot::Hot(4), 500.0);
+        deck.set_hot_loop_auto(3, true);
+        deck.set_hot_loop_auto(4, true);
         let mirror = CueMirror::new();
         mirror.publish(&deck);
         let cues = mirror.load().unwrap();
-        assert_eq!(cues.hot[3], Some(Pad::hot_loop(1_000.0, 13_000.0)));
+        assert_eq!(
+            cues.hot[3],
+            Some(Pad {
+                auto: true,
+                ..Pad::hot_loop(1_000.0, 13_000.0)
+            })
+        );
         assert_eq!(cues.hot[4], Some(Pad::cue(500.0)));
         assert!(remember(&cues, &db, &file));
         let first = Library::open(&db).unwrap().cues(id).unwrap();
@@ -1079,6 +1114,7 @@ mod tests {
         assert!(recall(&mut fresh, &db, &file));
         assert_eq!(fresh.cue(CueSlot::Hot(3)), Some(1_000.0));
         assert_eq!(fresh.hot_loop_end(3), Some(13_000.0));
+        assert!(fresh.hot_loop_auto(3), "auto comes back with the loop");
         assert_eq!(fresh.hot_loop_end(4), None);
         assert!(fresh.loop_region().is_none(), "loading does not arm a hot loop");
 

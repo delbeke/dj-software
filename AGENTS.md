@@ -34,7 +34,7 @@ The audio callback is the only owner of playback:
 
 Tempo and pitch are different numbers. Key lock uses the overlap-add stretcher in `crates/engine/src/keylock.rs` when the tempo is away from 1 and inside 0.25×–4×. Unity tempo stays on the linear reader so a file plays back exactly. The Signalsmith crate needs libclang, which this machine does not have, so do not swap it in until that build is real.
 
-Cues store the exact playhead. The one exception is a main or hot cue set within `deck.cue_snap_ms` of a beat, which is stored on that beat; auto cue uses the same snap. Quantize decides when a gesture fires, and a press in the second half of the division waits. Sync seeks once on engage, then bends by at most 3%. A 140 BPM track following 70 stays at double-time.
+Cues store the exact playhead. The one exception is a main or hot cue set within `deck.cue_snap_ms` of a beat, which is stored on that beat; auto cue uses the same snap. A mark placed from the settings strip is stored exactly where it was put. Quantize decides when a gesture fires, and a press in the second half of the division waits. Sync seeks once on engage, then bends by at most 3%. A 140 BPM track following 70 stays at double-time.
 
 New behaviour needs an offline test: a sine for pitch and clicks, a loop that does not click, a late cue that does not seek early, sync that does not jump on every buffer.
 
@@ -44,11 +44,11 @@ A track is the audio hash and the metadata for those bytes. A location is a libr
 
 The host runs the analyser and writes the grid back. The library crate does not decode, and the analyser does not open the database. That batch estimate is too slow for a real library. Speed it up in a later pass, and do not block the library or the screen on it. The stored picture is a peak and a body level for each slice, not one peak for the whole section. An old picture can be rewritten without measuring the tempo again.
 
-When a file under a library root is played, the host copies the stored grid and the main and hot cues onto the deck before the callback starts, and writes those cues back after the sound card stops. The callback does not open the database. Saved loops stay stored and are not armed on load. A flexible grid is not written back from the deck: the deck only has one tempo and a first beat.
+When a file under a library root is played, the host copies the stored grid and the main and hot cues onto the deck before the callback starts, and writes those cues back when another track replaces it and after the sound card stops. A grid or a mark edited in the settings strip is written once the edits pause, by `crates/host/src/desk.rs`. The callback does not open the database. Saved loops stay stored and are not armed on load. A flexible grid is not edited or written back from the deck: the deck only has one tempo and a first beat.
 
 ## What is not built yet
 
-[docs/roadmap.md](docs/roadmap.md) is the order of work. Tick an item when its commit is on `master`, and add an item there when new work comes up. Do not start the next block unless asked. The DDJ-FLX4 map is in. The SQLite library is in. The screen is in. The next block is the mixer and the FLX4 outputs, starting with the master cue so the headphones play the master sum. The lighting OSC feed is last. The screen does not open the database or the sound card: the host serves the catalogue on localhost, loads a chosen file onto a deck, and publishes that deck's position and speed. The screen does not draw a play button or a fake mixer.
+[docs/roadmap.md](docs/roadmap.md) is the order of work. Tick an item when its commit is on `master`, and add an item there when new work comes up. Do not start the next block unless asked. The DDJ-FLX4 map is in. The SQLite library is in. The screen is in. The next block is the mixer and the FLX4 outputs, starting with the master cue so the headphones play the master sum. The lighting OSC feed is last. The screen does not open the database or the sound card: the host serves the catalogue on localhost, loads a chosen file onto a deck, publishes that deck's position and speed, and takes the edits of the settings strip over the same socket. The screen does not draw a play button or a fake mixer.
 
 ## Screen style
 

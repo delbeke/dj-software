@@ -3,10 +3,12 @@
   import type { CueMark, DeckLive, LoadedTrack } from "./api";
   import { drawnAt, follow, type Glide, type Motion } from "./motion";
   import StatusBox from "./StatusBox.svelte";
+  import { place, type MarkId } from "./strip";
+  import type { Strip } from "./strip.svelte";
   import { bpmStatus, clock, keyStatus, timeStatus } from "./status";
   import { heardBpm, tempoPercent } from "./tempo";
   import { drag } from "./pane/drag.svelte";
-  import { attachWaveform, liveLoop, loopKey } from "./waveform";
+  import { attachWaveform, liveLoop, loopKey, type Edit } from "./waveform";
 
   type Stamp = DeckLive & { receivedAt: number };
 
@@ -15,12 +17,14 @@
     track,
     live,
     against,
+    strip,
   }: {
     index: number;
     track: LoadedTrack | null;
     live: Stamp | null;
     /** What this deck is mixed into. Null on the deck that leads. */
     against: { bpm: number | null; key: string | null } | null;
+    strip: Strip;
   } = $props();
 
   let overviewCanvas = $state<HTMLCanvasElement | null>(null);
@@ -34,23 +38,30 @@
   // The deck's own cues once it holds this track, so a cue set on the
   // controller moves at once. The catalogue's until then.
   const cues = $derived.by((): CueMark[] => {
-    if (view && live && live.trackId === view.id && live.cues) return live.cues;
+    const deck = strip.deck(index);
+    if (deck) return deck.cues;
     return view?.cues ?? [];
   });
   const deckLoop = $derived(liveLoop(live, view?.id ?? null));
   const deckLoopKey = $derived(loopKey(deckLoop));
   const tempo = $derived(live?.tempo ?? 1);
-  const bpm = $derived(heardBpm(view?.bpm ?? null, tempo));
+  // The deck's grid, or the catalogue's until the deck has the track.
+  const grid = $derived.by(() => {
+    const deck = strip.deck(index);
+    if (deck) return deck.grid;
+    return view?.bpm != null ? { bpm: view.bpm, origin: view.originFrame ?? 0 } : null;
+  });
+  const bpm = $derived(heardBpm(grid?.bpm ?? null, tempo));
   const percent = $derived(tempoPercent(tempo));
   const cueKey = $derived(
-    cues.map((cue) => `${cue.kind}${cue.slot}:${cue.frame}-${cue.endFrame ?? ""}`).join(","),
+    cues.map((cue) => `${cue.kind}${cue.slot}:${cue.frame}-${cue.endFrame ?? ""}${cue.auto ? "a" : ""}`).join(","),
   );
   const dropHere = $derived(drag.active && drag.target?.kind === "deck" && drag.target.deck === index);
   let shown = $state(0);
   const rate = $derived(live?.sampleRate || view?.sampleRate || 0);
   const length = $derived(live?.duration || view?.durationFrames || 0);
   const left = $derived(view && rate > 0 && length > 0 ? Math.max(0, length - shown) / rate : null);
-  const bpmIs = $derived(bpmStatus(view?.bpm ?? null, bpm, against?.bpm ?? null));
+  const bpmIs = $derived(bpmStatus(grid?.bpm ?? null, bpm, against?.bpm ?? null, strip.range));
   const keyIs = $derived(keyStatus(view?.musicalKey ?? null, against?.key ?? null));
   const timeIs = $derived(timeStatus(left, live?.playing ?? false, live?.loopEnd != null));
   let head: Glide | null = null;
@@ -91,6 +102,7 @@
       const firingFrame = state?.firingCue;
       const firingFraction =
         track && firingFrame != null && span > 0 ? firingFrame / span : -1;
+      detail?.centre(looking(span));
       overview?.head(fraction, ghostFraction, firingFraction);
       detail?.head(fraction, ghostFraction, firingFraction);
       handle = requestAnimationFrame(tick);
@@ -106,14 +118,107 @@
       peaks: loaded?.peaks ?? new Uint8Array(),
       durationFrames: loaded?.view.durationFrames ?? null,
       sampleRate: loaded?.view.sampleRate ?? null,
-      bpm: loaded?.view.bpm ?? null,
-      originFrame: loaded?.view.originFrame ?? null,
+      bpm: untrack(() => grid?.bpm ?? null),
+      originFrame: untrack(() => grid?.origin ?? null),
       cues: untrack(() => cues),
       loops: loaded?.view.loops ?? [],
     };
     overview.draw(wave);
     detail.draw(wave);
   });
+
+  const gridBpm = $derived(grid?.bpm ?? null);
+  const gridOrigin = $derived(grid?.origin ?? null);
+  $effect(() => {
+    overview?.grid(gridBpm, gridOrigin);
+    detail?.grid(gridBpm, gridOrigin);
+  });
+
+  const open = $derived("deck" in strip.subject && strip.subject.deck === index ? strip.subject : null);
+  const edit = $derived.by((): Edit => {
+    if (open?.kind === "grid") return { kind: "grid" };
+    return open?.kind === "mark" ? { kind: "mark", mark: open.mark } : null;
+  });
+  $effect(() => {
+    const next = edit;
+    untrack(() => {
+      overview?.edit(next);
+      detail?.edit(next);
+    });
+  });
+
+  type Grab = { x: number; from: number; frames: number; middle: number; moved: boolean };
+  let grab: Grab | null = null;
+  let cursor = $state("");
+
+  /** What the zoomed wave is centred on, or null for the playhead. A paused
+   * deck looks at the open mark, and holds still while something is dragged. */
+  function looking(span: number): number | null {
+    if (!(span > 0) || live?.playing) return null;
+    if (grab?.moved) return grab.middle;
+    const mark = open?.kind === "mark" ? strip.mark(index, open.mark) : null;
+    return mark ? mark.frame / span : null;
+  }
+
+  function offset(event: PointerEvent): { x: number; width: number } {
+    const box = (event.currentTarget as HTMLElement).getBoundingClientRect();
+    return { x: event.clientX - box.left, width: box.width };
+  }
+
+  function waveDown(event: PointerEvent, zoomed: boolean) {
+    const wave = zoomed ? detail : overview;
+    if (event.button !== 0 || !wave || !strip.deck(index)) return;
+    const { x, width } = offset(event);
+    // With the grid open the zoomed wave moves the grid, also on a mark.
+    const hit = zoomed && open?.kind === "grid" ? null : wave.markAt(x);
+    if (hit && !(open?.kind === "mark" && open.mark.kind === hit.kind && open.mark.slot === hit.slot)) {
+      strip.open({ kind: "mark", deck: index, mark: { kind: hit.kind, slot: hit.slot } });
+    }
+    if (!zoomed) return;
+    const from = target();
+    if (from == null) return;
+    const seen = wave.view();
+    grab = { x: event.clientX, from, frames: (seen.span * length) / width, middle: seen.origin + seen.span / 2, moved: false };
+    (event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
+  }
+
+  /** The frame a drag on the zoomed wave moves. */
+  function target(): number | null {
+    const subject = "deck" in strip.subject && strip.subject.deck === index ? strip.subject : null;
+    if (subject?.kind === "grid") return strip.deck(index)?.flexible ? null : (grid?.origin ?? null);
+    return subject?.kind === "mark" ? (strip.mark(index, subject.mark)?.frame ?? null) : null;
+  }
+
+  const SNAP_PX = 8;
+
+  function waveMove(event: PointerEvent, zoomed: boolean) {
+    if (!grab) {
+      const wave = zoomed ? detail : overview;
+      const overMark = !(zoomed && open?.kind === "grid") && wave?.markAt(offset(event).x);
+      cursor = overMark ? "pointer" : zoomed && target() != null ? "ew-resize" : "";
+      return;
+    }
+    const along = event.clientX - grab.x;
+    if (!grab.moved && Math.abs(along) < 3) return;
+    const again = grab.moved;
+    grab.moved = true;
+    const to = grab.from + along * grab.frames;
+    const subject = strip.subject;
+    if (subject.kind === "grid" && grid) strip.setGrid(index, { ...grid, origin: to }, again);
+    if (subject.kind === "mark") dragMark(subject.mark, to, grab.frames, event.shiftKey, again);
+  }
+
+  function dragMark(id: MarkId, to: number, frames: number, free: boolean, again: boolean) {
+    const mark = strip.mark(index, id);
+    if (!mark) return;
+    const off = grid && rate > 0 ? place(grid, rate, to).off : Infinity;
+    const snapped = !free && Math.abs(off) / frames < SNAP_PX ? to - off : to;
+    strip.moveMark(index, id, snapped - mark.frame, again);
+  }
+
+  function waveUp() {
+    grab = null;
+  }
 
   $effect(() => {
     cueKey;
@@ -151,7 +256,10 @@
         value={bpm != null ? bpm.toFixed(2) : "—"}
         state={bpmIs.state}
         note={bpmIs.note}
-        minor={view?.bpm != null ? { label: "Orig", value: view.bpm.toFixed(2) } : null}
+        minor={grid ? { label: "Orig", value: grid.bpm.toFixed(2) } : null}
+        title="Open the beat grid"
+        open={open?.kind === "grid"}
+        press={live ? () => strip.open({ kind: "grid", deck: index }) : undefined}
       />
       <StatusBox label={keyIs.note || "Key"} value={view?.musicalKey?.trim() || "—"} state={keyIs.state} />
       <StatusBox
@@ -162,15 +270,37 @@
         played={left != null ? shown / length : null}
         blink={timeIs.blink}
       />
-      <StatusBox label="Pitch %" value={view ? percent : "—"} state={view ? "idle" : "none"} />
+      <StatusBox
+        label="Pitch %"
+        value={view ? percent : "—"}
+        state={view ? "idle" : "none"}
+        title="Open the tempo"
+        open={open?.kind === "tempo"}
+        press={live ? () => strip.open({ kind: "tempo", deck: index }) : undefined}
+      />
     </div>
   </div>
   <div class="waves">
-    <div class="wave">
+    <!-- A shortcut. The boxes and the keys of the strip do the same without a mouse. -->
+    <!-- svelte-ignore a11y_no_static_element_interactions -->
+    <div
+      class="wave"
+      style:cursor
+      onpointerdown={(event) => waveDown(event, false)}
+      onpointermove={(event) => waveMove(event, false)}
+    >
       <canvas bind:this={overviewCanvas}></canvas>
       <canvas class="marks" bind:this={overviewMarks}></canvas>
     </div>
-    <div class="wave detail">
+    <!-- svelte-ignore a11y_no_static_element_interactions -->
+    <div
+      class="wave detail"
+      style:cursor
+      onpointerdown={(event) => waveDown(event, true)}
+      onpointermove={(event) => waveMove(event, true)}
+      onpointerup={waveUp}
+      onpointercancel={waveUp}
+    >
       <canvas bind:this={detailCanvas}></canvas>
       <canvas class="marks" bind:this={detailMarks}></canvas>
     </div>

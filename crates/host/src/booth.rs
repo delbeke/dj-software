@@ -17,9 +17,10 @@ use std::time::Duration;
 use cpal::traits::{DeviceTrait, StreamTrait};
 use cpal::StreamConfig;
 use dj_engine::{
-    Audio, BeatGrid, Command, CueSlot, Engine, LoadEpoch, LoadSlot, LoadTicket, MEMORY_CUES,
+    Audio, BeatGrid, Command, CueSlot, Division, Engine, LoadEpoch, LoadSlot, LoadTicket, Quantize,
+    MEMORY_CUES,
 };
-use dj_protocol::{CuePoint, DeckState, LiveState};
+use dj_protocol::{CuePoint, DeckState, GridPoint, LiveState};
 use rtrb::Consumer;
 
 use crate::library::{CueMirror, Pad};
@@ -30,6 +31,7 @@ use dj_controllers::State;
 
 const DECKS: usize = 2;
 const RETIRED: usize = 8;
+const NO_MASTER: u8 = u8::MAX;
 
 /// A file ready for one deck. Built off the audio thread.
 pub struct Prepared {
@@ -66,6 +68,13 @@ pub struct Stage {
     slip_position: [AtomicU64; DECKS],
     firing_on: [AtomicU8; DECKS],
     firing_cue: [AtomicU64; DECKS],
+    /// BPM and origin of each deck's grid. A BPM of 0 is no grid.
+    grid: [[AtomicU64; 2]; DECKS],
+    /// Bit 0 is key lock, bit 1 sync, bit 2 a glide.
+    flags: [AtomicU8; DECKS],
+    /// The deck sync follows. [`NO_MASTER`] until one is chosen.
+    master: AtomicU8,
+    quantize: AtomicU32,
     /// What the controller reads back, and the browse and load counts it writes.
     panel: Arc<Panel>,
     /// The cues each deck holds now, for the screen. The write-back has its
@@ -96,6 +105,10 @@ impl Stage {
             slip_position: std::array::from_fn(|_| AtomicU64::new(0)),
             firing_on: std::array::from_fn(|_| AtomicU8::new(0)),
             firing_cue: std::array::from_fn(|_| AtomicU64::new(0)),
+            grid: std::array::from_fn(|_| std::array::from_fn(|_| AtomicU64::new(0))),
+            flags: std::array::from_fn(|_| AtomicU8::new(0)),
+            master: AtomicU8::new(NO_MASTER),
+            quantize: AtomicU32::new(pack_quantize(Quantize::default())),
             panel: Arc::new(Panel::default()),
             cues: std::array::from_fn(|_| CueMirror::new()),
         })
@@ -191,6 +204,13 @@ impl Stage {
         let output_rate = self.output_rate.load(Ordering::Relaxed);
         let firing = engine.firing_cue();
         self.panel.publish(engine);
+        let master = engine.master().and_then(|deck| u8::try_from(deck).ok());
+        self.master
+            .store(master.unwrap_or(NO_MASTER), Ordering::Relaxed);
+        if let Some(deck) = engine.deck(0) {
+            self.quantize
+                .store(pack_quantize(deck.quantize()), Ordering::Relaxed);
+        }
         for index in 0..DECKS {
             let Some(deck) = engine.deck(index) else {
                 continue;
@@ -230,6 +250,13 @@ impl Stage {
                 }
                 _ => self.firing_on[index].store(0, Ordering::Relaxed),
             }
+            let (bpm, origin) = deck.grid().map_or((0.0, 0.0), |grid| (grid.bpm, grid.origin));
+            self.grid[index][0].store(bpm.to_bits(), Ordering::Relaxed);
+            self.grid[index][1].store(origin.to_bits(), Ordering::Relaxed);
+            let flags = u8::from(deck.key_lock())
+                | (u8::from(deck.is_following()) << 1)
+                | (u8::from(deck.is_gliding()) << 2);
+            self.flags[index].store(flags, Ordering::Relaxed);
             self.cues[index].publish(deck);
         }
     }
@@ -240,6 +267,8 @@ impl Stage {
             let id = self.track[index].load(Ordering::Acquire);
             let looped = self.loop_on[index].load(Ordering::Relaxed) == 1;
             let slipping = self.slip_on[index].load(Ordering::Relaxed) == 1;
+            let flags = self.flags[index].load(Ordering::Relaxed);
+            let bpm = f64::from_bits(self.grid[index][0].load(Ordering::Relaxed));
             decks.push(DeckState {
                 track_id: (id >= 0).then_some(id),
                 position: f64::from_bits(self.position[index].load(Ordering::Relaxed)),
@@ -263,6 +292,14 @@ impl Stage {
                 } else {
                     Vec::new()
                 },
+                grid: (bpm > 0.0).then(|| GridPoint {
+                    bpm,
+                    origin: f64::from_bits(self.grid[index][1].load(Ordering::Relaxed)),
+                }),
+                key_lock: flags & 1 != 0,
+                sync: flags & 2 != 0,
+                gliding: flags & 4 != 0,
+                fader: self.panel.tempo_fader(index as u8),
             });
         }
         LiveState {
@@ -270,7 +307,15 @@ impl Stage {
             decks,
             browse: self.panel.browsed(),
             loads: self.panel.loads(),
+            master: Some(self.master.load(Ordering::Relaxed)).filter(|deck| *deck != NO_MASTER),
+            tempo_range: self.panel.range(),
+            quantize: crate::desk::snap_of(unpack_quantize(self.quantize.load(Ordering::Relaxed))),
         }
+    }
+
+    /// The cues `deck` holds now, as the callback last published them.
+    pub fn deck_cues(&self, deck: usize) -> Option<crate::library::DeckCues> {
+        self.cues.get(deck)?.load()
     }
 
     /// The controller's view of the decks, shared with the controller host.
@@ -321,6 +366,55 @@ impl Drop for Stage {
     }
 }
 
+const DIVISIONS: [Division; 9] = [
+    Division::Off,
+    Division::Sixteenth,
+    Division::Eighth,
+    Division::Quarter,
+    Division::Half,
+    Division::Beat,
+    Division::TwoBeats,
+    Division::Bar,
+    Division::Phrase,
+];
+
+/// The snap settings in one word, so a reader never sees half a change.
+fn pack_quantize(quantize: Quantize) -> u32 {
+    let division = DIVISIONS
+        .iter()
+        .position(|division| *division == quantize.division)
+        .unwrap_or(0) as u32;
+    [
+        quantize.cue_set,
+        quantize.cue_jump,
+        quantize.loop_in,
+        quantize.loop_out,
+        quantize.play_start,
+        quantize.beat_jump,
+        quantize.use_master_phase,
+    ]
+    .into_iter()
+    .enumerate()
+    .fold(division, |word, (bit, on)| word | (u32::from(on) << (bit + 8)))
+}
+
+fn unpack_quantize(word: u32) -> Quantize {
+    let on = |bit: u32| word & (1 << (bit + 8)) != 0;
+    Quantize {
+        division: DIVISIONS
+            .get((word & 0xff) as usize)
+            .copied()
+            .unwrap_or_default(),
+        cue_set: on(0),
+        cue_jump: on(1),
+        loop_in: on(2),
+        loop_out: on(3),
+        play_start: on(4),
+        beat_jump: on(5),
+        use_master_phase: on(6),
+    }
+}
+
 /// Install a waiting file, apply queued commands, render, and publish.
 pub fn service(
     engine: &mut Engine,
@@ -343,6 +437,7 @@ fn cue_points(mirror: &CueMirror) -> Vec<CuePoint> {
         slot: None,
         frame,
         end_frame: None,
+        auto: false,
     });
     let hot = cues.hot.into_iter().enumerate().filter_map(|(slot, pad)| {
         pad.map(|pad| CuePoint {
@@ -350,6 +445,7 @@ fn cue_points(mirror: &CueMirror) -> Vec<CuePoint> {
             slot: Some(slot as u8),
             frame: pad.frame,
             end_frame: pad.end,
+            auto: pad.auto,
         })
     });
     let memory = cues.memory.into_iter().enumerate().filter_map(|(slot, frame)| {
@@ -358,6 +454,7 @@ fn cue_points(mirror: &CueMirror) -> Vec<CuePoint> {
             slot: Some(slot as u8),
             frame,
             end_frame: None,
+            auto: false,
         })
     });
     main.into_iter().chain(hot).chain(memory).collect()

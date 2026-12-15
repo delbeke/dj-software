@@ -13,6 +13,12 @@ pub struct Takeover {
 }
 
 impl Takeover {
+    /// The engine went somewhere the fader did not send it. The fader has to
+    /// catch it again, however soon its next move comes.
+    pub fn release(&mut self) {
+        self.caught = false;
+    }
+
     /// `hardware` and `engine` are both on the same 0..1 scale.
     ///
     /// Once the fader has caught the engine, later moves are taken. A fader

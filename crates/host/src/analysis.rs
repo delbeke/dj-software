@@ -546,7 +546,10 @@ fn write_job(
             )
             .map_err(library_error)?;
     }
-    if ready.stored.grid {
+    // A grid set by hand while this track was being measured stays.
+    let by_hand = library.grid(id).map_err(library_error)?.is_some()
+        && library.grid_analyser(id).map_err(library_error)?.is_none();
+    if ready.stored.grid || by_hand {
         return Ok(Outcome::Updated);
     }
     match grid {

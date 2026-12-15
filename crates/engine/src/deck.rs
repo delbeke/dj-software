@@ -37,6 +37,15 @@ struct Join {
     fade: f64,
 }
 
+/// A tempo on its way to another, in source seconds.
+#[derive(Debug, Clone, Copy)]
+struct Glide {
+    from: f64,
+    to: f64,
+    length: f64,
+    done: f64,
+}
+
 /// Something the deck promised to do at a later source frame.
 #[derive(Debug, Clone, Copy)]
 struct Scheduled {
@@ -65,6 +74,13 @@ pub struct Deck {
     position: f64,
     /// Fader. Source seconds per output second at the recorded pitch.
     tempo: f64,
+    glide: Option<Glide>,
+    /// Counts every tempo change that did not come from the fader. A mapping
+    /// reads it to make the fader catch the tempo again.
+    tempo_moves: u64,
+    /// Phase error, in beats, that sync leaves alone. A grid edit sets it, so
+    /// the beat that is heard does not move when the lines do.
+    sync_offset: f64,
     /// Extra multiplier from sync. Not the fader, and cleared when sync is off.
     rate_bend: f64,
     /// Set while a nudge button is held. Sync does not fight it.
@@ -108,6 +124,8 @@ pub struct Deck {
     hot_cues: [Option<f64>; HOT_CUES],
     /// The out point of a pad that holds a loop. The pad's cue is the in point.
     hot_loop_ends: [Option<f64>; HOT_CUES],
+    /// One bit per pad whose loop turns on when the playhead reaches it.
+    hot_auto: u8,
     /// A main or hot cue set this many seconds or less from a beat is stored on it.
     cue_snap: f64,
     /// Exact frames, packed from index 0. Empty slots stay empty.
@@ -125,6 +143,9 @@ impl Deck {
             audio: None,
             position: 0.0,
             tempo: 1.0,
+            glide: None,
+            tempo_moves: 0,
+            sync_offset: 0.0,
             rate_bend: 1.0,
             nudge: None,
             jog: 0.0,
@@ -147,6 +168,7 @@ impl Deck {
             cue_preview: false,
             hot_cues: [None; HOT_CUES],
             hot_loop_ends: [None; HOT_CUES],
+            hot_auto: 0,
             cue_snap: 0.0,
             memory_cues: [None; MEMORY_CUES],
             scheduled: None,
@@ -171,8 +193,8 @@ impl Deck {
         self.slip = None;
         self.scheduled = None;
         self.cue_preview = false;
-        self.following = false;
-        self.rate_bend = 1.0;
+        self.set_following(false);
+        self.glide = None;
         self.gap_gain = 1.0;
         self.key.reset();
         self.tone.reset_state();
@@ -239,10 +261,16 @@ impl Deck {
             Command::LoopDouble => self.resize_loop(2.0),
             Command::BeatJump(beats) => self.beat_jump(beats),
             Command::Sync => self.following = true,
-            Command::SyncOff => {
-                self.following = false;
-                self.rate_bend = 1.0;
-            }
+            Command::SyncOff => self.set_following(false),
+            Command::PlaceCue {
+                slot,
+                start,
+                end,
+                auto,
+            } => self.place_cue(slot, start, end, auto),
+            Command::SetGrid(grid) => self.set_grid(grid),
+            Command::GlideTempo { to, beats } => self.glide_tempo(to, beats),
+            Command::StopGlide => self.glide = None,
             Command::Nudge(amount) => {
                 if amount.is_finite() {
                     self.nudge = Some(amount);
@@ -333,12 +361,75 @@ impl Deck {
 
     /// Set the fader: source seconds per output second, `1.0` as recorded.
     /// Negative values stop at 0, and a value that is not a number is 0.
+    /// Ends a glide.
     pub fn set_tempo(&mut self, tempo: f64) {
+        self.glide = None;
         self.tempo = if tempo.is_finite() {
             tempo.max(0.0)
         } else {
             0.0
         };
+    }
+
+    /// A tempo that did not come from the fader: sync, or a glide.
+    pub(crate) fn move_tempo(&mut self, tempo: f64) {
+        let before = self.tempo;
+        self.set_tempo(tempo);
+        if self.tempo != before {
+            self.tempo_moves = self.tempo_moves.wrapping_add(1);
+        }
+    }
+
+    /// How often the tempo moved without the fader. A change of this number
+    /// means the fader no longer points at the tempo.
+    pub fn tempo_moves(&self) -> u64 {
+        self.tempo_moves
+    }
+
+    /// True while the tempo is on its way to another.
+    pub fn is_gliding(&self) -> bool {
+        self.glide.is_some()
+    }
+
+    fn glide_tempo(&mut self, to: f64, beats: f64) {
+        if !to.is_finite() || to < 0.0 {
+            return;
+        }
+        self.set_following(false);
+        // Without a grid a beat is half a second, 120 BPM.
+        let beat = self.grid.map_or(0.5, |grid| 60.0 / grid.bpm);
+        let length = beats * beat;
+        if !self.playing || !length.is_finite() || length <= 0.0 {
+            self.move_tempo(to);
+            return;
+        }
+        self.glide = Some(Glide {
+            from: self.tempo,
+            to,
+            length,
+            done: 0.0,
+        });
+    }
+
+    fn run_glide(&mut self, frames: usize, output_rate: u32) {
+        let Some(mut glide) = self.glide else {
+            return;
+        };
+        if !self.playing {
+            return;
+        }
+        // A deck at a standstill covers no beats, so the output clock sets a
+        // floor and the glide still arrives.
+        glide.done += frames as f64 / f64::from(output_rate) * self.tempo.max(0.25);
+        let along = (glide.done / glide.length).min(1.0);
+        self.move_tempo(if along >= 1.0 {
+            glide.to
+        } else {
+            glide.from + (glide.to - glide.from) * along
+        });
+        if along < 1.0 {
+            self.glide = Some(glide);
+        }
     }
 
     /// The fader alone, without sync bend, nudge, jog, or scratch.
@@ -373,7 +464,16 @@ impl Deck {
         self.following = following;
         if !following {
             self.rate_bend = 1.0;
+            self.sync_offset = 0.0;
         }
+    }
+
+    pub(crate) fn sync_offset(&self) -> f64 {
+        self.sync_offset
+    }
+
+    pub(crate) fn set_sync_offset(&mut self, beats: f64) {
+        self.sync_offset = if beats.is_finite() { beats } else { 0.0 };
     }
 
     /// A pitch bend on a playing deck is the DJ taking the phase by hand.
@@ -587,6 +687,95 @@ impl Deck {
         self.hot_loop_ends.get(index as usize).copied().flatten()
     }
 
+    /// The loop on pad `index` turns on when the playhead reaches it.
+    pub fn hot_loop_auto(&self, index: u8) -> bool {
+        self.hot_loop_end(index).is_some() && self.hot_auto & (1 << index) != 0
+    }
+
+    /// Let the loop on pad `index` turn itself on, or not. A pad without a
+    /// loop stays a plain cue.
+    pub fn set_hot_loop_auto(&mut self, index: u8, auto: bool) {
+        if self.hot_loop_end(index).is_none() {
+            return;
+        }
+        if auto {
+            self.hot_auto |= 1 << index;
+        } else {
+            self.hot_auto &= !(1 << index);
+        }
+    }
+
+    /// Put a mark exactly where the caller says. See [`Command::PlaceCue`].
+    fn place_cue(&mut self, slot: CueSlot, start: f64, end: Option<f64>, auto: bool) {
+        let inside = |frame: f64| self.track_end().is_none_or(|last| frame <= last);
+        if !start.is_finite() || start < 0.0 || !inside(start) {
+            return;
+        }
+        let (CueSlot::Hot(index), Some(end)) = (slot, end) else {
+            self.store_cue(slot, start);
+            return;
+        };
+        if !end.is_finite() || end <= start || !inside(end) || index as usize >= HOT_CUES {
+            return;
+        }
+        let held = self.cue(slot).zip(self.hot_loop_end(index));
+        let sounding = !self.rolling && held.is_some() && self.loop_region == held;
+        self.restore_hot_loop(index, start, end);
+        self.set_hot_loop_auto(index, auto);
+        if let (true, Some((from, to))) = (sounding && held != Some((start, end)), held) {
+            if from == start {
+                self.resize_loop((end - start) / (to - from));
+                // Dividing and multiplying can miss by a rounding error. The
+                // two have to stay equal for the next edit to find the loop.
+                if let Some((_, out)) = self.loop_region {
+                    self.hot_loop_ends[index as usize] = Some(out);
+                }
+            }
+        }
+    }
+
+    /// Turn on an auto loop whose in point the playhead just passed, coming
+    /// from `before`. The playhead is already inside and does not move.
+    fn catch_auto_loop(&mut self, before: f64) {
+        if self.hot_auto == 0
+            || self.loop_region.is_some()
+            || !self.playing
+            || self.scratch.is_some()
+        {
+            return;
+        }
+        let mut caught: Option<(f64, f64)> = None;
+        for index in 0..HOT_CUES as u8 {
+            if !self.hot_loop_auto(index) {
+                continue;
+            }
+            let Some((start, end)) = self.cue(CueSlot::Hot(index)).zip(self.hot_loop_end(index))
+            else {
+                continue;
+            };
+            let passed = before <= start && start < self.position;
+            let fits = self.track_end().is_none_or(|last| end <= last);
+            if passed && fits && caught.is_none_or(|(earlier, _)| start < earlier) {
+                caught = Some((start, end));
+            }
+        }
+        let Some((start, end)) = caught else {
+            return;
+        };
+        self.loop_region = Some((start, end));
+        // The head of a lap blends in the audio past the out point. This is
+        // not a lap: the deck plays into the loop, so the blend comes from
+        // the in point itself and the audio runs on unchanged.
+        let rate = f64::from(self.sample_rate().unwrap_or(0));
+        self.join = Some(Join {
+            end: start,
+            fade: (LOOP_FADE_SECONDS * rate).min((end - start) / 2.0),
+        });
+        if self.stretching && self.key.fed_through().is_some_and(|fed| fed >= end) {
+            self.key.reset();
+        }
+    }
+
     /// Put a stored hot loop on a pad, exact. A range that does not run
     /// forward leaves the pad as it was.
     pub fn restore_hot_loop(&mut self, index: u8, start: f64, end: f64) {
@@ -597,6 +786,7 @@ impl Deck {
         if i < HOT_CUES {
             self.hot_cues[i] = Some(start);
             self.hot_loop_ends[i] = Some(end);
+            self.hot_auto &= !(1 << i);
         }
     }
 
@@ -660,6 +850,7 @@ impl Deck {
             return;
         }
 
+        self.run_glide(output.len(), output_rate);
         let stretch = self.wants_stretch() && !self.stretch_would_end(output.len(), output_rate);
         if stretch {
             if !self.stretching {
@@ -817,6 +1008,7 @@ impl Deck {
         if let Some(slip) = &mut self.slip {
             *slip += advance;
         }
+        self.catch_auto_loop(start);
         self.wrap_or_stop();
     }
 
@@ -841,10 +1033,12 @@ impl Deck {
     }
 
     fn advance(&mut self, step: f64) {
+        let before = self.position;
         self.position += step;
         if let Some(slip) = &mut self.slip {
             *slip += step;
         }
+        self.catch_auto_loop(before);
         self.wrap_or_stop();
     }
 
@@ -969,6 +1163,7 @@ impl Deck {
                 if let Some(slot) = self.hot_cues.get_mut(index as usize) {
                     *slot = Some(position);
                     self.hot_loop_ends[index as usize] = None;
+                    self.hot_auto &= !(1 << index);
                 }
             }
             CueSlot::Memory(index) => {
@@ -986,6 +1181,7 @@ impl Deck {
                 if let Some(slot) = self.hot_cues.get_mut(index as usize) {
                     *slot = None;
                     self.hot_loop_ends[index as usize] = None;
+                    self.hot_auto &= !(1 << index);
                 }
             }
             CueSlot::Memory(index) => {
@@ -1362,6 +1558,8 @@ struct DeckSnapshot {
     scheduled: Option<Scheduled>,
     cue_preview: bool,
     following: bool,
+    glide: Option<Glide>,
+    sync_offset: f64,
     rate_bend: f64,
     key: KeyLock,
     tone: Tone,
@@ -1382,6 +1580,8 @@ impl DeckSnapshot {
             scheduled: deck.scheduled,
             cue_preview: deck.cue_preview,
             following: deck.following,
+            glide: deck.glide,
+            sync_offset: deck.sync_offset,
             rate_bend: deck.rate_bend,
             key: deck.key.clone(),
             tone: deck.tone,
@@ -1401,6 +1601,8 @@ impl DeckSnapshot {
         deck.scheduled = self.scheduled;
         deck.cue_preview = self.cue_preview;
         deck.following = self.following;
+        deck.glide = self.glide;
+        deck.sync_offset = self.sync_offset;
         deck.rate_bend = self.rate_bend;
         deck.key = self.key;
         deck.tone = self.tone;

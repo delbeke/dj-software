@@ -275,6 +275,14 @@ impl Map {
             .map(|at| at as u8)
     }
 
+    /// Half the travel of the tempo faders, from the first one in the file.
+    pub fn tempo_range(&self) -> Option<f64> {
+        self.binds
+            .iter()
+            .find(|bind| bind.action == Action::Tempo)
+            .map(|bind| bind.range)
+    }
+
     /// The pad mode the controller powers up in, when the file says.
     pub fn start_mode(&self) -> Option<u8> {
         self.start_mode
@@ -492,6 +500,12 @@ pub struct Session {
     /// Silent seek, from shift plus the platter until the platter is released.
     search: Vec<bool>,
     takeover: Vec<Takeover>,
+    /// What each tempo fader was last compared under: the engine's count of
+    /// tempo moves, and the range.
+    tempo_seen: Vec<(u64, f64)>,
+    /// Where each deck's tempo fader is. `-1` is the slow end, `1` the fast
+    /// end. A fader is unknown until it moves: MIDI cannot ask.
+    tempo_fader: Vec<Option<f64>>,
     /// Last high and low bytes of each 14-bit fader.
     high: Vec<u8>,
     low: Vec<u8>,
@@ -507,6 +521,8 @@ impl Session {
             shift: vec![false; 4],
             search: vec![false; 4],
             takeover,
+            tempo_seen: vec![(0, 0.0); count],
+            tempo_fader: vec![None; 4],
             high: vec![64; count],
             low: vec![0; count],
         }
@@ -514,6 +530,12 @@ impl Session {
 
     pub fn map(&self) -> &Map {
         &self.map
+    }
+
+    /// Where the tempo fader of `deck` points, caught or not. `-1` is the
+    /// slow end and `1` the fast end. Nothing until it has moved once.
+    pub fn tempo_fader(&self, deck: u8) -> Option<f64> {
+        self.tempo_fader.get(deck as usize).copied().flatten()
     }
 
     /// `now` is the engine as last published: a toggle reads it, and a fader
@@ -698,13 +720,25 @@ impl Session {
                     return None;
                 };
                 let hardware = self.fader_position(index, bind, number, value)?;
-                let engine = tempo_throw(now.tempo(deck), bind.range, bind.invert);
+                if let Some(place) = self.tempo_fader.get_mut(deck as usize) {
+                    let throw = if bind.invert { 1.0 - hardware } else { hardware };
+                    *place = Some(throw * 2.0 - 1.0);
+                }
+                let range = now.tempo_range().unwrap_or(bind.range);
+                // Sync, a glide, or another range leaves the fader pointing
+                // elsewhere. Without this its next step would pull the tempo.
+                let seen = (now.tempo_moves(deck), range);
+                if self.tempo_seen[index] != seen {
+                    self.tempo_seen[index] = seen;
+                    self.takeover[index].release();
+                }
+                let engine = tempo_throw(now.tempo(deck), range, bind.invert);
                 if !self.takeover[index].accept(hardware, engine) {
                     return None;
                 }
                 return Some(Output::Deck {
                     deck,
-                    command: Command::SetTempo(tempo_from_throw(hardware, bind.range, bind.invert)),
+                    command: Command::SetTempo(tempo_from_throw(hardware, range, bind.invert)),
                 });
             }
             Action::Level => {
@@ -1006,6 +1040,46 @@ scale = 0.02
         };
         // Invert: hardware centre stays 1.0. Hardware 0 is the fast end.
         assert!((tempo - 1.0).abs() < 0.02, "{tempo}");
+    }
+
+    #[test]
+    fn a_tempo_moved_by_sync_has_to_be_caught_again() {
+        struct Synced(std::cell::Cell<(f64, u64, f64)>);
+        impl State for Synced {
+            fn tempo(&self, _deck: u8) -> f64 {
+                self.0.get().0
+            }
+            fn tempo_moves(&self, _deck: u8) -> u64 {
+                self.0.get().1
+            }
+            fn tempo_range(&self) -> Option<f64> {
+                Some(self.0.get().2)
+            }
+        }
+        let mut session = session();
+        let engine = Synced(std::cell::Cell::new((1.0, 0, 0.08)));
+        let mut fader = |value: u8| {
+            let sent = session.handle(
+                MidiMessage::Control {
+                    channel: 0,
+                    number: 1,
+                    value,
+                },
+                &engine,
+            );
+            (sent.len(), session.tempo_fader(0))
+        };
+        assert_eq!(fader(64).0, 1, "caught in the middle");
+        assert_eq!(fader(60).0, 1);
+        // Sync takes the deck to +4%. The next small step must not undo it.
+        engine.0.set((1.04, 1, 0.08));
+        let (sent, at) = fader(58);
+        assert_eq!(sent, 0);
+        assert!((at.unwrap() - 0.0866).abs() < 1e-3, "down is faster: {at:?}");
+        assert_eq!(fader(30).0, 1, "through the tempo, it is caught");
+        // The same place on a wider fader is another tempo.
+        engine.0.set((1.04, 1, 0.16));
+        assert_eq!(fader(29).0, 0);
     }
 
     #[test]
