@@ -1080,3 +1080,55 @@ fn crossing_unity_and_switching_key_lock_do_not_click() {
         "a switch clicked: step {biggest} exceeded {allowed}"
     );
 }
+
+/// Power of the sound, and how much each short stretch of it repeats itself a
+/// few milliseconds later. Hiss that repeats itself sounds metallic.
+fn level_and_repeats(samples: &[f32]) -> (f64, f64) {
+    const BLOCK: usize = 2_048;
+    let (mut power, mut repeats) = (0.0, 0.0);
+    let blocks = samples.chunks_exact(BLOCK);
+    let count = blocks.len() as f64;
+    for block in blocks {
+        let product = |lag: usize| -> f64 {
+            block[lag..]
+                .iter()
+                .zip(block)
+                .map(|(a, b)| f64::from(a * b))
+                .sum::<f64>()
+                / (BLOCK - lag) as f64
+        };
+        let level = product(0);
+        power += level / count;
+        let squares: f64 = (64..512).map(|lag| (product(lag) / level).powi(2)).sum();
+        repeats += squares / 448.0 / count;
+    }
+    (power, repeats)
+}
+
+#[test]
+fn key_locked_hiss_at_half_speed_does_not_ring() {
+    let rate = 48_000;
+    let mut seed = 1u32;
+    let hiss: Vec<[f32; 2]> = (0..rate * 4)
+        .map(|_| {
+            [(); 2].map(|()| {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                (seed >> 8) as f32 / (1u32 << 24) as f32 - 0.5
+            })
+        })
+        .collect();
+    let (level, repeats) = level_and_repeats(&left(&hiss));
+
+    let mut deck = Deck::new();
+    deck.load(Audio::from_frames(rate, hiss));
+    deck.set_key_lock(true);
+    deck.set_tempo(0.5);
+    deck.play();
+    let out = left(&render_buffers(&mut deck, rate * 7, rate));
+    let (slow_level, slow_repeats) = level_and_repeats(&out[rate as usize / 2..]);
+
+    let louder = 10.0 * (slow_level / level).log10();
+    assert!(louder.abs() < 1.0, "the hiss changed level by {louder} dB");
+    let more = slow_repeats / repeats;
+    assert!(more < 1.5, "the hiss repeats itself {more} times as much");
+}

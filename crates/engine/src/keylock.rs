@@ -6,7 +6,7 @@
 //! This is a phase vocoder that reads the file at random instead of as a
 //! stream. Every [`HOP`] output frames it cuts a grain from around the point
 //! the playhead is heading for, turns the phase of each part of the spectrum
-//! so it continues the previous grain, and adds it to the output. Three things
+//! so it continues the previous grain, and adds it to the output. Four things
 //! keep a mix sounding like the recording:
 //!
 //! - Low, middle, and high frequencies use long, medium, and short grains.
@@ -17,6 +17,8 @@
 //! - The parts of the spectrum that an attack brings in are copied from the
 //!   file unturned, at the moment the playhead reaches the attack. A kick is
 //!   the recorded kick, on the beat.
+//! - Well below the recorded speed, hiss gets a new phase in every grain. The
+//!   grains overlap so much there that it would repeat itself and ring.
 //!
 //! The grain is built on the output's sample rate. A 44.1 kHz file on a 48 kHz
 //! card is resampled on the way in, so the card's rate does not move the pitch.
@@ -77,6 +79,21 @@ const MAX_BASE: f64 = 4.4;
 /// The grain's centre may slide towards its place by this much of a hop.
 const CATCH_UP: f64 = 0.06;
 
+/// Slowing down by less than the first share leaves hiss alone. From the second
+/// on, all of it is made anew.
+const RENEW: [f32; 2] = [0.18, 0.4];
+/// Bins of the longest grain on each side that decide whether a bin is hiss.
+const AROUND: usize = 12;
+/// Geometric over arithmetic mean of the power around a bin. White noise is at
+/// 0.56. At the first value it counts as tone, at the second as hiss.
+const FLATNESS: [f32; 2] = [0.25, 0.45];
+/// How much of the last grain's judgement carries over.
+const SETTLE: f32 = 0.7;
+/// Hiss that an attack makes this much louder is part of the attack.
+const BURST: f32 = 1.8;
+/// Below this frequency nothing is taken for hiss.
+const HISS_FROM: f32 = 1_000.0;
+
 /// Grain buffers, reused. Built with the deck, so the callback does not allocate.
 pub struct KeyLock {
     bands: [Band; BANDS],
@@ -103,6 +120,7 @@ pub struct KeyLock {
     onsets: [Onset; ONSETS],
     next_onset: usize,
     ear: Ear,
+    hiss: Hiss,
 }
 
 /// Plans and buffers for the plain copy a reset starts from.
@@ -225,6 +243,7 @@ impl KeyLock {
             onsets: [Onset::NONE; ONSETS],
             next_onset: 0,
             ear,
+            hiss: Hiss::new(),
         }
     }
 
@@ -422,16 +441,20 @@ impl KeyLock {
         self.read_cut(from, SPAN + HOP, read);
         // Share of the time by which this tempo is off the recorded one.
         let drift = (1.0 - step / self.base).abs().min(1.0) as f32;
+        let slower = (1.0 - step / self.base) as f32;
+        let amount = ((slower - RENEW[0]) / (RENEW[1] - RENEW[0])).clamp(0.0, 1.0);
         for index in 0..BANDS {
+            if index == 1 {
+                self.hiss.judge(&self.bands[0], amount);
+            }
             let (longer, rest) = self.bands.split_at_mut(index);
-            rest[0].play(
-                longer.last(),
-                &self.cut[..SPAN + HOP],
-                &self.onsets,
-                drift,
-                &mut self.scratch,
-                &mut self.sum,
-            );
+            let band = &mut rest[0];
+            let cut = &self.cut[..SPAN + HOP];
+            band.carry_on(longer.last(), cut, &self.onsets, drift, &mut self.scratch);
+            if self.hiss.amount > 0.0 {
+                band.renew(&self.onsets, &mut self.hiss);
+            }
+            band.add_to(&mut self.sum, &mut self.scratch);
         }
     }
 
@@ -513,15 +536,16 @@ impl Band {
         self.first.max(1)..=self.last.min(self.size / 2 - 1)
     }
 
-    /// `cut` is the longest grain with one hop of source before it.
-    fn play(
+    /// Cut this band's grain and turn it so it continues the previous one. It is
+    /// left in `earlier`. `cut` is the longest grain with one hop of source
+    /// before it.
+    fn carry_on(
         &mut self,
         longer: Option<&Band>,
         cut: &[[f32; 2]],
         onsets: &[Onset; ONSETS],
         drift: f32,
         scratch: &mut [C],
-        sum: &mut [[f32; 2]],
     ) {
         let size = self.size;
         let inset = (SPAN - size) / 2;
@@ -587,6 +611,12 @@ impl Band {
             let new = if edge.is_some() { self.new[bin] } else { ZERO };
             self.earlier[bin] = (self.now[bin] + new) * self.gain[bin];
         }
+    }
+
+    /// Add the grain in `earlier` to the sound.
+    fn add_to(&mut self, sum: &mut [[f32; 2]], scratch: &mut [C]) {
+        let size = self.size;
+        let inset = (SPAN - size) / 2;
         self.inverse
             .process_with_scratch(&mut self.earlier, scratch);
         let scale = overlap(size) / size as f32;
@@ -594,6 +624,33 @@ impl Band {
         for (frame, (sample, w)) in sum[inset..].iter_mut().zip(heard) {
             frame[0] += sample.re * w * scale;
             frame[1] += sample.im * w * scale;
+        }
+    }
+
+    /// Grains of a slowed track overlap with the same hiss in them, and hearing
+    /// it several times in a row sounds metallic. Give hiss a new phase in every
+    /// grain, and a level from a bin nearby, so no two grains repeat it.
+    fn renew(&mut self, onsets: &[Onset; ONSETS], hiss: &mut Hiss) {
+        let size = self.size;
+        let ratio = SPAN / size;
+        // Grains that do not agree add up in power, not in level.
+        let inside = onsets.map(|onset| onset.live && onset.at.abs() < (size / 2) as f64);
+        let louder = (size as f32 / HOP as f32).sqrt();
+        let (first, last) = self.bins().into_inner();
+        for bin in first..=last {
+            let share = hiss.share[bin * ratio];
+            let attacked = (0..ONSETS).any(|slot| inside[slot] && self.rise[slot][bin] > BURST);
+            if share <= 0.0 || attacked {
+                continue;
+            }
+            let (turn, pick) = hiss.draw();
+            let from = (bin + pick).saturating_sub(2).clamp(first, last);
+            let keep = (1.0 - share).sqrt();
+            let gain = share.sqrt() * louder * self.gain[bin];
+            let mirror = size - bin;
+            self.earlier[bin] = self.earlier[bin] * keep + self.now[from] * turn * gain;
+            self.earlier[mirror] =
+                self.earlier[mirror] * keep + self.now[size - from] * turn.conj() * gain;
         }
     }
 
@@ -712,6 +769,83 @@ impl Band {
             let ratio = (around(&self.now, bin) + floor) / (around(&self.earlier, bin) + floor);
             self.rise[slot][bin] = ratio.sqrt();
         }
+    }
+}
+
+/// Tells hiss from tone in the longest grain, which sees the finest detail.
+struct Hiss {
+    /// How much of the hiss is made anew at this tempo.
+    amount: f32,
+    flat: Vec<f32>,
+    /// Per bin of the longest grain, how much of it is made anew.
+    share: Vec<f32>,
+    /// Running sums of the power and of its logarithm.
+    sums: Vec<[f32; 2]>,
+    circle: Vec<C>,
+    seed: u32,
+}
+
+impl Hiss {
+    fn new() -> Self {
+        Self {
+            amount: 0.0,
+            flat: vec![0.0; SPAN / 2 + 1],
+            share: vec![0.0; SPAN / 2 + 1],
+            sums: vec![[0.0; 2]; SPAN / 2 + 1],
+            circle: (0..256)
+                .map(|step| C::from_polar(1.0, step as f32 * PI / 128.0))
+                .collect(),
+            seed: 0x9E37_79B9,
+        }
+    }
+
+    fn judge(&mut self, longest: &Band, amount: f32) {
+        if amount <= 0.0 {
+            if self.amount > 0.0 {
+                self.flat.fill(0.0);
+            }
+            self.amount = 0.0;
+            return;
+        }
+        self.amount = amount;
+        let first = (HISS_FROM * SPAN as f32 / NOMINAL_RATE) as usize;
+        let split = longest.split.is_some();
+        let top = SPAN / 2;
+        for bin in first - AROUND..top {
+            let mirror = SPAN - bin;
+            let (mut low, mut high) = (longest.now[bin], longest.now[mirror]);
+            if split {
+                low += longest.new[bin];
+                high += longest.new[mirror];
+            }
+            let power = low.norm_sqr() + high.norm_sqr() + 1e-9;
+            self.sums[bin] = [power, power.ln()];
+        }
+        let width = (2 * AROUND + 1) as f32;
+        let mut sum = [0.0f64; 2];
+        for bin in first - AROUND..first + AROUND {
+            sum[0] += self.sums[bin][0] as f64;
+            sum[1] += self.sums[bin][1] as f64;
+        }
+        for bin in first..top - AROUND {
+            sum[0] += self.sums[bin + AROUND][0] as f64;
+            sum[1] += self.sums[bin + AROUND][1] as f64;
+            let flat = (sum[1] as f32 / width).exp() * width / sum[0] as f32;
+            sum[0] -= self.sums[bin - AROUND][0] as f64;
+            sum[1] -= self.sums[bin - AROUND][1] as f64;
+            self.flat[bin] += (flat - self.flat[bin]) * (1.0 - SETTLE);
+            let along = (self.flat[bin] - FLATNESS[0]) / (FLATNESS[1] - FLATNESS[0]);
+            self.share[bin] = along.clamp(0.0, 1.0) * amount;
+        }
+    }
+
+    /// A random turn, and a random pick from 0 to 4.
+    fn draw(&mut self) -> (C, usize) {
+        self.seed ^= self.seed << 13;
+        self.seed ^= self.seed >> 17;
+        self.seed ^= self.seed << 5;
+        let pick = (self.seed >> 8) % 5;
+        (self.circle[(self.seed >> 24) as usize], pick as usize)
     }
 }
 
