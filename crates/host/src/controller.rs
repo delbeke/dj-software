@@ -6,7 +6,7 @@
 //! callback publishes, and send only the lights that changed.
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -24,6 +24,10 @@ const LIGHT_FRAME: Duration = Duration::from_millis(20);
 
 /// Half a blink: lit this long, then dark this long.
 const BLINK_HALF: Duration = Duration::from_millis(500);
+
+/// How long after the question a message counts as the answer. The FLX4 takes
+/// about 30 ms. Nothing can be playing this early.
+const ANSWER: Duration = Duration::from_millis(500);
 
 /// Kept alive for as long as the controller should work. Dropping it closes
 /// the input and turns the lights off.
@@ -67,10 +71,13 @@ pub(crate) fn attach(
         panel.set_tempo_range(range);
     }
     let mut session = Session::new(map);
+    let asked = Arc::new(OnceLock::<Instant>::new());
+    let asked_at = Arc::clone(&asked);
     let input = connect_first(port, move |_stamp, bytes, _| {
         let Some(message) = dj_controllers::parse_midi(bytes) else {
             return;
         };
+        session.believe(asked_at.get().is_some_and(|at| at.elapsed() < ANSWER));
         let outputs = session.handle(message, &*panel);
         for deck in 0..2 {
             if let Some(throw) = session.tempo_fader(deck) {
@@ -110,6 +117,7 @@ pub(crate) fn attach(
     // Only now can the answer to the map's question be heard.
     let lights = lights.map(|(mut output, map, panel)| {
         if !map.hello().is_empty() {
+            let _ = asked.set(Instant::now());
             let _ = output.send(map.hello());
         }
         start_lights(output, map, panel)

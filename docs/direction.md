@@ -129,7 +129,7 @@ One narrow row between the decks and the library, for settings the hardware has 
 - Auto starts a hot loop when the playhead reaches its in point. Loop exit leaves it, and it starts again only after the playhead passes the in point again.
 - Moving the in point of a loop that is sounding applies the next time it starts. Changing its length applies at once.
 - A glide moves both decks while sync is on or semi. Asked of a paused deck, it runs on the one that plays, so nothing jumps.
-- The hardware fader is unknown until it has moved once. Until then its box is empty and the glide to it is off.
+- The controller reports its faders at the start. One that does not leaves the hardware fader unknown until it has moved once. Until then its box is empty and the glide to it is off.
 - A track with a flexible grid is not edited here: one tempo would replace its beat markers.
 - Quantize, the fader range, and the glide length last until the host stops. The config file does not hold them yet.
 

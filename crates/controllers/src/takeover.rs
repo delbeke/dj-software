@@ -19,6 +19,12 @@ impl Takeover {
         self.caught = false;
     }
 
+    /// The engine takes the position as it is, so the fader has caught it.
+    pub fn take(&mut self, hardware: f64) {
+        self.previous = Some(hardware);
+        self.caught = true;
+    }
+
     /// `hardware` and `engine` are both on the same 0..1 scale.
     ///
     /// Once the fader has caught the engine, later moves are taken. A fader
