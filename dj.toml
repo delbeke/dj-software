@@ -1,5 +1,5 @@
 # Settings read when the host starts. A key left out keeps its default, and
-# every value below is the default.
+# every value below is the default unless its comment says otherwise.
 
 [library]
 # Seconds a track has to be heard on the main output before it counts as played.
@@ -14,6 +14,12 @@ auto_cue_db = -60
 # A main or hot cue set this close to a beat, and an auto cue this close, go on
 # the beat. 0 keeps the exact playhead.
 cue_snap_ms = 50
+
+[mixer]
+# Whether the crossfader is in the mix when the app starts. Off holds both
+# decks at the level of a centred crossfader. The settings strip switches it.
+# The default is true.
+crossfader = false
 
 [effects]
 # How much of each echo comes back in the next one, 0 to 0.9. Lower is a

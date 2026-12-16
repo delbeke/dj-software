@@ -35,6 +35,7 @@ pub struct Panel {
     /// Loop length in beats, NaN with no loop or no grid.
     loop_beats: [AtomicU64; DECKS],
     crossfader: AtomicU64,
+    crossfader_on: AtomicU8,
     cue_mix: AtomicU64,
     fx: AtomicU8,
     fx_depth: AtomicU64,
@@ -92,6 +93,7 @@ impl Default for Panel {
             filter: std::array::from_fn(|_| float(0.5)),
             loop_beats: std::array::from_fn(|_| float(f64::NAN)),
             crossfader: float(0.5),
+            crossfader_on: AtomicU8::new(1),
             cue_mix: float(0.0),
             fx: AtomicU8::new(0),
             fx_depth: float(0.5),
@@ -175,6 +177,8 @@ impl Panel {
         self.hot.store(hot, Ordering::Relaxed);
         self.crossfader
             .store(f64::from(engine.crossfader()).to_bits(), Ordering::Relaxed);
+        self.crossfader_on
+            .store(u8::from(engine.crossfader_on()), Ordering::Relaxed);
         self.cue_mix
             .store(f64::from(engine.cue_mix()).to_bits(), Ordering::Relaxed);
         self.fx.store(u8::from(engine.fx()), Ordering::Relaxed);
@@ -226,6 +230,10 @@ impl Panel {
     pub fn tempo_fader(&self, deck: u8) -> Option<f64> {
         let throw = self.tempo_fader.get(deck as usize).map(read)?;
         throw.is_finite().then_some(throw)
+    }
+
+    pub fn crossfader_on(&self) -> bool {
+        self.crossfader_on.load(Ordering::Relaxed) != 0
     }
 
     /// The effect, for the screen.

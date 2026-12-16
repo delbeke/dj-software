@@ -264,6 +264,7 @@ Many options, one file, a default for every key. Live controls win after launch.
 - [x] `deck.cue_snap_ms` sets the cue snap for main, hot, and auto cues, 50 ms by default, 0 for off
 - [x] `effects.echo_feedback` sets how fast the repeats of Low Cut Echo fall, 0.4 by default
 - [x] The controller's sound card is used when it is plugged in at the start, and the default output otherwise
+- [x] The crossfader can be switched off in the settings strip, and `mixer.crossfader` sets how it starts
 - [ ] One config file with a default for every key
 - [ ] The file sets quantize and the tempo fader range at launch. Today they start from their defaults and the map
 - [ ] Live controls win over the file for the rest of the session
@@ -310,7 +311,7 @@ What it does is in [direction.md](direction.md#effect).
 - [x] The screen shows the length, the channel, and the depth
 - [x] The channel switch, the arrows, ON/OFF, and the depth knob recorded with `dj-host listen`
 - [x] At the start the FLX4 reports its faders, knobs, and the channel switch, and the engine takes them as they are
-- [ ] The BEAT FX section tried in the app on a plugged-in FLX4, with ON/OFF, its light, and the arrows also tried with the switch on 2
+- [x] The BEAT FX section tried in the app on a plugged-in FLX4, with ON/OFF, its light, and the arrows also tried with the switch on 2
 - [ ] Pieter listens to it with his own tracks: how fast the repeats fall, how much bass goes, and the range of the depth knob
 - [ ] FX SELECT, once there is a second effect
 

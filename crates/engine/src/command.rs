@@ -171,6 +171,10 @@ pub enum Command {
     Scan(f64),
     /// Mixer crossfader. `0` is deck 0, `1` is deck 1. The deck index is ignored.
     SetCrossfader(f32),
+    /// Off holds both decks at the level of a centred crossfader, wherever the
+    /// hardware is. Its position is still followed, so on again is where the
+    /// hardware stands. The deck index is ignored.
+    SetCrossfaderOn(bool),
     /// Make this deck the master. The engine goes on from there, and hands it
     /// over when that deck stops or another one becomes clearly louder. An
     /// index past the last deck clears the master. This is not the headphone

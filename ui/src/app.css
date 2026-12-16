@@ -354,6 +354,13 @@ button.status-box.open,
   font: 600 20px Bahnschrift, sans-serif;
 }
 
+/* Both fader boxes need the room of the crossfader key. */
+@container (max-width: 1030px) {
+  .strip .yields {
+    display: none;
+  }
+}
+
 /* Something to press. Neutral ground, because teal is a fact. */
 .key {
   display: flex;

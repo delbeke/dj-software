@@ -88,6 +88,7 @@ impl Desk {
                     self.stage.panel().set_tempo_range(range);
                 }
             }
+            Control::Crossfader { on } => self.send(0, Command::SetCrossfaderOn(on)),
             Control::KeyLock { deck, on } => self.send(deck, Command::SetKeyLock(on)),
             Control::Master { deck } => {
                 // A deck past the last one would clear the master.

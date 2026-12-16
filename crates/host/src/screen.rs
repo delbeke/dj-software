@@ -80,6 +80,10 @@ pub fn serve(options: &ScreenOptions) -> Result<(), HostError> {
         deck: 0,
         command: Command::SetFxFeedback(config.effects.echo_feedback as f32),
     });
+    let _ = producer.push(Directed {
+        deck: 0,
+        command: Command::SetCrossfaderOn(config.mixer.crossfader),
+    });
     let stop = Arc::new(AtomicBool::new(false));
     let map = controller_map();
     let decks = DeckOutput::open(

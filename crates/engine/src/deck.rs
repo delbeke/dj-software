@@ -319,6 +319,7 @@ impl Deck {
             | Command::ArmStartOnNextCue
             | Command::ClearStartOnNextCue
             | Command::SetCrossfader(_)
+            | Command::SetCrossfaderOn(_)
             | Command::SetMasterCue(_)
             | Command::SetHeadphoneCue(_)
             | Command::SetCueMix(_)

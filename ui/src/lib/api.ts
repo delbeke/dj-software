@@ -193,6 +193,7 @@ type MarkSlot = { kind: "main" } | { kind: "hot" | "memory"; slot: number };
 /** What the screen asks of the decks. The same messages as `Control` in crates/protocol. */
 export type Control =
   | { do: "quantize"; snap: Snap }
+  | { do: "crossfader"; on: boolean }
   | { do: "tempoRange"; range: number }
   | { do: "keyLock"; deck: number; on: boolean }
   | { do: "master"; deck: number }
@@ -219,6 +220,8 @@ export type LiveMessage = {
   tempoRange?: number;
   quantize?: Snap;
   fx?: Effect;
+  /** Whether the crossfader is in the mix, not where it stands. */
+  crossfader?: boolean;
 };
 
 /** Low Cut Echo. `deck` is the channel it is on, null on the whole mix. */
