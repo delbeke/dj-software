@@ -7,16 +7,23 @@ use crate::command::{Command, CueSlot, EqBand, MEMORY_CUES};
 use crate::eq::Tone;
 use crate::grid::{BeatGrid, Quantize};
 use crate::keylock::KeyLock;
+use crate::sinc::{Sinc, HALF};
 
 /// How long the loop join is crossfaded, in seconds. Long enough to hide a
 /// splice, short enough that a one-beat loop still has a clean middle.
 const LOOP_FADE_SECONDS: f64 = 0.006;
 
 /// Tempos outside this range skip the stretcher. A scratch is much faster
-/// than a fader, and it sounds better as a turntable than as overlap-add.
+/// than a fader, and it sounds better as a turntable than stretched.
 /// 2× stays inside: syncing a 70 BPM track up to 140 is a normal move.
 const STRETCH_MIN: f64 = 0.25;
 const STRETCH_MAX: f64 = 4.0;
+
+/// A tempo this close to 1 is played by the linear reader, which is exact.
+const UNITY: f64 = 0.001;
+/// Seconds the stretcher keeps playing at unity before the linear reader
+/// takes over, so sync bending across 1 does not swap the two back and forth.
+const UNITY_LINGER: f64 = 1.0;
 
 /// Scratch and jog speeds fall off with this time constant, in seconds.
 /// A fast platter seek moves by the distance one such fade would cover,
@@ -93,17 +100,20 @@ pub struct Deck {
     /// silent until the platter is released. Playing or paused is untouched.
     searching: bool,
     playing: bool,
+    /// Reads between two frames, for everything but the stretcher.
+    sinc: Sinc,
     key_lock: bool,
     key: KeyLock,
-    /// The last buffer went through the stretcher. When this is false, the
-    /// stretcher's grains are from an older playhead and must not be heard.
+    /// The last buffer went through the stretcher.
     stretching: bool,
-    /// Linear reader's fade across a missing frame. `1` inside audio that
-    /// was already published. A miss under the playhead pulls it down across
+    /// Seconds the stretcher has been playing at a tempo of 1.
+    at_unity: f64,
+    /// Fade across a missing frame. `1` inside audio that was already
+    /// published. A miss under the playhead pulls it down across
     /// [`GAP_FADE_FRAMES`], and the next published frames bring it back up
     /// the same way. A seek sets it to the landing frame, so a jump is not
-    /// a ramp. Key lock does not follow it: that overlap is still full
-    /// through the window, and scaling the hop by this gain clicks.
+    /// a ramp. The linear reader fades ahead of the edge. The stretcher
+    /// fades after it, over sound it makes from the frames before the edge.
     gap_gain: f32,
     /// Inclusive start, exclusive end, in source frames.
     loop_region: Option<(f64, f64)>,
@@ -152,9 +162,11 @@ impl Deck {
             scratch: None,
             searching: false,
             playing: false,
+            sinc: Sinc::new(),
             key_lock: false,
             key: KeyLock::new(),
             stretching: false,
+            at_unity: 0.0,
             gap_gain: 1.0,
             loop_region: None,
             join: None,
@@ -180,6 +192,14 @@ impl Deck {
     /// Replace the file. The previous file is returned so the caller can free
     /// it off the audio thread. Cues and the grid stay until the caller sets them.
     pub fn load(&mut self, audio: Audio) -> Option<Audio> {
+        let previous = self.install(audio);
+        self.key.clear();
+        previous
+    }
+
+    /// [`Self::load`] without touching the stretcher, whose buffers are too
+    /// large to copy for a load that turns out to be stale.
+    fn install(&mut self, audio: Audio) -> Option<Audio> {
         #[cfg(test)]
         pause_install();
         let previous = self.audio.replace(audio);
@@ -196,7 +216,6 @@ impl Deck {
         self.set_following(false);
         self.glide = None;
         self.gap_gain = 1.0;
-        self.key.reset();
         self.tone.reset_state();
         previous
     }
@@ -216,8 +235,9 @@ impl Deck {
             return Err(audio);
         }
         let saved = DeckSnapshot::capture(self);
-        let previous = self.load(audio);
+        let previous = self.install(audio);
         if ticket.current() {
+            self.key.clear();
             return Ok(previous);
         }
         let rejected = match previous {
@@ -581,7 +601,7 @@ impl Deck {
         }
         self.scheduled = None;
         self.join = None;
-        self.key.reset();
+        self.key.jump();
         self.gap_gain = self
             .audio
             .as_ref()
@@ -599,7 +619,7 @@ impl Deck {
         if self.track_end().is_some_and(|duration| end > duration) {
             return false;
         }
-        self.loop_region = Some((start, end));
+        let replaced = self.loop_region.replace((start, end));
         // A newly placed loop starts its own join from this out point.
         self.join = None;
         let len = end - start;
@@ -607,18 +627,35 @@ impl Deck {
             // An out point that landed just behind the playhead: the playhead
             // goes round as a lap would, by the frames it overshot.
             self.position = start + (self.position - end);
-            if self.stretching {
-                self.key.reset();
-            }
+            self.key.reset();
         } else if self.position >= end || self.position < start {
             self.position = start;
+            self.key.jump();
+        } else {
+            self.rejoin(replaced.map_or(end, |(_, old)| old.min(end)));
         }
         true
+    }
+
+    /// The audio from `boundary` on is not what it was. When the stretcher
+    /// has already used frames past it, it starts again from the playhead. A
+    /// boundary still further ahead is left alone: the sound does not change.
+    fn rejoin(&mut self, boundary: f64) {
+        if self
+            .key
+            .reach()
+            .is_some_and(|reach| self.position + reach >= boundary)
+        {
+            self.key.reset();
+        }
     }
 
     /// Drop the loop. A roll in progress ends where it is, without the
     /// return seek, so no slip playhead is left running behind it.
     pub fn clear_loop(&mut self) {
+        if let Some((_, end)) = self.loop_region {
+            self.rejoin(end);
+        }
         self.loop_region = None;
         self.join = None;
         self.loop_in = None;
@@ -771,9 +808,7 @@ impl Deck {
             end: start,
             fade: (LOOP_FADE_SECONDS * rate).min((end - start) / 2.0),
         });
-        if self.stretching && self.key.fed_through().is_some_and(|fed| fed >= end) {
-            self.key.reset();
-        }
+        self.rejoin(end);
     }
 
     /// Put a stored hot loop on a pad, exact. A range that does not run
@@ -831,6 +866,7 @@ impl Deck {
         if self.searching {
             output.fill([0.0, 0.0]);
             self.stretching = false;
+            self.key.clear();
             if output_rate != 0 {
                 self.tone.drain(output.len(), output_rate);
             }
@@ -843,6 +879,7 @@ impl Deck {
         if !playable || !self.audible() || output_rate == 0 {
             output.fill([0.0, 0.0]);
             self.stretching = false;
+            self.key.clear();
             self.decay_gestures(output.len(), output_rate);
             if output_rate != 0 {
                 self.tone.drain(output.len(), output_rate);
@@ -853,12 +890,17 @@ impl Deck {
         self.run_glide(output.len(), output_rate);
         let stretch = self.wants_stretch() && !self.stretch_would_end(output.len(), output_rate);
         if stretch {
-            if !self.stretching {
-                self.key.reset();
+            if self.near_unity() {
+                self.at_unity += output.len() as f64 / f64::from(output_rate);
+            } else {
+                self.at_unity = 0.0;
             }
             self.process_stretched(output, output_rate);
         } else {
             self.process_linear(output, output_rate);
+            // The stretcher's last sound fades into the plain file.
+            self.key.reset();
+            self.key.fade_tail(output);
         }
         self.stretching = stretch;
         self.decay_gestures(output.len(), output_rate);
@@ -890,8 +932,14 @@ impl Deck {
         if !self.key_lock || self.scratch.is_some() || scrubbing {
             return false;
         }
-        let tempo = self.playback_tempo();
-        (STRETCH_MIN..=STRETCH_MAX).contains(&tempo) && (tempo - 1.0).abs() > 0.001
+        if self.near_unity() {
+            return self.stretching && self.at_unity < UNITY_LINGER;
+        }
+        (STRETCH_MIN..=STRETCH_MAX).contains(&self.playback_tempo())
+    }
+
+    fn near_unity(&self) -> bool {
+        (self.playback_tempo() - 1.0).abs() <= UNITY
     }
 
     fn stretch_would_end(&self, frames: usize, output_rate: u32) -> bool {
@@ -924,11 +972,11 @@ impl Deck {
             let position = self.position;
             let join = self.join;
             let region = self.loop_region;
-            let Some(sample) = self
-                .audio
-                .as_ref()
-                .map(|audio| read(audio, position, region, join))
-            else {
+            let Some(sample) = self.audio.as_ref().map(|audio| {
+                read(position, region, join, audio.sample_rate, |at| {
+                    read_between(audio, &self.sinc, at)
+                })
+            }) else {
                 *frame = [0.0, 0.0];
                 continue;
             };
@@ -976,32 +1024,35 @@ impl Deck {
         let loop_region = self.loop_region;
         let join = self.join;
         let start = self.position;
-        let end = {
-            let Deck {
-                audio: Some(audio),
-                key,
-                ..
-            } = self
-            else {
-                output.fill([0.0, 0.0]);
-                return;
-            };
-            // The audible half of a grain was read before the fade window, so
-            // the overlap stays full while the playhead crosses those 128
-            // frames. The positional fade is already in the reads and is
-            // heard when that tail plays. `fade_gap` follows the playhead, and
-            // on this path that stores a gain the overlap never took: the
-            // chunk then arrives and the rise multiplies a full hop.
-            key.render(output, start, step, |at| read(audio, at, loop_region, join))
+        let Deck {
+            audio: Some(audio),
+            key,
+            gap_gain,
+            ..
+        } = self
+        else {
+            output.fill([0.0, 0.0]);
+            return;
         };
-        // Back inside audio that was already published, the envelope is open.
-        // A gain recorded on the way down must not survive the chunk.
-        if self
-            .audio
-            .as_ref()
-            .is_some_and(|audio| audio.unread_gain(start) >= 1.0)
-        {
-            self.gap_gain = 1.0;
+        let published = |position: f64| audio.unread_gain(position) > 0.0;
+        if *gap_gain <= 0.0 && published(start) {
+            // What it holds was made up to cover the gap.
+            key.clear();
+        }
+        let base = f64::from(audio.sample_rate) / f64::from(output_rate);
+        let end = key.render(output, start, step, base, |at| {
+            read(at, loop_region, join, audio.sample_rate, |at| {
+                audio.frame_near(at)
+            })
+        });
+        for (index, frame) in output.iter_mut().enumerate() {
+            let there = published(start + step * index as f64);
+            if *gap_gain < 1.0 || !there {
+                let change = 1.0 / GAP_FADE_FRAMES as f32;
+                let target = if there { 1.0 } else { 0.0 };
+                *gap_gain += (target - *gap_gain).clamp(-change, change);
+                *frame = scale(*frame, *gap_gain);
+            }
         }
         let advance = end - start;
         self.position = end;
@@ -1364,16 +1415,7 @@ impl Deck {
     /// loop's own out point is what the next lap blends from. A second resize
     /// in the same fade keeps the original out point.
     ///
-    /// A boundary still ahead of the playhead and of the stretch grain is the
-    /// same audio either way. Resetting the stretcher there would drop the
-    /// grain and click. A playhead already past the new out point wraps in,
-    /// as a lap does.
-    ///
-    /// A grain that started before the out point is still draining after the
-    /// wrap, so its read is already past that point while the playhead is
-    /// inside the fade. The overlap was built with the out point this join
-    /// keeps. Dropping it clicks. The grain stays until the playhead leaves
-    /// the join.
+    /// A playhead already past the new out point wraps in, as a lap does.
     fn resize_loop(&mut self, factor: f64) {
         let Some((start, end)) = self.loop_region else {
             return;
@@ -1391,18 +1433,13 @@ impl Deck {
                 self.join = Some(Join { end, fade });
             }
         }
-        let in_join = self.join.is_some();
         let nearer = new_end.min(end);
-        let fed_past = self.stretching && self.key.fed_through().is_some_and(|fed| fed >= nearer);
+        self.rejoin(nearer);
         self.loop_region = Some((start, new_end));
         let inside = self.position >= start && self.position < new_end;
         if !inside {
             self.join = None;
             self.wrap_or_stop();
-        }
-        // Inside the join the playhead has not reached the edit, even when
-        // the grain's lookahead has. A playhead past the new out point has.
-        if self.stretching && !(in_join && inside) && (fed_past || !inside) {
             self.key.reset();
         }
     }
@@ -1462,6 +1499,9 @@ impl Deck {
         self.rolling = false;
         let slip = self.slip.take();
         let previous = self.roll_previous.take().flatten();
+        if let Some((_, end)) = self.loop_region {
+            self.rejoin(end);
+        }
         self.loop_region = None;
         self.join = None;
         self.loop_in = None;
@@ -1500,7 +1540,7 @@ impl Default for Deck {
     }
 }
 
-/// Read one stereo frame at `position`. Inside a loop, the first few
+/// Read one stereo frame at `position` with `sample`. Inside a loop, the first few
 /// milliseconds of each lap blend in the audio that sits just past the out
 /// point, so the join is a crossfade instead of a splice.
 ///
@@ -1508,36 +1548,37 @@ impl Default for Deck {
 /// already playing. Positions still inside that fade keep using it. Anywhere
 /// else, including the next lap, uses the loop's own out point.
 fn read(
-    audio: &Audio,
     position: f64,
     loop_region: Option<(f64, f64)>,
     join: Option<Join>,
+    sample_rate: u32,
+    sample: impl Fn(f64) -> [f32; 2],
 ) -> [f32; 2] {
     let Some((start, end)) = loop_region else {
-        return read_linear(audio, position);
+        return sample(position);
     };
     let len = end - start;
     if len <= 0.0 {
-        return read_linear(audio, position);
+        return sample(position);
     }
     if let Some(join) = join {
         if position >= start && position - start < join.fade {
             let rel = position - start;
-            let head = read_linear(audio, start + rel);
             let t = (rel / join.fade) as f32;
-            let continued = read_linear(audio, join.end + rel);
-            return lerp(continued, head, t);
+            return lerp(sample(join.end + rel), sample(start + rel), t);
         }
     }
-    let rel = (position - start).rem_euclid(len);
-    let fade = (LOOP_FADE_SECONDS * audio.sample_rate as f64).min(len / 2.0);
-    let head = read_linear(audio, start + rel);
+    let mut rel = position - start;
+    if !(0.0..len).contains(&rel) {
+        rel = rel.rem_euclid(len);
+    }
+    let fade = (LOOP_FADE_SECONDS * f64::from(sample_rate)).min(len / 2.0);
+    let head = sample(start + rel);
     if fade > 0.0 && rel < fade {
         // t = 0 on the sample after the wrap, so that sample equals the audio
         // at the out point. t = 1 hands over to the loop head.
         let t = (rel / fade) as f32;
-        let continued = read_linear(audio, end + rel);
-        lerp(continued, head, t)
+        lerp(sample(end + rel), head, t)
     } else {
         head
     }
@@ -1561,7 +1602,6 @@ struct DeckSnapshot {
     glide: Option<Glide>,
     sync_offset: f64,
     rate_bend: f64,
-    key: KeyLock,
     tone: Tone,
     gap_gain: f32,
 }
@@ -1583,7 +1623,6 @@ impl DeckSnapshot {
             glide: deck.glide,
             sync_offset: deck.sync_offset,
             rate_bend: deck.rate_bend,
-            key: deck.key.clone(),
             tone: deck.tone,
             gap_gain: deck.gap_gain,
         }
@@ -1604,7 +1643,6 @@ impl DeckSnapshot {
         deck.glide = self.glide;
         deck.sync_offset = self.sync_offset;
         deck.rate_bend = self.rate_bend;
-        deck.key = self.key;
         deck.tone = self.tone;
         deck.gap_gain = self.gap_gain;
     }
@@ -1624,11 +1662,18 @@ fn pause_install() {
     }
 }
 
-fn read_linear(audio: &Audio, position: f64) -> [f32; 2] {
-    // The raw read is silence past the published count. Scale it by the
-    // distance to that edge so the last published frames decay instead of
-    // stepping. A finished file stays at unity, so this is the sample.
-    scale(audio.sample_at(position), audio.unread_gain(position))
+/// The frame at `position`, or the curve through the frames around it.
+fn read_between(audio: &Audio, sinc: &Sinc, position: f64) -> [f32; 2] {
+    // Scale by the distance to the published edge, so the last published
+    // frames decay instead of stepping. A finished file stays at unity.
+    let gain = audio.unread_gain(position);
+    let whole = position.floor();
+    if position == whole || gain == 0.0 {
+        return scale(audio.sample_at(position), gain);
+    }
+    let first = whole - (HALF as f64 - 1.0);
+    let around = std::array::from_fn(|index| audio.frame_near(first + index as f64));
+    scale(sinc.blend(&around, position - whole), gain)
 }
 
 fn scale(frame: [f32; 2], gain: f32) -> [f32; 2] {

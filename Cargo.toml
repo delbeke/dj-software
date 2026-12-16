@@ -25,3 +25,11 @@ midir = "0.10"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 toml = "0.8"
+
+# The app runs from a dev build. The stretcher has a few milliseconds per
+# buffer, and unoptimised it would use most of them.
+[profile.dev.package.dj-engine]
+opt-level = 3
+
+[profile.dev.package.rustfft]
+opt-level = 3

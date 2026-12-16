@@ -9,6 +9,7 @@ mod engine;
 mod eq;
 mod grid;
 mod keylock;
+mod sinc;
 
 pub use audio::{
     decode, decode_streaming, Audio, DecodeError, LoadEpoch, LoadSlot, LoadTicket, CHUNK_FRAMES,
