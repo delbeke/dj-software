@@ -5,7 +5,7 @@ use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 use std::f64::consts::PI;
 
-use dj_engine::{Audio, BeatGrid, Command, CueSlot, Engine, EqBand};
+use dj_engine::{Audio, BeatGrid, Command, CueSlot, Engine, EqBand, FxTarget};
 
 struct Counting;
 
@@ -116,6 +116,18 @@ fn commands_and_rendering_do_not_allocate() {
             engine.process(&mut buffer);
             engine.process_buses(&mut buffer, &mut cue);
         }
+        engine.apply(0, Command::SetFxDepth(0.7));
+        engine.apply(0, Command::SetFx(true));
+        for target in [FxTarget::Deck(0), FxTarget::Master, FxTarget::Deck(9)] {
+            engine.apply(0, Command::SetFxTarget(target));
+            engine.apply(0, Command::StepFxBeats(-2));
+            for _ in 0..20 {
+                engine.process(&mut buffer);
+            }
+        }
+        engine.apply(0, Command::SetFxBeats(16.0));
+        engine.apply(0, Command::SetFx(false));
+        engine.process(&mut buffer);
         engine.apply(1, Command::LoopRollRelease);
         engine.apply(1, Command::BeatLoop(4.0));
         engine.apply(1, Command::LoopHalve);

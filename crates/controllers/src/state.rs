@@ -60,6 +60,16 @@ pub trait State {
         0.5
     }
 
+    /// The effect is switched on.
+    fn fx(&self) -> bool {
+        false
+    }
+
+    /// Effect depth, `0` to `1`.
+    fn fx_depth(&self) -> f64 {
+        0.5
+    }
+
     /// Headphone cue mix. `0` is channel cues, `1` is the master.
     fn cue_mix(&self) -> f64 {
         0.0

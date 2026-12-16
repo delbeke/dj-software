@@ -33,6 +33,7 @@ export function beatsName(beats: number): string {
   for (let width = LONGEST_LOOP; width >= SHORTEST_LOOP; width /= 2) {
     if (Math.abs(beats / width - 1) < 0.001) return width >= 1 ? String(width) : `1/${1 / width}`;
   }
+  if (Math.abs(beats - 0.75) < 0.001) return "3/4";
   return beats.toFixed(2).replace(/\.?0+$/, "");
 }
 

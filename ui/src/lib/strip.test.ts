@@ -34,4 +34,6 @@ check("a range from a map steps into the list", nextRange(0.12, 1) === 0.16 && n
 check("taps give the recorded tempo", Math.abs(tappedBpm([0, 500, 1_000, 1_500], 1) - 120) < 1e-9 && Math.abs(tappedBpm([0, 500], 1.5) - 80) < 1e-9);
 check("typed", typedBpm(" 127,98 ") === 127.98 && typedBpm("") === null && typedBpm("12") === null && typedBpm("x") === null);
 
+check("effect lengths", beatsName(0.0625) === "1/16" && beatsName(0.75) === "3/4" && beatsName(16) === "16");
+
 console.log("strip ok");

@@ -11,13 +11,16 @@
 # message = "note"     # or "cc"
 # channel = 1
 # number = 11
-# deck = 1             # omit for the crossfader, cue-mix, and browse
+# deck = 1             # omit for the crossfader, cue-mix, browse, fx,
+#                      # fx-depth, and fx-beats
 # action = "play"      # play, cue, headphone-cue, sync, master, loop-in,
 #                      # loop-out, loop-exit, tempo, crossfader, level,
 #                      # jog-touch, jog-ticks, shift, hot-cue, hot-cue-edit,
 #                      # eq, filter, cue-mix, beat-loop, beat-loop-exit,
 #                      # loop-roll, beat-jump, loop-halve, loop-double,
-#                      # browse, load, pad-mode
+#                      # browse, load, pad-mode, fx, fx-depth, fx-beats,
+#                      # fx-target
+# sign = -1            # fx-beats: places to go, back negative
 # edge = "press"       # press, release, or change
 # invert = true        # Pioneer tempo: up on the fader is slower
 # range = 0.08         # tempo throw, ±8% around 1.0
@@ -35,6 +38,11 @@ match = "FLX4"
 
 # The pad mode the FLX4 is in when it powers up. See the pad-mode rows.
 pad_mode = "hot-cue"
+
+# Sent once at the start. The FLX4 answers after about three seconds with the
+# position of the BEAT FX channel switch, and with nothing else (see
+# docs/research/08-controllers.md, "Asking for positions").
+hello = [0xF0, 0x00, 0x40, 0x05, 0x00, 0x00, 0x04, 0x05, 0x00, 0x50, 0x02, 0xF7]
 
 # Left deck. Press starts or stops; the release is ignored.
 [[input]]
@@ -1327,6 +1335,62 @@ number = 31
 action = "crossfader"
 fine = 63
 
+# BEAT FX. One effect, Low Cut Echo. FX SELECT is notes 99 and 100 with shift,
+# and stays unbound until there is a second one. Recorded with
+# `dj-host listen`, except ON/OFF on channel 6.
+
+# FX CH SELECT. 1 holds note 16 on channel 5 and 2 holds note 17 on channel 6.
+# The third position holds both at once, which puts the effect on the master.
+[[input]]
+message = "note"
+channel = 5
+number = 16
+action = "fx-target"
+deck = 1
+
+[[input]]
+message = "note"
+channel = 6
+number = 17
+action = "fx-target"
+deck = 2
+
+# ON/OFF. The button sends on channel 6 while the switch is on 2.
+[[input]]
+message = "note"
+channel = 5
+number = 71
+action = "fx"
+
+[[input]]
+message = "note"
+channel = 6
+number = 71
+action = "fx"
+
+# BEAT, the two arrows: a shorter and a longer echo.
+[[input]]
+message = "note"
+channel = 5
+number = 74
+action = "fx-beats"
+sign = -1
+
+[[input]]
+message = "note"
+channel = 5
+number = 75
+action = "fx-beats"
+sign = 1
+
+# LEVEL/DEPTH. Left is the original alone, right the echo alone.
+[[input]]
+message = "cc"
+channel = 5
+number = 2
+fine = 34
+action = "fx-depth"
+
 # Lights. A light is a note sent back to the controller: 127 lights it and 0
 # turns it off. They follow the engine, not the button presses, so a cue set
 # from the screen or a loop that ends on its own shows on the hardware too.
@@ -1958,3 +2022,15 @@ number = 111
 deck = 2
 show = "pad-mode"
 mode = "key-shift"
+
+# BEAT FX ON/OFF, lit while the effect is on. One light, sent on both channels
+# the button uses.
+[[light]]
+channel = 5
+number = 71
+show = "fx"
+
+[[light]]
+channel = 6
+number = 71
+show = "fx"

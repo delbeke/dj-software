@@ -5,6 +5,7 @@
 mod audio;
 mod command;
 mod deck;
+mod echo;
 mod engine;
 mod eq;
 mod grid;
@@ -15,9 +16,10 @@ mod sync;
 pub use audio::{
     decode, decode_streaming, Audio, DecodeError, LoadEpoch, LoadSlot, LoadTicket, CHUNK_FRAMES,
 };
-pub use command::{Command, CueSlot, EqBand, MEMORY_CUES};
+pub use command::{Command, CueSlot, EqBand, FxTarget, MEMORY_CUES};
 pub use deck::Deck;
 pub use dj_protocol::crossover;
+pub use echo::FX_BEATS;
 pub use engine::Engine;
 pub use grid::{matched_tempo, phase_error, BeatGrid, Division, Playhead, Quantize};
 pub use sync::SyncMode;

@@ -218,7 +218,11 @@ export type LiveMessage = {
   /** Half the travel of the tempo faders: 0.08 is ±8%. */
   tempoRange?: number;
   quantize?: Snap;
+  fx?: Effect;
 };
+
+/** Low Cut Echo. `deck` is the channel it is on, null on the whole mix. */
+export type Effect = { on: boolean; depth: number; beats: number; deck: number | null };
 
 export type LoadResult = {
   deck: number;

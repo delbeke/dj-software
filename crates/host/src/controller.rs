@@ -50,7 +50,7 @@ pub(crate) fn attach(
     panel: Arc<Panel>,
 ) -> Result<Controller, HostError> {
     let lights = match connect_output_first(port) {
-        Ok((_, output)) => Some(start_lights(output, map.clone(), Arc::clone(&panel))),
+        Ok((_, output)) => Some((output, map.clone(), Arc::clone(&panel))),
         Err(err) => {
             eprintln!("no lights: {err}");
             None
@@ -107,6 +107,13 @@ pub(crate) fn attach(
             }
         }
     })?;
+    // Only now can the answer to the map's question be heard.
+    let lights = lights.map(|(mut output, map, panel)| {
+        if !map.hello().is_empty() {
+            let _ = output.send(map.hello());
+        }
+        start_lights(output, map, panel)
+    });
     Ok(Controller {
         _input: input,
         lights,
