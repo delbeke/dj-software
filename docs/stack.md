@@ -10,7 +10,7 @@ Not allowed, because they would make the combined program GPL or AGPL:
 
 | Library | Why it is tempting | What we do instead |
 |---|---|---|
-| Rubber Band | High-quality time stretch | Signalsmith Stretch (MIT) |
+| Rubber Band | High-quality time stretch | Our own phase vocoder |
 | Ableton Link | Tempo and phase with other music software | Our own OSC show stream; Link only if Ableton grants a separate licence |
 | libKeyFinder, aubio, Essentia | Key and beat detection | Our own DSP, then permissively licensed models |
 | JUCE (AGPL edition) | Complete audio framework | The Rust libraries below |
@@ -81,8 +81,7 @@ Rust has no garbage collector, so nothing pauses the audio callback, and ownersh
 | Sound devices: WASAPI, optional ASIO, CoreAudio, ALSA/JACK | `cpal` | Apache-2.0 |
 | Decode MP3, FLAC, WAV, AAC, OGG | `symphonia` | MPL-2.0 |
 | Wait-free queues between callback and workers | `rtrb` | MIT / Apache-2.0 |
-| Time stretch for key lock | `signalsmith-stretch` | MIT |
-| Sample-rate conversion | `rubato` | MIT |
+| Time stretch for key lock, sample-rate conversion | Our own, on `rustfft` | MIT / Apache-2.0 |
 | Library database | `rusqlite` (bundled SQLite) | MIT |
 | MIDI | `midir` | MIT |
 | OSC show stream | `rosc` | MIT / Apache-2.0 |
@@ -91,7 +90,7 @@ Rust has no garbage collector, so nothing pauses the audio callback, and ownersh
 | Neural beat grid (later) | `ort` (ONNX Runtime) | MIT / Apache-2.0 |
 | Logging off the audio thread | `tracing` | MIT |
 
-Check `signalsmith-stretch` under load early. openDJ had to patch it so its FFT work is spread across the block ([research/03-pitch-lock.md](research/03-pitch-lock.md)). If we need the same change, we make it in our own fork. The upstream library and wrapper are MIT; openDJ's copy lives in a GPL repository.
+The stretcher is ours because the decks need things a streaming library does not offer: it reads the file around the playhead, so it adds no latency and follows a loop wrap, and it starts a cue on the exact frames of the recording. Its FFT work is the same for every 256 output frames, so there is no block boundary where one buffer pays for many ([research/03-pitch-lock.md](research/03-pitch-lock.md)). Signalsmith Stretch (MIT) is the yardstick to compare it with.
 
 ### Analyser: Python for research, Rust for shipping
 

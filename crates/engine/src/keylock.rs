@@ -1,172 +1,854 @@
 //! Time stretch that keeps the recorded pitch while the tempo fader moves.
 //!
 //! Unity tempo does not come through here: the linear reader already keeps
-//! pitch when the fader is at 1, and it copies the file exactly. This path is
-//! a waveform-similarity overlap-add. It is reset on a seek, and a loop wrap
-//! is just another read, so the stretch state survives the join.
+//! pitch when the fader is at 1, and it copies the file exactly.
+//!
+//! This is a phase vocoder that reads the file at random instead of as a
+//! stream. Every [`HOP`] output frames it cuts a grain from around the point
+//! the playhead is heading for, turns the phase of each part of the spectrum
+//! so it continues the previous grain, and adds it to the output. Three things
+//! keep a mix sounding like the recording:
+//!
+//! - Low, middle, and high frequencies use long, medium, and short grains.
+//!   Bass notes need the length to stay apart, and hi-hats need to be short.
+//! - The phase is turned per spectral peak, not per bin, and by the same
+//!   amount in both channels. A note keeps its shape and its place in the
+//!   stereo picture.
+//! - The parts of the spectrum that an attack brings in are copied from the
+//!   file unturned, at the moment the playhead reaches the attack. A kick is
+//!   the recorded kick, on the beat.
+//!
+//! The grain is built on the output's sample rate. A 44.1 kHz file on a 48 kHz
+//! card is resampled on the way in, so the card's rate does not move the pitch.
 
-const WIN: usize = 1024;
-const HOP: usize = WIN / 2;
-/// How far, in source frames, a new grain may slide to line its phase up.
-const SEARCH: isize = 64;
+use std::f32::consts::PI;
+use std::sync::Arc;
 
-/// Reused grain buffers. Built with the deck, so the callback does not allocate.
-#[derive(Clone)]
+use rustfft::{num_complex::Complex, Fft, FftPlanner};
+
+use crate::sinc::{self, frames_needed, Sinc, HALF};
+
+type C = Complex<f32>;
+
+const ZERO: C = C { re: 0.0, im: 0.0 };
+const ONE: C = C { re: 1.0, im: 0.0 };
+
+/// Output frames between grains.
+const HOP: usize = 256;
+const BANDS: usize = 3;
+/// Grain lengths in output frames, long to short, and the frequency where
+/// each hands over to the next.
+const SIZES: [usize; BANDS] = [4096, 2048, 1024];
+const SPLITS: [f32; BANDS - 1] = [700.0, 4_500.0];
+/// Ratio from a split to each end of its crossing.
+const CROSSING: f32 = 1.2;
+/// The longest grain. The stretcher reads this far ahead of the playhead.
+const SPAN: usize = SIZES[0];
+/// Output frames over which the sound before a reset gives way to the sound
+/// after it.
+const FADE: usize = 192;
+/// Window of the attack detector, and the number of bands it listens in.
+const EAR: usize = 512;
+const EAR_BANDS: usize = 8;
+/// How much of an attack's shift survives from one grain to the next. At 1 a
+/// kick stays closest to the recording. Below 1 the shift fades once the
+/// attack has passed, so the sound after it does not fall behind the playhead.
+const KEEP: f32 = 0.8;
+/// A band this far below the loudest one is not listened to, as a power ratio.
+const MASK: f32 = 1e-4;
+/// Rise in level, summed over the detector's bands, that is worth a look.
+const NOVELTY: f32 = 3.0;
+/// Attacks that can be inside the longest grain at once.
+const ONSETS: usize = 4;
+/// How much louder a bin has to be after an attack than before it to count as
+/// part of the attack.
+const RISE: f32 = 1.4;
+/// Frames over which a grain is split in front of an attack.
+const SPLIT: usize = 64;
+/// The new sound joins the old once the attack is this share of a grain
+/// behind the centre.
+const HOLD: f64 = 0.0;
+/// Output rate the grain lengths and the splits were chosen for. They are the
+/// same number of frames at 44.1 kHz, which is close enough.
+const NOMINAL_RATE: f32 = 48_000.0;
+/// Source frames per output frame the buffers are sized for: a 192 kHz file
+/// on a 44.1 kHz card.
+const MAX_BASE: f64 = 4.4;
+/// The grain's centre may slide towards its place by this much of a hop.
+const CATCH_UP: f64 = 0.06;
+
+/// Grain buffers, reused. Built with the deck, so the callback does not allocate.
 pub struct KeyLock {
-    window: [f32; WIN],
-    /// Windowed second half of the previous grain, waiting for the next one.
-    tail: [[f32; 2]; HOP],
-    /// Unwindowed second half, which the next grain tries to resemble.
-    raw_tail: [[f32; 2]; HOP],
-    overlap: [[f32; 2]; HOP],
+    bands: [Band; BANDS],
+    sinc: Sinc,
+    scratch: Vec<C>,
+    raw: Vec<[f32; 2]>,
+    cut: Vec<[f32; 2]>,
+    /// Sum of the grains so far. The first [`HOP`] frames are finished.
+    sum: Vec<[f32; 2]>,
     hop_at: usize,
-    hop_ready: bool,
     primed: bool,
-    /// Source frame where the current grain started. The reads for that grain
-    /// run ahead of this by the window and the phase search.
-    grain_at: Option<f64>,
+    start: Start,
+    /// What was about to play when the stretcher was reset.
+    tail: Vec<[f32; 2]>,
+    tail_at: usize,
+    /// The sound after the reset starts at full level instead of fading in.
+    hard: bool,
+    /// Source frames from the playhead to the centre of the newest grain.
+    lead: f64,
+    /// Source frames the playhead moved since the newest grain was cut.
+    moved: f64,
+    /// Source frames per output frame at the recorded speed.
+    base: f64,
+    onsets: [Onset; ONSETS],
+    next_onset: usize,
+    ear: Ear,
+}
+
+/// Plans and buffers for the plain copy a reset starts from.
+struct Start {
+    forward: Arc<dyn Fft<f32>>,
+    inverse: Arc<dyn Fft<f32>>,
+    whole: Vec<C>,
+    part: Vec<C>,
+}
+
+/// An attack inside, or just ahead of, the grains being cut.
+#[derive(Clone, Copy)]
+struct Onset {
+    /// Output frames from the centre of the newest grain to the attack in the
+    /// source, at the recorded speed.
+    at: f64,
+    /// Output frames from the centre of the newest grain to the moment the
+    /// attack should be heard.
+    due: f64,
+    live: bool,
+}
+
+impl Onset {
+    const NONE: Self = Self {
+        at: 0.0,
+        due: 0.0,
+        live: false,
+    };
+}
+
+/// One grain length, and the part of the spectrum it is responsible for.
+///
+/// A spectrum holds both channels: the left is the real part of the signal and
+/// the right the imaginary part. Turning bin `k`, and bin `size - k` the other
+/// way, turns both channels alike.
+struct Band {
+    size: usize,
+    window: Vec<f32>,
+    forward: Arc<dyn Fft<f32>>,
+    inverse: Arc<dyn Fft<f32>>,
+    /// Bins this band works on, and how loud it plays each of them.
+    first: usize,
+    last: usize,
+    gain: Vec<f32>,
+    /// Below this bin the turn is taken from the longer grain, so the two
+    /// agree where they overlap.
+    shared: usize,
+    /// How much of each frame after a reset the coming grains leave uncovered.
+    uncovered: Vec<f32>,
+    /// The next grain is the first after a reset, and is played as it is.
+    fresh: bool,
+    /// The attack that splits the grain, as a slot of `rise`. The sound
+    /// before it carries on, and the sound it brings in starts anew.
+    split: Option<usize>,
+    /// The grain up to the split.
+    now: Vec<C>,
+    /// The grain from the split on.
+    new: Vec<C>,
+    /// The source one hop before `now`, at the recorded speed.
+    earlier: Vec<C>,
+    /// The previous `now` and `new` as they were played.
+    played: Vec<C>,
+    played_new: Vec<C>,
+    turn: Vec<C>,
+    turn_new: Vec<C>,
+    power: Vec<f32>,
+    /// Per attack, how much louder each bin is after it than before it.
+    rise: [Vec<f32>; ONSETS],
+}
+
+/// Listens just ahead of the longest grain for an attack.
+struct Ear {
+    fft: Arc<dyn Fft<f32>>,
+    window: Vec<f32>,
+    work: Vec<C>,
+    edges: [usize; EAR_BANDS + 1],
+    level: [f32; EAR_BANDS],
+    /// Loudest band, fading.
+    masked: f32,
+    /// Rise in level at the last two grains, the older one first.
+    novelty: [f32; 2],
 }
 
 impl KeyLock {
     pub fn new() -> Self {
-        let mut window = [0.0; WIN];
-        for (index, sample) in window.iter_mut().enumerate() {
-            let phase = 2.0 * std::f64::consts::PI * index as f64 / WIN as f64;
-            *sample = (0.5 - 0.5 * phase.cos()) as f32;
-        }
+        let mut planner = FftPlanner::new();
+        let rate = NOMINAL_RATE;
+        let bands: [Band; BANDS] =
+            std::array::from_fn(|index| Band::new(index, rate, &mut planner));
+        let start = Start {
+            forward: planner.plan_fft_forward(2 * SPAN),
+            inverse: planner.plan_fft_inverse(2 * SPAN),
+            whole: vec![ZERO; 2 * SPAN],
+            part: vec![ZERO; 2 * SPAN],
+        };
+        let ear = Ear::new(rate, &mut planner);
+        let longest = bands
+            .iter()
+            .flat_map(|band| [&band.forward, &band.inverse])
+            .chain([&start.forward, &start.inverse, &ear.fft])
+            .map(|fft| fft.get_inplace_scratch_len())
+            .max()
+            .unwrap_or(0);
         Self {
-            window,
-            tail: [[0.0; 2]; HOP],
-            raw_tail: [[0.0; 2]; HOP],
-            overlap: [[0.0; 2]; HOP],
-            hop_at: 0,
-            hop_ready: false,
+            bands,
+            sinc: Sinc::new(),
+            scratch: vec![ZERO; longest],
+            raw: vec![[0.0; 2]; frames_needed(2 * SPAN, MAX_BASE)],
+            cut: vec![[0.0; 2]; 2 * SPAN],
+            sum: vec![[0.0; 2]; SPAN],
+            hop_at: HOP,
             primed: false,
-            grain_at: None,
+            start,
+            tail: vec![[0.0; 2]; FADE],
+            tail_at: FADE,
+            hard: false,
+            lead: 0.0,
+            moved: 0.0,
+            base: 1.0,
+            onsets: [Onset::NONE; ONSETS],
+            next_onset: 0,
+            ear,
         }
     }
 
+    /// Start again from the playhead at the next render. What was about to
+    /// play fades into it, so a loop edit does not click.
     pub fn reset(&mut self) {
-        self.tail = [[0.0; 2]; HOP];
-        self.raw_tail = [[0.0; 2]; HOP];
-        self.overlap = [[0.0; 2]; HOP];
-        self.hop_at = 0;
-        self.hop_ready = false;
+        if self.primed {
+            self.tail
+                .copy_from_slice(&self.sum[self.hop_at..self.hop_at + FADE]);
+            self.tail_at = 0;
+            self.hard = false;
+        }
         self.primed = false;
-        self.grain_at = None;
     }
 
-    /// Furthest source frame the current grain may have read, including the
-    /// phase-search window. Empty before the first grain and after a reset.
-    /// A loop edit still past this point has not entered the grain.
-    pub fn fed_through(&self) -> Option<f64> {
-        self.grain_at
-            .map(|at| at + (SEARCH as f64) + (WIN as f64) - 1.0)
+    /// Start again somewhere else in the track. The landing is heard at full
+    /// level at once, so a cue on a kick keeps its attack, and the old sound
+    /// fades out under it.
+    pub fn jump(&mut self) {
+        self.reset();
+        self.hard = true;
+    }
+
+    /// Forget everything, including the sound that would fade out.
+    pub fn clear(&mut self) {
+        self.primed = false;
+        self.tail_at = FADE;
+    }
+
+    /// How far past the playhead the sound is already decided, in source
+    /// frames. Empty before the first grain and after a reset.
+    pub fn reach(&self) -> Option<f64> {
+        self.primed
+            .then_some(self.lead - self.moved + self.base * (SPAN / 2) as f64)
     }
 
     /// Write `output` at the original pitch. `start` is the source frame of
-    /// the first sample, and `step` is how far the playhead moves per output
-    /// frame. Returns where the playhead ends, before any loop wrap.
+    /// the first sample, `step` is how far the playhead moves per output
+    /// frame, and `base` is how far it would move at the recorded speed.
+    /// Returns where the playhead ends, before any loop wrap.
     ///
-    /// Each grain is read from the deck's playhead at the frame it starts, so
-    /// the stretcher has no read head of its own to drift or to miss a loop wrap.
+    /// Each grain is placed from the deck's playhead, so the stretcher has no
+    /// read head of its own to drift or to miss a loop wrap. `read` is asked
+    /// for whole source frames, a run of them at a time.
     pub fn render(
         &mut self,
         output: &mut [[f32; 2]],
         start: f64,
         step: f64,
-        mut read_at: impl FnMut(f64) -> [f32; 2],
+        base: f64,
+        mut read: impl FnMut(f64) -> [f32; 2],
     ) -> f64 {
-        for (index, frame) in output.iter_mut().enumerate() {
-            if !self.hop_ready {
-                self.build_hop(start + step * index as f64, &mut read_at);
-            }
-            *frame = self.overlap[self.hop_at];
-            self.hop_at += 1;
-            if self.hop_at >= HOP {
-                self.hop_ready = false;
-            }
+        let base = base.min(MAX_BASE);
+        if (base - self.base).abs() > 1e-9 {
+            self.reset();
+            self.base = base;
         }
+        for (index, frame) in output.iter_mut().enumerate() {
+            let at = start + step * index as f64;
+            if !self.primed {
+                self.prime(at, &mut read);
+            }
+            if self.hop_at >= HOP {
+                self.grain(at, step, &mut read);
+            }
+            *frame = self.sum[self.hop_at];
+            self.hop_at += 1;
+            self.moved += step;
+        }
+        self.fade_tail(output);
         start + step * output.len() as f64
     }
 
-    fn build_hop(&mut self, at: f64, read_at: &mut impl FnMut(f64) -> [f32; 2]) {
-        self.grain_at = Some(at);
-        let offset = if self.primed {
-            self.search(at, read_at)
-        } else {
-            0.0
-        };
-        let mut raw = [[0.0; 2]; WIN];
-        for (index, sample) in raw.iter_mut().enumerate() {
-            *sample = read_at(at + offset + index as f64);
-        }
-        for index in 0..HOP {
-            let windowed = [
-                raw[index][0] * self.window[index],
-                raw[index][1] * self.window[index],
-            ];
-            // The first grain after a reset is heard unwindowed. Hann windows
-            // at half overlap sum to one, so this is what a previous grain's
-            // tail would have added up to, and the deck starts at full level
-            // instead of fading in from silence.
-            self.overlap[index] = if self.primed {
-                [
-                    self.tail[index][0] + windowed[0],
-                    self.tail[index][1] + windowed[1],
-                ]
-            } else {
-                raw[index]
+    /// Fade what a reset cut off into `output`.
+    pub fn fade_tail(&mut self, output: &mut [[f32; 2]]) {
+        for frame in output {
+            let Some(old) = self.tail.get(self.tail_at) else {
+                return;
             };
-            let second = index + HOP;
-            self.tail[index] = [
-                raw[second][0] * self.window[second],
-                raw[second][1] * self.window[second],
-            ];
-            self.raw_tail[index] = raw[second];
+            self.tail_at += 1;
+            let along = self.tail_at as f32 / (FADE + 1) as f32;
+            let keep = if self.hard { 1.0 } else { along };
+            frame[0] = frame[0] * keep + old[0] * (1.0 - along);
+            frame[1] = frame[1] * keep + old[1] * (1.0 - along);
         }
-        self.hop_at = 0;
-        self.hop_ready = true;
+    }
+
+    /// Cut `len` output-rate frames from the source, starting at `from`.
+    fn read_cut(&mut self, from: f64, len: usize, read: &mut impl FnMut(f64) -> [f32; 2]) {
+        self.sinc.tune(self.base);
+        let first = from.floor();
+        let needed = frames_needed(len, self.base);
+        for (index, frame) in self.raw[..needed].iter_mut().enumerate() {
+            *frame = read(first - (HALF as f64 - 1.0) + index as f64);
+        }
+        for (index, frame) in self.cut[..len].iter_mut().enumerate() {
+            let at = from - first + index as f64 * self.base;
+            *frame = self.sinc.at(&self.raw[..needed], at);
+        }
+    }
+
+    /// [`Self::read_cut`] with straight lines between the frames. It is much
+    /// cheaper, and good enough to look for attacks in.
+    fn read_rough(&mut self, from: f64, len: usize, read: &mut impl FnMut(f64) -> [f32; 2]) {
+        let first = from.floor();
+        let needed = frames_needed(len, self.base);
+        for (index, frame) in self.raw[..needed].iter_mut().enumerate() {
+            *frame = read(first + index as f64);
+        }
+        for (index, frame) in self.cut[..len].iter_mut().enumerate() {
+            let at = from - first + index as f64 * self.base;
+            let whole = at as usize;
+            let along = (at - whole as f64) as f32;
+            let (a, b) = (self.raw[whole], self.raw[whole + 1]);
+            *frame = [a[0] + (b[0] - a[0]) * along, a[1] + (b[1] - a[1]) * along];
+        }
+    }
+
+    /// Fill the sum with a plain copy of the file from `at`, as if grains had
+    /// been playing at the recorded speed until now. The deck then starts at
+    /// full level on the very frames of the file, and the grains take over.
+    fn prime(&mut self, at: f64, read: &mut impl FnMut(f64) -> [f32; 2]) {
+        let half = SPAN / 2;
+        let size = 2 * SPAN;
+        self.read_cut(at - self.base * half as f64, size, read);
+        for (index, (slot, frame)) in self.start.whole.iter_mut().zip(&self.cut).enumerate() {
+            let edge = index.min(size - 1 - index).min(half) as f32 / half as f32;
+            let gain = 0.5 - 0.5 * (PI * edge).cos();
+            *slot = C::new(frame[0] * gain, frame[1] * gain);
+        }
+        self.start
+            .forward
+            .process_with_scratch(&mut self.start.whole, &mut self.scratch);
+        self.sum.fill([0.0; 2]);
+        for band in &self.bands {
+            let ratio = size / band.size;
+            for (index, slot) in self.start.part.iter_mut().enumerate() {
+                let mirrored = index.min(size - index);
+                let low = band.gain[mirrored / ratio];
+                let high = band.gain[(mirrored / ratio + 1).min(band.size / 2)];
+                let along = (mirrored % ratio) as f32 / ratio as f32;
+                let gain = low + (high - low) * along;
+                *slot = self.start.whole[index] * (gain / size as f32);
+            }
+            self.start
+                .inverse
+                .process_with_scratch(&mut self.start.part, &mut self.scratch);
+            for (index, frame) in self.sum.iter_mut().enumerate() {
+                let sample = self.start.part[index + half] * band.uncovered[index];
+                frame[0] += sample.re;
+                frame[1] += sample.im;
+            }
+        }
+        self.lead = self.base * half as f64;
+        self.moved = 0.0;
+        self.onsets = [Onset::NONE; ONSETS];
+        self.ear.deafen();
+        self.hop_at = HOP;
+        for band in &mut self.bands {
+            band.fresh = true;
+            band.split = None;
+        }
         self.primed = true;
     }
 
-    /// Slide the grain so its start resembles the previous grain's end.
-    fn search(&self, at: f64, read_at: &mut impl FnMut(f64) -> [f32; 2]) -> f64 {
-        let mut best = 0isize;
-        let mut best_score = f64::MIN;
-        let mut offset = -SEARCH;
-        while offset <= SEARCH {
-            let score = self.similarity(at, offset, read_at);
-            if score > best_score {
-                best_score = score;
-                best = offset;
-            }
-            offset += 4;
+    /// Cut one grain, turn it, and add it to the sum.
+    fn grain(&mut self, at: f64, step: f64, read: &mut impl FnMut(f64) -> [f32; 2]) {
+        let half = (SPAN / 2) as f64;
+        let before = self.lead;
+        if !self.bands[0].fresh {
+            self.sum.copy_within(HOP.., 0);
+            self.sum[SPAN - HOP..].fill([0.0; 2]);
+            // Aim for the point the playhead reaches when the grain's centre
+            // is heard. Slide there instead of jumping, so a moved fader or a
+            // fresh start never skips or repeats a piece of the track.
+            let limit = CATCH_UP * HOP as f64 * self.base;
+            self.lead += (step * half - self.lead).clamp(-limit, limit);
         }
-        let coarse = best;
-        let mut offset = coarse - 3;
-        while offset <= coarse + 3 {
-            if offset != coarse && (-SEARCH..=SEARCH).contains(&offset) {
-                let score = self.similarity(at, offset, read_at);
-                if score > best_score {
-                    best_score = score;
-                    best = offset;
-                }
-            }
-            offset += 1;
+        self.hop_at = 0;
+        let centre = at + self.lead;
+        let travelled = (self.moved + self.lead - before) / self.base;
+        self.moved = 0.0;
+        for onset in &mut self.onsets {
+            onset.at -= travelled;
+            onset.due -= HOP as f64;
+            onset.live &= onset.at > -half;
         }
-        best as f64
+        self.listen(at, centre, step, read);
+
+        // On the resampler's grid, or on whole frames when the rates match,
+        // the read is exact. The grain moves by a fraction of a frame.
+        let grid = if self.base == 1.0 { 1.0 } else { sinc::GRID };
+        let snapped = (centre * grid).round() / grid;
+        let from = snapped - self.base * (SPAN / 2 + HOP) as f64;
+        self.read_cut(from, SPAN + HOP, read);
+        // Share of the time by which this tempo is off the recorded one.
+        let drift = (1.0 - step / self.base).abs().min(1.0) as f32;
+        for index in 0..BANDS {
+            let (longer, rest) = self.bands.split_at_mut(index);
+            rest[0].play(
+                longer.last(),
+                &self.cut[..SPAN + HOP],
+                &self.onsets,
+                drift,
+                &mut self.scratch,
+                &mut self.sum,
+            );
+        }
     }
 
-    fn similarity(&self, at: f64, offset: isize, read_at: &mut impl FnMut(f64) -> [f32; 2]) -> f64 {
-        let mut score = 0.0f64;
-        for (index, tail) in self.raw_tail.iter().enumerate() {
-            let sample = read_at(at + offset as f64 + index as f64);
-            score += sample[0] as f64 * tail[0] as f64;
-            score += sample[1] as f64 * tail[1] as f64;
+    /// Look for an attack just past the longest grain, and when there is one,
+    /// find out which parts of the spectrum it brings in.
+    fn listen(&mut self, at: f64, centre: f64, step: f64, read: &mut impl FnMut(f64) -> [f32; 2]) {
+        // The ear hears an attack one hop late, so the block starts one hop
+        // before its window. All of it is still outside the grain.
+        let ahead = SPAN / 2;
+        let from = centre + self.base * ahead as f64;
+        self.read_rough(from, HOP + EAR, read);
+        if !self.ear.hears(&self.cut[HOP..HOP + EAR], &mut self.scratch) {
+            return;
         }
-        score
+        let found = ahead + attack(&self.cut[..HOP + EAR]);
+        let from = centre + self.base * (found as f64 - SPAN as f64);
+        self.read_rough(from, 2 * SPAN, read);
+        let slot = self.next_onset;
+        self.next_onset = (slot + 1) % ONSETS;
+        for band in &mut self.bands {
+            band.compare(slot, &self.cut, &mut self.scratch);
+        }
+        let from_playhead = centre - at + found as f64 * self.base;
+        self.onsets[slot] = Onset {
+            at: found as f64,
+            due: from_playhead / step - (SPAN / 2) as f64,
+            live: true,
+        };
     }
+}
+
+impl Band {
+    fn new(index: usize, rate: f32, planner: &mut FftPlanner<f32>) -> Self {
+        let size = SIZES[index];
+        let window = hann(size);
+        let hz = |bin: usize| bin as f32 * rate / size as f32;
+        let gain: Vec<f32> = (0..=size / 2)
+            .map(|bin| {
+                let low = match index.checked_sub(1) {
+                    Some(split) => crossing(hz(bin), SPLITS[split]),
+                    None => 1.0,
+                };
+                let high = SPLITS
+                    .get(index)
+                    .map_or(0.0, |split| crossing(hz(bin), *split));
+                low - high
+            })
+            .collect();
+        let shared = index.checked_sub(1).map_or(0, |split| {
+            let top = SPLITS[split] * CROSSING;
+            ((top * size as f32 / rate).ceil() as usize).min(size / 2)
+        });
+        Self {
+            size,
+            forward: planner.plan_fft_forward(size),
+            inverse: planner.plan_fft_inverse(size),
+            first: gain.iter().position(|gain| *gain > 0.0).unwrap_or(0),
+            last: gain.iter().rposition(|gain| *gain > 0.0).unwrap_or(0),
+            gain,
+            shared,
+            uncovered: uncovered(&window),
+            window,
+            fresh: true,
+            split: None,
+            now: vec![ZERO; size],
+            new: vec![ZERO; size],
+            earlier: vec![ZERO; size],
+            played: vec![ZERO; size],
+            played_new: vec![ZERO; size],
+            turn: vec![ONE; size / 2 + 1],
+            turn_new: vec![ONE; size / 2 + 1],
+            power: vec![0.0; size / 2 + 1],
+            rise: std::array::from_fn(|_| vec![0.0; size / 2 + 1]),
+        }
+    }
+
+    /// The bins to turn. Bin 0 and the top bin have no phase to turn.
+    fn bins(&self) -> std::ops::RangeInclusive<usize> {
+        self.first.max(1)..=self.last.min(self.size / 2 - 1)
+    }
+
+    /// `cut` is the longest grain with one hop of source before it.
+    fn play(
+        &mut self,
+        longer: Option<&Band>,
+        cut: &[[f32; 2]],
+        onsets: &[Onset; ONSETS],
+        drift: f32,
+        scratch: &mut [C],
+        sum: &mut [[f32; 2]],
+    ) {
+        let size = self.size;
+        let inset = (SPAN - size) / 2;
+        self.choose_split(onsets);
+        let edge = self
+            .split
+            .map(|slot| (onsets[slot].at + (size / 2) as f64).round() as usize);
+
+        let (forward, window) = (&*self.forward, &self.window);
+        let grain = &cut[HOP + inset..][..size];
+        transform(forward, window, grain, &mut self.now, scratch);
+        if let Some(edge) = edge {
+            self.new.copy_from_slice(&self.now);
+            transform_before(forward, window, grain, edge, &mut self.now, scratch);
+            for (new, old) in self.new.iter_mut().zip(&self.now) {
+                *new -= old;
+            }
+        }
+        if self.fresh {
+            self.fresh = false;
+            self.turn.fill(ONE);
+        } else {
+            let grain = &cut[inset..][..size];
+            let edge = edge.map_or(usize::MAX, |edge| edge + HOP);
+            transform_before(forward, window, grain, edge, &mut self.earlier, scratch);
+            self.follow(drift);
+        }
+        if let Some(slot) = self.split {
+            self.copy_attack(slot, onsets[slot]);
+        }
+        if let Some(longer) = longer {
+            let ratio = longer.size / size;
+            let same = longer.split == self.split;
+            for bin in self.first..self.shared {
+                self.turn[bin] = longer.turn[bin * ratio];
+                self.turn_new[bin] = if same {
+                    longer.turn_new[bin * ratio]
+                } else {
+                    self.turn[bin]
+                };
+            }
+        }
+
+        // `earlier` is done with, so it carries the grain that is heard.
+        self.earlier.fill(ZERO);
+        for bin in self.bins() {
+            let mirror = size - bin;
+            let turn = self.turn[bin];
+            self.played[bin] = self.now[bin] * turn;
+            self.played[mirror] = self.now[mirror] * turn.conj();
+            let (mut low, mut high) = (self.played[bin], self.played[mirror]);
+            if edge.is_some() {
+                let turn = self.turn_new[bin];
+                self.played_new[bin] = self.new[bin] * turn;
+                self.played_new[mirror] = self.new[mirror] * turn.conj();
+                low += self.played_new[bin];
+                high += self.played_new[mirror];
+            }
+            self.earlier[bin] = low * self.gain[bin];
+            self.earlier[mirror] = high * self.gain[bin];
+        }
+        for bin in [0, size / 2] {
+            let new = if edge.is_some() { self.new[bin] } else { ZERO };
+            self.earlier[bin] = (self.now[bin] + new) * self.gain[bin];
+        }
+        self.inverse
+            .process_with_scratch(&mut self.earlier, scratch);
+        let scale = overlap(size) / size as f32;
+        let heard = self.earlier.iter().zip(&self.window);
+        for (frame, (sample, w)) in sum[inset..].iter_mut().zip(heard) {
+            frame[0] += sample.re * w * scale;
+            frame[1] += sample.im * w * scale;
+        }
+    }
+
+    /// Split at the newest attack that is inside the grain. The sound of the
+    /// previous one is then part of what carries on.
+    fn choose_split(&mut self, onsets: &[Onset; ONSETS]) {
+        let size = self.size as f64;
+        let inside =
+            |onset: &Onset| onset.live && onset.at < size / 2.0 && onset.at >= -HOLD * size;
+        let split = (0..ONSETS)
+            .filter(|slot| inside(&onsets[*slot]))
+            .max_by(|a, b| onsets[*a].at.total_cmp(&onsets[*b].at));
+        if split != self.split {
+            if self.split.is_some() {
+                for (played, new) in self.played.iter_mut().zip(&self.played_new) {
+                    *played += new;
+                }
+            }
+            self.split = split;
+        }
+    }
+
+    /// Turn each peak, and the bins around it, so the source one hop earlier
+    /// would have matched the grain that was played then. At the recorded
+    /// speed the source moves one hop as well, so the peak carries on.
+    fn follow(&mut self, drift: f32) {
+        let size = self.size;
+        // An attack crosses half a grain, and drifts this far on the way if
+        // it is followed from the first frame. Half of that is enough.
+        let widest = PI * 0.5 * drift;
+        let (first, last) = self.bins().into_inner();
+        for bin in first..=last {
+            self.power[bin] = self.now[bin].norm_sqr() + self.now[size - bin].norm_sqr();
+        }
+        let power = &self.power;
+        let is_peak = |bin: usize| {
+            let here = power[bin];
+            (bin.saturating_sub(2).max(first)..bin).all(|other| power[other] < here)
+                && (bin + 1..=(bin + 2).min(last)).all(|other| power[other] <= here)
+        };
+        let mut from = first;
+        let mut peak = (first..=last).find(|bin| is_peak(*bin));
+        while from <= last {
+            let next = peak.and_then(|peak| (peak + 1..=last).find(|bin| is_peak(*bin)));
+            // The region ends at the quietest bin between the two peaks.
+            let until = match peak.zip(next) {
+                Some((peak, next)) => (peak + 1..next)
+                    .min_by(|a, b| power[*a].total_cmp(&power[*b]))
+                    .unwrap_or(next),
+                None => last + 1,
+            };
+            // A steady tone is off by one angle across its region. An attack
+            // is off by a moment in time, which is an angle that grows with
+            // the bin. Fit both, so neither is smeared.
+            let mut slope = ZERO;
+            let mut last = ZERO;
+            for bin in from..until {
+                let off = self.played[bin] * self.earlier[bin].conj()
+                    + self.played[size - bin].conj() * self.earlier[size - bin];
+                self.turn[bin] = off;
+                slope += off * last.conj();
+                last = off;
+            }
+            let per_bin = (slope.arg() * KEEP).clamp(-widest, widest);
+            let step = C::from_polar(1.0, per_bin);
+            let mut along = ONE;
+            let mut total = ZERO;
+            for off in &self.turn[from..until] {
+                total += off * along.conj();
+                along *= step;
+            }
+            let length = total.norm();
+            let mut turn = if length > 1e-12 { total / length } else { ONE };
+            for slot in &mut self.turn[from..until] {
+                *slot = turn;
+                turn *= step;
+            }
+            from = until;
+            peak = next;
+        }
+    }
+
+    /// What the attack brings in is copied from the file, only shifted to
+    /// the moment it is due. Every grain that holds the attack then agrees
+    /// about it, which is what keeps it sharp. A note that was sounding
+    /// already carries on as it was.
+    fn copy_attack(&mut self, slot: usize, onset: Onset) {
+        let shift = onset.due - onset.at;
+        let per_bin = -2.0 * std::f64::consts::PI * shift / self.size as f64;
+        for bin in self.bins() {
+            self.turn_new[bin] = if self.rise[slot][bin] > RISE {
+                let angle = (per_bin * bin as f64) as f32;
+                C::new(angle.cos(), angle.sin())
+            } else {
+                self.turn[bin]
+            };
+        }
+    }
+
+    /// Compare the sound after the middle of `cut` with the sound before it.
+    fn compare(&mut self, slot: usize, cut: &[[f32; 2]], scratch: &mut [C]) {
+        let size = self.size;
+        let forward = &*self.forward;
+        let old = &cut[SPAN - size..SPAN];
+        transform(forward, &self.window, old, &mut self.earlier, scratch);
+        let new = &cut[SPAN..][..size];
+        transform(forward, &self.window, new, &mut self.now, scratch);
+        let around = |spectrum: &[C], bin: usize| {
+            (bin - 1..=bin + 1)
+                .map(|bin| spectrum[bin].norm_sqr() + spectrum[(size - bin) % size].norm_sqr())
+                .sum::<f32>()
+        };
+        // About -90 dB, so noise in a silence does not count as a sound.
+        let floor = (size as f32 * 1e-5).powi(2);
+        for bin in self.bins() {
+            let ratio = (around(&self.now, bin) + floor) / (around(&self.earlier, bin) + floor);
+            self.rise[slot][bin] = ratio.sqrt();
+        }
+    }
+}
+
+impl Ear {
+    fn new(rate: f32, planner: &mut FftPlanner<f32>) -> Self {
+        let edges = [
+            0.0, 90.0, 190.0, 400.0, 1_000.0, 2_500.0, 5_000.0, 9_000.0, 16_000.0,
+        ];
+        Self {
+            fft: planner.plan_fft_forward(EAR),
+            window: hann(EAR),
+            work: vec![ZERO; EAR],
+            edges: edges.map(|hz: f32| ((hz * EAR as f32 / rate).round() as usize).min(EAR / 2)),
+            level: [f32::MAX; EAR_BANDS],
+            masked: 0.0,
+            novelty: [0.0; 2],
+        }
+    }
+
+    fn deafen(&mut self) {
+        self.level = [f32::MAX; EAR_BANDS];
+        self.novelty = [0.0; 2];
+    }
+
+    /// True one hop after a peak in how fast the level rises.
+    fn hears(&mut self, frames: &[[f32; 2]], scratch: &mut [C]) -> bool {
+        transform(&*self.fft, &self.window, frames, &mut self.work, scratch);
+        let mut energy = [0.0f32; EAR_BANDS];
+        for (band, energy) in energy.iter_mut().enumerate() {
+            *energy = (self.edges[band]..self.edges[band + 1])
+                .map(|bin| self.work[bin].norm_sqr() + self.work[(EAR - bin) % EAR].norm_sqr())
+                .sum();
+        }
+        // What is far below the rest of the mix is masked by it. That hides
+        // the ripple of a decaying bass note in the empty bands above it.
+        let loudest = energy.iter().copied().fold(0.0, f32::max);
+        self.masked = loudest.max(self.masked * 0.7);
+        let floor = (EAR as f32 * 3e-4).powi(2) + self.masked * MASK;
+        let mut novelty = 0.0;
+        for (energy, old) in energy.iter().zip(&mut self.level) {
+            let level = (energy + floor).ln();
+            novelty += (level - *old).max(0.0);
+            *old = level;
+        }
+        let [older, last] = self.novelty;
+        self.novelty = [last, novelty];
+        last > NOVELTY && last >= older && last > novelty
+    }
+}
+
+fn transform(
+    fft: &dyn Fft<f32>,
+    window: &[f32],
+    frames: &[[f32; 2]],
+    into: &mut [C],
+    scratch: &mut [C],
+) {
+    for ((slot, frame), w) in into.iter_mut().zip(frames).zip(window) {
+        *slot = C::new(frame[0] * w, frame[1] * w);
+    }
+    fft.process_with_scratch(into, scratch);
+}
+
+/// [`transform`] of the frames before `edge`.
+fn transform_before(
+    fft: &dyn Fft<f32>,
+    window: &[f32],
+    frames: &[[f32; 2]],
+    edge: usize,
+    into: &mut [C],
+    scratch: &mut [C],
+) {
+    for (index, ((slot, frame), w)) in into.iter_mut().zip(frames).zip(window).enumerate() {
+        let w = match edge.saturating_sub(index) {
+            0 => 0.0,
+            left if left >= SPLIT => *w,
+            left => w * left as f32 / SPLIT as f32,
+        };
+        *slot = C::new(frame[0] * w, frame[1] * w);
+    }
+    fft.process_with_scratch(into, scratch);
+}
+
+/// The frame where the level jumps the most, in steps of 32.
+fn attack(frames: &[[f32; 2]]) -> usize {
+    const STEP: usize = 32;
+    let mut energy = [1e-6f32; (HOP + EAR) / STEP];
+    let mut last = frames[0];
+    for (slot, block) in energy.iter_mut().zip(frames.chunks_exact(STEP)) {
+        for frame in block {
+            for channel in 0..2 {
+                // Mostly the difference, so a hi-hat over a bass note counts.
+                let edge = frame[channel] - last[channel];
+                *slot += edge * edge + 0.002 * frame[channel] * frame[channel];
+            }
+            last = *frame;
+        }
+    }
+    let mut best = (0.0, 0);
+    for index in 2..energy.len() - 1 {
+        let ratio = (energy[index] + energy[index + 1]) / (energy[index - 1] + energy[index - 2]);
+        if ratio > best.0 {
+            best = (ratio, index);
+        }
+    }
+    best.1 * STEP
+}
+
+/// Scale that makes the squared windows of overlapping grains add to one.
+fn overlap(size: usize) -> f32 {
+    HOP as f32 / (size as f32 * 0.375)
+}
+
+/// How much of each frame after a reset the coming grains do not cover yet.
+fn uncovered(window: &[f32]) -> Vec<f32> {
+    let inset = (SPAN - window.len()) / 2;
+    (0..SPAN)
+        .map(|index| {
+            let covered: f32 = (0..=index / HOP)
+                .filter_map(|grain| window.get((index - grain * HOP).checked_sub(inset)?))
+                .map(|w| w * w)
+                .sum();
+            1.0 - covered * overlap(window.len())
+        })
+        .collect()
+}
+
+/// 0 below the split, 1 above it, and a smooth crossing on a log scale.
+fn crossing(hz: f32, split: f32) -> f32 {
+    let along = (hz.max(1.0) / split * CROSSING).ln() / (2.0 * CROSSING.ln());
+    0.5 - 0.5 * (PI * along.clamp(0.0, 1.0)).cos()
+}
+
+fn hann(size: usize) -> Vec<f32> {
+    (0..size)
+        .map(|index| 0.5 - 0.5 * (2.0 * PI * index as f32 / size as f32).cos())
+        .collect()
 }
 
 impl std::fmt::Debug for KeyLock {
