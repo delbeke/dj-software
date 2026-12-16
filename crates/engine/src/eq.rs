@@ -17,6 +17,11 @@
 //! becomes a low-pass and the cutoff falls. Toward 1 it becomes a high-pass
 //! and the cutoff rises. It is a second-order Butterworth, so a sine past
 //! the cutoff falls and does not peak.
+//!
+//! The filter follows the knob over [`GLIDE_SECONDS`] too. Its position glides,
+//! the cutoff moves with it, and the dry/wet mix fades over the same time. A turn from
+//! one side to the other stops at the centre first, where only the file is
+//! heard, so the low-pass can be swapped for the high-pass there.
 
 use crate::command::EqBand;
 use crate::crossover::{HIGH_HZ, LOW_HZ};
@@ -27,8 +32,16 @@ use crate::crossover::{HIGH_HZ, LOW_HZ};
 const FILTER_FADE: f32 = 0.04;
 
 /// How long a band gain takes to reach the knob, and how long the isolator
-/// takes to fade in when the EQ leaves flat and out when it returns.
+/// takes to fade in when the EQ leaves flat and out when it returns. The filter
+/// takes as long to reach its knob, on each side of the centre.
 const GLIDE_SECONDS: f32 = 0.01;
+
+/// The knob position where the filter is out of the path.
+const FILTER_CENTRE: f32 = 0.5;
+
+/// While the filter glides its cutoff is worked out once per this many frames.
+/// The coefficients move in a straight line in between.
+const FILTER_STRETCH: usize = 32;
 
 /// Low-pass cutoff at the centre side of the sweep, and at a fully closed knob.
 const LP_OPEN_HZ: f32 = 20_000.0;
@@ -55,6 +68,27 @@ impl Coeffs {
             a1: 0.0,
             a2: 0.0,
         }
+    }
+
+    /// The step that reaches `end` from here in `frames`. Every point on a line
+    /// between two stable filters is a stable filter.
+    fn step_to(self, end: Self, frames: usize) -> Self {
+        let share = 1.0 / frames as f32;
+        Self {
+            b0: (end.b0 - self.b0) * share,
+            b1: (end.b1 - self.b1) * share,
+            b2: (end.b2 - self.b2) * share,
+            a1: (end.a1 - self.a1) * share,
+            a2: (end.a2 - self.a2) * share,
+        }
+    }
+
+    fn add(&mut self, step: Self) {
+        self.b0 += step.b0;
+        self.b1 += step.b1;
+        self.b2 += step.b2;
+        self.a1 += step.a1;
+        self.a2 += step.a2;
     }
 }
 
@@ -170,14 +204,6 @@ impl Channel {
         self.align.set(allpass(HIGH_HZ, rate));
     }
 
-    fn design_filter(&mut self, slope: Slope, cutoff: f32, rate: f32) {
-        let coeffs = match slope {
-            Slope::Lowpass => lowpass(cutoff, rate),
-            Slope::Highpass => highpass(cutoff, rate),
-        };
-        self.filter.set(coeffs);
-    }
-
     fn isolate(&mut self, x: f32, low: f32, mid: f32, high: f32) -> f32 {
         let (low_band, rest) = self.low.process(x);
         let (mid_band, high_band) = self.high.process(rest);
@@ -225,6 +251,15 @@ impl Glide {
         }
     }
 
+    /// Where the glide is `frames` from now.
+    fn after(&self, frames: u32) -> f32 {
+        if frames >= self.left {
+            self.target
+        } else {
+            self.now + self.step * frames as f32
+        }
+    }
+
     pub(crate) fn next(&mut self) -> f32 {
         if self.left > 0 {
             self.left -= 1;
@@ -256,7 +291,11 @@ pub(crate) struct Tone {
     /// Nothing has been heard since the load, so the knobs apply at once.
     fresh: bool,
     filter: f32,
-    filter_ready: bool,
+    /// The filter position as heard, following `filter`.
+    sweep: Glide,
+    /// How much of the filter is heard. It always arrives with `sweep` or
+    /// before it, so a sweep that rests at the centre is dry.
+    wet: Glide,
 }
 
 impl Tone {
@@ -271,8 +310,9 @@ impl Tone {
             heard: [Glide::at(1.0); 3],
             isolator: Glide::at(0.0),
             fresh: true,
-            filter: 0.5,
-            filter_ready: false,
+            filter: FILTER_CENTRE,
+            sweep: Glide::at(FILTER_CENTRE),
+            wet: Glide::at(0.0),
         }
     }
 
@@ -282,7 +322,6 @@ impl Tone {
         self.right.reset();
         self.rate = 0;
         self.fresh = true;
-        self.filter_ready = false;
     }
 
     pub(crate) fn set_eq(&mut self, band: EqBand, gain: f32) {
@@ -309,11 +348,7 @@ impl Tone {
         if !position.is_finite() {
             return;
         }
-        let position = position.clamp(0.0, 1.0);
-        if position != self.filter {
-            self.filter = position;
-            self.filter_ready = false;
-        }
+        self.filter = position.clamp(0.0, 1.0);
     }
 
     pub(crate) fn filter(&self) -> f32 {
@@ -343,22 +378,14 @@ impl Tone {
         if rate == 0 || output.is_empty() {
             return;
         }
-        self.aim_isolator(rate);
+        self.aim(rate);
         if self.is_bypassed() {
             return;
         }
         let isolating = self.isolator_is_heard();
-        let wet = filter_wet(self.filter);
         self.ensure_crossover(rate);
-        if wet == 0.0 {
-            self.left.filter.reset();
-            self.right.filter.reset();
-        } else if !self.filter_ready {
-            self.design_filter();
-            self.filter_ready = true;
-        }
-        for frame in output.iter_mut() {
-            if isolating {
+        if isolating {
+            for frame in output.iter_mut() {
                 let [low, mid, high] = self.heard.each_mut().map(Glide::next);
                 let amount = self.isolator.next();
                 let left = self.left.isolate(frame[0], low, mid, high);
@@ -370,15 +397,78 @@ impl Tone {
                     frame[1] += (right - frame[1]) * amount;
                 }
             }
-            if wet > 0.0 {
-                let left = frame[0];
-                let right = frame[1];
-                let filtered_left = self.left.filter.process(left);
-                let filtered_right = self.right.filter.process(right);
-                frame[0] = left + (filtered_left - left) * wet;
-                frame[1] = right + (filtered_right - right) * wet;
+        }
+        self.apply_filter(output);
+    }
+
+    /// The filter, one stretch at a time. A stretch ends where the glide does,
+    /// so the glide rests at the centre before the slope changes.
+    fn apply_filter(&mut self, output: &mut [[f32; 2]]) {
+        let rate = self.rate as f32;
+        let mut rest = output;
+        while !rest.is_empty() {
+            self.aim_filter();
+            let gliding = self.sweep.left > 0;
+            if !gliding && self.wet.now == 0.0 {
+                return;
+            }
+            let frames = if gliding {
+                rest.len().min(FILTER_STRETCH).min(self.sweep.left as usize)
+            } else {
+                rest.len()
+            };
+            let (stretch, after) = rest.split_at_mut(frames);
+            rest = after;
+
+            let slope = if self.sweep.now.min(self.sweep.target) < FILTER_CENTRE {
+                Slope::Lowpass
+            } else {
+                Slope::Highpass
+            };
+            let start = filter_coeffs(slope, self.sweep.now, rate);
+            self.left.filter.set(start);
+            self.right.filter.set(start);
+            if !gliding {
+                for frame in stretch {
+                    self.filter_frame(frame);
+                }
+                continue;
+            }
+            let end = filter_coeffs(slope, self.sweep.after(frames as u32), rate);
+            let step = start.step_to(end, frames);
+            for frame in stretch {
+                self.left.filter.coeffs.add(step);
+                self.right.filter.coeffs.add(step);
+                self.sweep.next();
+                self.filter_frame(frame);
             }
         }
+    }
+
+    fn filter_frame(&mut self, frame: &mut [f32; 2]) {
+        let wet = self.wet.next();
+        let [left, right] = *frame;
+        let filtered_left = self.left.filter.process(left);
+        let filtered_right = self.right.filter.process(right);
+        if wet > 0.0 {
+            frame[0] = left + (filtered_left - left) * wet;
+            frame[1] = right + (filtered_right - right) * wet;
+        }
+    }
+
+    /// Point the filter glide at the knob, or at the centre when the knob is on
+    /// the other side. A filter coming in from bypass starts empty.
+    fn aim_filter(&mut self) {
+        let now = self.sweep.now;
+        let crosses = (now - FILTER_CENTRE) * (self.filter - FILTER_CENTRE) < 0.0;
+        let target = if crosses { FILTER_CENTRE } else { self.filter };
+        if self.sweep.left == 0 && target != now && self.wet.now == 0.0 {
+            self.left.filter.reset();
+            self.right.filter.reset();
+        }
+        let frames = glide_frames(self.rate);
+        self.sweep.aim(target, frames);
+        self.wet.aim(filter_wet(target), frames);
     }
 
     fn is_flat(&self) -> bool {
@@ -391,25 +481,32 @@ impl Tone {
     }
 
     fn is_bypassed(&self) -> bool {
-        self.is_flat() && !self.isolator_is_heard() && filter_wet(self.filter) == 0.0
+        self.is_flat() && !self.isolator_is_heard() && !self.filter_is_heard()
     }
 
-    /// Point the glides at the knobs. An isolator coming in from bypass starts
+    /// The filter is in the path, or still on its way in or out.
+    fn filter_is_heard(&self) -> bool {
+        self.sweep.left > 0 || self.wet.now > 0.0 || filter_wet(self.filter) > 0.0
+    }
+
+    /// Point the isolator's glides at the knobs. An isolator coming in from bypass starts
     /// with empty filters, since what they last held is from an earlier turn.
-    fn aim_isolator(&mut self, rate: u32) {
+    fn aim(&mut self, rate: u32) {
         let gains = [self.low, self.mid, self.high];
         let amount = if self.is_flat() { 0.0 } else { 1.0 };
         if self.fresh {
             self.fresh = false;
             self.heard = gains.map(Glide::at);
             self.isolator = Glide::at(amount);
+            self.sweep = Glide::at(self.filter);
+            self.wet = Glide::at(filter_wet(self.filter));
             return;
         }
         if amount > 0.0 && !self.isolator_is_heard() {
             self.left.reset_isolator();
             self.right.reset_isolator();
         }
-        let frames = (GLIDE_SECONDS * rate as f32) as u32;
+        let frames = glide_frames(rate);
         for (glide, gain) in self.heard.iter_mut().zip(gains) {
             glide.aim(gain, frames);
         }
@@ -424,31 +521,24 @@ impl Tone {
         self.left.design_crossover(hz);
         self.right.design_crossover(hz);
         self.rate = rate;
-        self.filter_ready = false;
     }
+}
 
-    fn design_filter(&mut self) {
-        let rate = self.rate as f32;
-        let (slope, cutoff) = filter_shape(self.filter);
-        self.left.design_filter(slope, cutoff, rate);
-        self.right.design_filter(slope, cutoff, rate);
-    }
+fn glide_frames(rate: u32) -> u32 {
+    (GLIDE_SECONDS * rate as f32) as u32
 }
 
 fn filter_wet(position: f32) -> f32 {
-    let travel = (position - 0.5).abs() * 2.0;
+    let travel = (position - FILTER_CENTRE).abs() * 2.0;
     ((travel - FILTER_FADE) / FILTER_FADE).clamp(0.0, 1.0)
 }
 
-fn filter_shape(position: f32) -> (Slope, f32) {
-    if position < 0.5 {
-        let t = (0.5 - position) / 0.5;
-        let cutoff = LP_OPEN_HZ * (LP_CLOSED_HZ / LP_OPEN_HZ).powf(t);
-        (Slope::Lowpass, cutoff)
-    } else {
-        let t = (position - 0.5) / 0.5;
-        let cutoff = HP_OPEN_HZ * (HP_CLOSED_HZ / HP_OPEN_HZ).powf(t);
-        (Slope::Highpass, cutoff)
+/// The slope is the caller's, since the centre belongs to both.
+fn filter_coeffs(slope: Slope, position: f32, rate: f32) -> Coeffs {
+    let t = (position - FILTER_CENTRE).abs() / FILTER_CENTRE;
+    match slope {
+        Slope::Lowpass => lowpass(LP_OPEN_HZ * (LP_CLOSED_HZ / LP_OPEN_HZ).powf(t), rate),
+        Slope::Highpass => highpass(HP_OPEN_HZ * (HP_CLOSED_HZ / HP_OPEN_HZ).powf(t), rate),
     }
 }
 
