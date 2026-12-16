@@ -306,8 +306,9 @@ impl Map {
         self.start_mode
     }
 
-    /// A message that asks the controller for its switch positions. Empty when
-    /// the file has none. The answer comes back as ordinary input.
+    /// A message that asks the controller where its faders, knobs, and
+    /// switches are. Empty when the file has none. The answer comes back as
+    /// ordinary input, for [`Session::believe`].
     pub fn hello(&self) -> &[u8] {
         &self.hello
     }
@@ -546,8 +547,10 @@ pub struct Session {
     /// tempo moves, and the range.
     tempo_seen: Vec<(u64, f64)>,
     /// Where each deck's tempo fader is. `-1` is the slow end, `1` the fast
-    /// end. A fader is unknown until it moves: MIDI cannot ask.
+    /// end. A fader is unknown until it moves or the controller reports it.
     tempo_fader: Vec<Option<f64>>,
+    /// What arrives is the answer to [`Map::hello`].
+    believing: bool,
     /// The decks the effect channel switch holds, one bit each.
     fx_decks: u32,
     /// Last high and low bytes of each 14-bit fader.
@@ -567,6 +570,7 @@ impl Session {
             takeover,
             tempo_seen: vec![(0, 0.0); count],
             tempo_fader: vec![None; 4],
+            believing: false,
             fx_decks: 0,
             high: vec![64; count],
             low: vec![0; count],
@@ -577,8 +581,23 @@ impl Session {
         &self.map
     }
 
+    /// While this is on, the engine takes every fader and knob where it is,
+    /// without waiting for it to be caught. It is for the answer to
+    /// [`Map::hello`], which comes before anything plays.
+    pub fn believe(&mut self, on: bool) {
+        self.believing = on;
+    }
+
+    fn catches(&mut self, index: usize, hardware: f64, engine: f64) -> bool {
+        if self.believing {
+            self.takeover[index].take(hardware);
+            return true;
+        }
+        self.takeover[index].accept(hardware, engine)
+    }
+
     /// Where the tempo fader of `deck` points, caught or not. `-1` is the
-    /// slow end and `1` the fast end. Nothing until it has moved once.
+    /// slow end and `1` the fast end. Nothing until it is known.
     pub fn tempo_fader(&self, deck: u8) -> Option<f64> {
         self.tempo_fader.get(deck as usize).copied().flatten()
     }
@@ -798,7 +817,7 @@ impl Session {
                     self.takeover[index].release();
                 }
                 let engine = tempo_throw(now.tempo(deck), range, bind.invert);
-                if !self.takeover[index].accept(hardware, engine) {
+                if !self.catches(index, hardware, engine) {
                     return None;
                 }
                 return Some(Output::Deck {
@@ -814,7 +833,7 @@ impl Session {
                 if bind.invert {
                     hardware = 1.0 - hardware;
                 }
-                if !self.takeover[index].accept(hardware, now.gain(deck).clamp(0.0, 1.0)) {
+                if !self.catches(index, hardware, now.gain(deck).clamp(0.0, 1.0)) {
                     return None;
                 }
                 return Some(Output::Deck {
@@ -830,7 +849,7 @@ impl Session {
                 if bind.invert {
                     hardware = 1.0 - hardware;
                 }
-                if !self.takeover[index].accept(hardware, now.crossfader().clamp(0.0, 1.0)) {
+                if !self.catches(index, hardware, now.crossfader().clamp(0.0, 1.0)) {
                     return None;
                 }
                 return Some(Output::Crossfader(hardware as f32));
@@ -852,7 +871,7 @@ impl Session {
                     Action::FxDepth => now.fx_depth(),
                     _ => now.cue_mix(),
                 };
-                if !self.takeover[index].accept(hardware, engine.clamp(0.0, 1.0)) {
+                if !self.catches(index, hardware, engine.clamp(0.0, 1.0)) {
                     return None;
                 }
                 let command = match bind.action {
@@ -915,6 +934,11 @@ impl Session {
 
 fn tempo_from_throw(hardware: f64, range: f64, invert: bool) -> f64 {
     let throw = if invert { 1.0 - hardware } else { hardware };
+    // The middle of a 14-bit fader is 64 and 0, half a step off the centre.
+    // Exactly 1 plays the file as it is, without key lock.
+    if (throw - 0.5).abs() < 1.0 / 16383.0 {
+        return 1.0;
+    }
     1.0 + (throw - 0.5) * 2.0 * range
 }
 
@@ -1948,6 +1972,69 @@ range = 0.08
         assert_eq!(lit(&state), 2);
         state.fx = false;
         assert_eq!(lit(&state), 0);
+    }
+
+    #[test]
+    fn the_flx4_reports_its_state_and_the_engine_takes_it() {
+        // Recorded on the unit: the answer to the map's hello. The channel
+        // faders are down, the effect is on channel 1, the rest is near the middle.
+        const ANSWER: &[[u8; 3]] = &[
+            [0xB0, 0x04, 0x47], [0xB0, 0x24, 0x06], [0xB1, 0x04, 0x3F], [0xB1, 0x24, 0x36],
+            [0xB0, 0x07, 0x40], [0xB0, 0x27, 0x00], [0xB1, 0x07, 0x40], [0xB1, 0x27, 0x00],
+            [0xB0, 0x0B, 0x40], [0xB0, 0x2B, 0x00], [0xB1, 0x0B, 0x40], [0xB1, 0x2B, 0x00],
+            [0xB0, 0x0F, 0x40], [0xB0, 0x2F, 0x00], [0xB1, 0x0F, 0x40], [0xB1, 0x2F, 0x00],
+            [0xB0, 0x13, 0x00], [0xB0, 0x33, 0x00], [0xB1, 0x13, 0x00], [0xB1, 0x33, 0x00],
+            [0xB0, 0x00, 0x40], [0xB0, 0x20, 0x00], [0xB1, 0x00, 0x40], [0xB1, 0x20, 0x00],
+            [0xB6, 0x17, 0x40], [0xB6, 0x37, 0x00], [0xB6, 0x18, 0x40], [0xB6, 0x38, 0x00],
+            [0xB6, 0x1F, 0x04], [0xB6, 0x3F, 0x0F], [0xB4, 0x02, 0x14], [0xB4, 0x22, 0x2C],
+            [0xB5, 0x02, 0x14], [0xB5, 0x22, 0x2C], [0x90, 0x17, 0x7F], [0x91, 0x17, 0x7F],
+            [0x94, 0x11, 0x00], [0x95, 0x10, 0x00], [0x95, 0x11, 0x00], [0x94, 0x10, 0x7F],
+        ];
+        // The engine starts with both faders up, the crossfader in the middle.
+        let state = Deckish::default();
+        let hear = |session: &mut Session| -> Vec<Output> {
+            ANSWER
+                .iter()
+                .filter_map(|bytes| crate::parse_midi(bytes))
+                .flat_map(|message| session.handle(message, &state))
+                .collect()
+        };
+        let mut session = flx4();
+        session.believe(true);
+        let outputs = hear(&mut session);
+        session.believe(false);
+        for deck in 0..2 {
+            assert!(outputs.contains(&Output::Deck {
+                deck,
+                command: Command::SetGain(0.0)
+            }));
+            assert!(outputs.contains(&Output::Deck {
+                deck,
+                command: Command::SetTempo(1.0)
+            }));
+            assert!(session.tempo_fader(deck).unwrap().abs() < 0.001);
+        }
+        assert!(outputs
+            .iter()
+            .any(|output| matches!(output, Output::Crossfader(at) if *at < 0.05)));
+        assert!(outputs.iter().any(|output| matches!(
+            output,
+            Output::Deck { command: Command::SetFxDepth(depth), .. } if (*depth - 0.159).abs() < 0.001
+        )));
+        assert_eq!(
+            outputs.last(),
+            Some(&Output::Deck {
+                deck: 0,
+                command: Command::SetFxTarget(FxTarget::Deck(0))
+            })
+        );
+        // Later moves go on from there, though the engine's answer is late.
+        assert_eq!(knob(&mut session, &state, 0, 19, 400).len(), 1);
+
+        let unasked = hear(&mut flx4());
+        assert!(!unasked
+            .iter()
+            .any(|output| matches!(output, Output::Crossfader(_))));
     }
 
     #[test]

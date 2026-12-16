@@ -40,8 +40,8 @@ pub const PROTOCOL_VERSION: u32 = 1;
 ///
 /// `fader` is where the hardware tempo fader points, `-1` at the slow end and
 /// `1` at the fast end. Times `LiveState::tempo_range`, plus one, it is a
-/// tempo. It is absent until the fader has moved, because a controller cannot
-/// be asked.
+/// tempo. It is absent until the controller has reported the fader or it
+/// has moved.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DeckState {

@@ -306,9 +306,10 @@ Our own phase vocoder replaced the overlap-add, which lost the bass and played a
 What it does is in [direction.md](direction.md#effect).
 
 - [x] Low Cut Echo in the engine: on and off, depth, length in beats, on channel 1, channel 2, or the master
-- [x] The BEAT FX section of the FLX4 bound, with the light on ON/OFF, and the channel switch asked for its position at the start
+- [x] The BEAT FX section of the FLX4 bound, with the light on ON/OFF
 - [x] The screen shows the length, the channel, and the depth
 - [x] The channel switch, the arrows, ON/OFF, and the depth knob recorded with `dj-host listen`
+- [x] At the start the FLX4 reports its faders, knobs, and the channel switch, and the engine takes them as they are
 - [ ] The BEAT FX section tried in the app on a plugged-in FLX4, with ON/OFF, its light, and the arrows also tried with the switch on 2
 - [ ] Pieter listens to it with his own tracks: how fast the repeats fall, how much bass goes, and the range of the depth knob
 - [ ] FX SELECT, once there is a second effect

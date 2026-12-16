@@ -39,10 +39,11 @@ match = "FLX4"
 # The pad mode the FLX4 is in when it powers up. See the pad-mode rows.
 pad_mode = "hot-cue"
 
-# Sent once at the start. The FLX4 answers after about three seconds with the
-# position of the BEAT FX channel switch, and with nothing else (see
+# Sent once at the start. The FLX4 answers at once with the position of its
+# faders, knobs, and the BEAT FX channel switch, and the engine takes them as
+# they are. It does not report the headphone MIX knob (see
 # docs/research/08-controllers.md, "Asking for positions").
-hello = [0xF0, 0x00, 0x40, 0x05, 0x00, 0x00, 0x04, 0x05, 0x00, 0x50, 0x02, 0xF7]
+hello = [0xF0, 0x00, 0x40, 0x05, 0x00, 0x00, 0x04, 0x05, 0x00, 0x03, 0x01, 0xF7]
 
 # Left deck. Press starts or stops; the release is ignored.
 [[input]]
@@ -1337,7 +1338,7 @@ fine = 63
 
 # BEAT FX. One effect, Low Cut Echo. FX SELECT is notes 99 and 100 with shift,
 # and stays unbound until there is a second one. Recorded with
-# `dj-host listen`, except ON/OFF on channel 6.
+# `dj-host listen`, except the buttons on channel 6.
 
 # FX CH SELECT. 1 holds note 16 on channel 5 and 2 holds note 17 on channel 6.
 # The third position holds both at once, which puts the effect on the master.
@@ -1368,7 +1369,8 @@ channel = 6
 number = 71
 action = "fx"
 
-# BEAT, the two arrows: a shorter and a longer echo.
+# BEAT, the two arrows: a shorter and a longer echo. Bound on channel 6 too,
+# in case they move there with ON/OFF.
 [[input]]
 message = "note"
 channel = 5
@@ -1383,10 +1385,32 @@ number = 75
 action = "fx-beats"
 sign = 1
 
-# LEVEL/DEPTH. Left is the original alone, right the echo alone.
+[[input]]
+message = "note"
+channel = 6
+number = 74
+action = "fx-beats"
+sign = -1
+
+[[input]]
+message = "note"
+channel = 6
+number = 75
+action = "fx-beats"
+sign = 1
+
+# LEVEL/DEPTH. Left is the original alone, right the echo alone. The FLX4
+# reports it on both channels.
 [[input]]
 message = "cc"
 channel = 5
+number = 2
+fine = 34
+action = "fx-depth"
+
+[[input]]
+message = "cc"
+channel = 6
 number = 2
 fine = 34
 action = "fx-depth"
