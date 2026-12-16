@@ -288,7 +288,7 @@ Our own phase vocoder replaced the overlap-add, which lost the bass and played a
 - [x] Attacks are copied from the recording, on the beat
 - [x] Reads between two frames are band-limited, with key lock on or off
 - [x] Hiss and hi-hats do not ring at very low tempos: from 18% slower the hiss is made anew instead of repeated
-- [ ] Pieter listens to it on the FLX4 with his own tracks
+- [x] Pieter listens to it on the FLX4 with his own tracks
 - [ ] A limiter on the master: a stretched club master peaks up to 4 dB above full scale, and two decks can add up to more
 - [ ] Later, if a 96 kHz card is ever used: scale the grain lengths with the card's rate. The pitch is already right there, but the grains last half as long and the band splits land twice as high (`NOMINAL_RATE` in `keylock.rs`)
 
