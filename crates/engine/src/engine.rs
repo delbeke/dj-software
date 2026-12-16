@@ -6,11 +6,14 @@
 use crate::command::{Command, CueSlot, FxTarget};
 use crate::deck::Deck;
 use crate::echo::Echo;
+use crate::eq::Glide;
 use crate::grid::Quantize;
 use crate::sync::Sync;
 
 /// Most frames rendered between two sync updates. The per-deck buffers are this long.
 const CHUNK: usize = 256;
+/// How long switching the crossfader on or off takes.
+const CROSSFADER_SWITCH_SECONDS: f64 = 0.01;
 /// The mix. Decks are numbered from 0 so a later client can open deck 3
 /// without a new engine.
 pub struct Engine {
@@ -19,6 +22,11 @@ pub struct Engine {
     gains: Vec<f32>,
     /// 0 is all deck 0, 1 is all deck 1. Ignored when there is only one deck.
     crossfader: f32,
+    /// Whether the crossfader is in the mix.
+    crossfader_on: bool,
+    /// 1 while the crossfader is in the mix and 0 while it is not. The switch
+    /// glides, so it does not click.
+    crossfader_in: Glide,
     /// Headphone cue mix. 0 is channel cues, 1 is the gated master.
     cue_mix: f32,
     /// Headphone master-cue button. Gates the master sum into the cue mix.
@@ -64,6 +72,8 @@ impl Engine {
             gains: vec![1.0; count],
             decks,
             crossfader: 0.5,
+            crossfader_on: true,
+            crossfader_in: Glide::at(1.0),
             cue_mix: 0.0,
             master_cue: false,
             headphone_cue: vec![false; count],
@@ -110,8 +120,20 @@ impl Engine {
         }
     }
 
+    /// Where the crossfader stands, also while it is switched off.
     pub fn crossfader(&self) -> f32 {
         self.crossfader
+    }
+
+    /// See [`Command::SetCrossfaderOn`].
+    pub fn set_crossfader_on(&mut self, on: bool) {
+        self.crossfader_on = on;
+        let frames = (f64::from(self.output_rate) * CROSSFADER_SWITCH_SECONDS) as u32;
+        self.crossfader_in.aim(if on { 1.0 } else { 0.0 }, frames);
+    }
+
+    pub fn crossfader_on(&self) -> bool {
+        self.crossfader_on
     }
 
     /// Headphone cue mix. `0` is channel cues only and `1` is the gated master.
@@ -256,6 +278,10 @@ impl Engine {
     pub fn apply(&mut self, deck: usize, command: Command) {
         if let Command::SetCrossfader(position) = command {
             self.set_crossfader(position);
+            return;
+        }
+        if let Command::SetCrossfaderOn(on) = command {
+            self.set_crossfader_on(on);
             return;
         }
         if let Command::SetMasterCue(enabled) = command {
@@ -450,18 +476,20 @@ impl Engine {
         self.mix(master, cue);
     }
 
-    /// What the crossfader leaves of deck 0 and of deck 1.
-    fn crossfade(&self) -> (f32, f32) {
+    /// What the crossfader leaves of deck 0 and of deck 1, with this much of
+    /// it in the mix.
+    fn crossfade(&self, present: f32) -> (f32, f32) {
         if self.decks.len() < 2 {
             return (1.0, 1.0);
         }
-        let angle = self.crossfader * std::f32::consts::FRAC_PI_2;
+        let position = 0.5 + (self.crossfader - 0.5) * present;
+        let angle = position * std::f32::consts::FRAC_PI_2;
         (angle.cos(), angle.sin())
     }
 
     /// How loud `deck` is in the mix: its fader and its side of the crossfader.
     pub(crate) fn level(&self, deck: usize) -> f32 {
-        let (deck0, deck1) = self.crossfade();
+        let (deck0, deck1) = self.crossfade(self.crossfader_in.target);
         self.gain(deck)
             * match deck {
                 0 => deck0,
@@ -488,8 +516,12 @@ impl Engine {
         debug_assert_eq!(master.len(), cue.len());
         let bpm = self.fx_bpm();
         let echoing = self.echo.aim(bpm);
-        let (deck0, deck1) = self.crossfade();
+        let (mut deck0, mut deck1) = self.crossfade(self.crossfader_in.now);
         for (index, frame) in master.iter_mut().enumerate() {
+            if self.crossfader_in.now != self.crossfader_in.target {
+                let present = self.crossfader_in.next();
+                (deck0, deck1) = self.crossfade(present);
+            }
             let mut mixed = [0.0f32; 2];
             let mut cued = [0.0f32; 2];
             let mut feed = [0.0f32; 2];

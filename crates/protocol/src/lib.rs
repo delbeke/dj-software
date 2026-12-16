@@ -97,6 +97,7 @@ pub struct CuePoint {
 ///
 /// `master` is the deck that leads the mix, absent until one plays. `sync` is
 /// `off`, `semi`, or `on` for both decks.
+/// `crossfader` is whether the crossfader is in the mix, not where it stands.
 /// `tempo_range` is half the travel of the tempo faders: `0.08` is ±8%.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -110,6 +111,7 @@ pub struct LiveState {
     pub tempo_range: f64,
     pub quantize: Snap,
     pub fx: FxState,
+    pub crossfader: bool,
 }
 
 /// The effect, Low Cut Echo. `depth` is 0 for the original alone and 1 for the
@@ -155,6 +157,9 @@ pub enum Control {
     },
     TempoRange {
         range: f64,
+    },
+    Crossfader {
+        on: bool,
     },
     KeyLock {
         deck: u8,

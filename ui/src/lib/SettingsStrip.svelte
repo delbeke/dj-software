@@ -142,6 +142,16 @@
           <Key text="Deck {number + 1}" small="Master" on={strip.master === number} off={!strip.deck(number)} press={() => strip.setMaster(number)} />
         {/each}
       </div>
+      <div class="set" class:yields={strip.outOfLine[0] && strip.outOfLine[1]}>
+        <Key
+          text="X-fader"
+          small={strip.crossfader === false ? "Off" : "On"}
+          title="Off leaves both decks at the level of a centred crossfader"
+          on={strip.crossfader ?? false}
+          off={strip.crossfader == null}
+          press={() => strip.setCrossfader(!strip.crossfader)}
+        />
+      </div>
       <div class="set end">
         {#each [0, 1] as number (number)}
           {@const of = strip.deck(number)}

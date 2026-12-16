@@ -99,6 +99,7 @@ fn commands_and_rendering_do_not_allocate() {
         engine.apply(1, Command::JumpCue(CueSlot::Hot(0)));
         engine.apply(1, Command::BeatJump(4.0));
         engine.apply(0, Command::SetCrossfader(0.3));
+        engine.apply(0, Command::SetCrossfaderOn(false));
         engine.apply(0, Command::SetEq(EqBand::Low, 0.0));
         engine.apply(0, Command::SetEq(EqBand::Mid, 2.0));
         engine.apply(0, Command::SetFilter(0.15));

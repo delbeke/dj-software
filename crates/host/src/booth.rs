@@ -312,6 +312,7 @@ impl Stage {
                 SyncMode::On => "on",
             },
             fx: self.panel.fx_state(),
+            crossfader: self.panel.crossfader_on(),
             tempo_range: self.panel.range(),
             quantize: crate::desk::snap_of(unpack_quantize(self.quantize.load(Ordering::Relaxed))),
         }
@@ -331,7 +332,11 @@ impl Stage {
         State::gain(&*self.panel, deck)
     }
 
+    /// Where the crossfader is in the mix: the centre while it is switched off.
     pub fn crossfader(&self) -> f64 {
+        if !self.panel.crossfader_on() {
+            return 0.5;
+        }
         State::crossfader(&*self.panel)
     }
 

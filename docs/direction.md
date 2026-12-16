@@ -112,7 +112,7 @@ One narrow row between the decks and the library, for settings the hardware has 
 
 | Subject | Opens from | Holds |
 |---|---|---|
-| General | Nothing open, or Esc | The effect's length and channel, quantize division, fader range, key lock and master per deck, and the box of a fader that is out of line |
+| General | Nothing open, or Esc | The effect's length and channel, quantize division, fader range, key lock and master per deck, the crossfader on or off, and the box of a fader that is out of line |
 | Quantize | The quantize box | Division, what snaps, phase source |
 | Beat grid | A deck's BPM box | Move by beat or ms, beat 1 at the playhead, BPM by step, typing, tap, half, double |
 | Tempo | A deck's pitch box, or a fader box | Deck and fader side by side, and a glide to the fader or to zero: now, or over 1, 4, or 16 bars |
@@ -120,6 +120,7 @@ One narrow row between the decks and the library, for settings the hardware has 
 
 - The strip is always there, so opening a subject never moves the library under the mouse.
 - Only a click, a key, or unloading the track changes the subject. A warning colours its box and does not take over the strip.
+- The crossfader can be switched out of the mix, for a DJ who mixes on the channel faders. Off holds both decks at the level of a centred crossfader, so switching does not make the mix louder. Its position is still followed, and on again is where the hardware stands. `mixer.crossfader` in the config file is the state at the start.
 - It does not repeat the controller: no play, no loop exit, no sync.
 - With a grid or a mark open, that deck's zoomed wave closes in to four beats, and dragging it moves the grid or the mark. A paused deck looks at the mark. A playing deck keeps its playhead.
 - An edit applies at once and is stored. Undo steps back through the edits made since the subject was opened.

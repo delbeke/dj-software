@@ -20,6 +20,11 @@
 //! # the beat. 0 keeps the exact playhead.
 //! cue_snap_ms = 50
 //!
+//! [mixer]
+//! # Whether the crossfader is in the mix when the app starts. Off holds both
+//! # decks at the level of a centred crossfader. The settings strip switches it.
+//! crossfader = true
+//!
 //! [effects]
 //! # How much of each echo comes back in the next one, 0 to 0.9. Lower is a
 //! # shorter tail: 0.3 loses 10 dB per repeat, 0.4 loses 8, 0.6 loses 4.
@@ -39,6 +44,7 @@ pub const DEFAULT_PATH: &str = "dj.toml";
 pub struct Config {
     pub library: LibraryConfig,
     pub deck: DeckConfig,
+    pub mixer: MixerConfig,
     pub effects: EffectsConfig,
 }
 
@@ -77,6 +83,19 @@ impl Default for DeckConfig {
             auto_cue_db: -60.0,
             cue_snap_ms: 50.0,
         }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct MixerConfig {
+    /// Whether the crossfader is in the mix at the start.
+    pub crossfader: bool,
+}
+
+impl Default for MixerConfig {
+    fn default() -> Self {
+        Self { crossfader: true }
     }
 }
 
@@ -189,6 +208,13 @@ mod tests {
         assert_eq!(off.deck.cue_snap_seconds(), 0.0);
         assert!(Config::parse("[deck]\ncue_snap_ms = -1\n").is_err());
         assert!(Config::parse("[deck]\ncue_snap_ms = 900\n").is_err());
+    }
+
+    #[test]
+    fn the_crossfader_is_on_and_can_start_off() {
+        assert!(Config::default().mixer.crossfader);
+        let off = Config::parse("[mixer]\ncrossfader = false\n").unwrap();
+        assert!(!off.mixer.crossfader);
     }
 
     #[test]

@@ -65,13 +65,13 @@ export class Strip {
 
   private readonly tracks: () => (LoadedTrack | null)[];
   private readonly live: () => Stamp[];
-  private readonly state: () => Pick<LiveMessage, "tempoRange" | "quantize" | "master" | "sync" | "fx">;
+  private readonly state: () => Pick<LiveMessage, "tempoRange" | "quantize" | "master" | "sync" | "fx" | "crossfader">;
   private readonly send: (message: Control) => void;
 
   constructor(
     tracks: () => (LoadedTrack | null)[],
     live: () => Stamp[],
-    state: () => Pick<LiveMessage, "tempoRange" | "quantize" | "master" | "sync" | "fx">,
+    state: () => Pick<LiveMessage, "tempoRange" | "quantize" | "master" | "sync" | "fx" | "crossfader">,
     send: (message: Control) => void,
   ) {
     this.tracks = tracks;
@@ -119,6 +119,11 @@ export class Strip {
 
   get fx(): Effect | null {
     return this.state().fx ?? null;
+  }
+
+  /** Null until the host has said. */
+  get crossfader(): boolean | null {
+    return this.state().crossfader ?? null;
   }
 
   get quantize(): Snap | null {
@@ -311,6 +316,10 @@ export class Strip {
 
   setRange(range: number | null) {
     if (range != null) this.send({ do: "tempoRange", range });
+  }
+
+  setCrossfader(on: boolean) {
+    this.send({ do: "crossfader", on });
   }
 
   setKeyLock(deck: number, on: boolean) {

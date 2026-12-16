@@ -65,6 +65,7 @@ button.box:hover::after{content:"";position:absolute;inset:0;box-shadow:inset 0 
 .key[aria-pressed=true] small{opacity:1}
 .key:disabled,.key:disabled[aria-pressed]{background:none;box-shadow:none;color:#5c616b;cursor:default}
 .set input{width:96px;border:0;border-radius:0;background:var(--text);color:var(--ground);padding:0 6px;font:600 20px Bahnschrift,sans-serif;outline:0}
+@container (max-width:1030px){.yields{display:none}}
 @container (max-width:1180px){.controls{gap:14px;padding:0 8px}.key{min-width:28px;padding:0 3px}.key.word{min-width:36px}}
 
 .lib{font-size:13px}
@@ -154,7 +155,7 @@ function mk(n, at, playing) {
 }
 function reset(extra = () => {}) {
   deck = [mk(0, 96, false), mk(1, 124, false)];
-  set = {div:5, range:8, master:0, glide:2, snaps:{"Cue set":true,"Cue jump":true,"Loop":true,"Play":true,"Beat jump":true}, phase:true};
+  set = {div:5, range:8, master:0, xfader:true, glide:2, snaps:{"Cue set":true,"Cue jump":true,"Loop":true,"Play":true,"Beat jump":true}, phase:true};
   open({k:"rest"}); extra(); hardware();
 }
 const SITUATIONS = {
@@ -220,6 +221,7 @@ const VIEW = {
       group(key("range-", "−", "", {off:set.range === RANGE[0]}) + box({label:"Range %",v:"±" + set.range,w:76}) + key("range+", "+", "", {off:set.range === RANGE.at(-1)})) +
       group([0, 1].map(i => key(`keylock:${i}`, `Deck ${i + 1}`, "Key lock", {on:deck[i].keylock})).join("")) +
       group([0, 1].map(i => key(`master:${i}`, `Deck ${i + 1}`, "Master", {on:set.master === i})).join("")) +
+      group(key("xfader", "X-fader", set.xfader ? "On" : "Off", {on:set.xfader, title:"Off leaves both decks at the level of a centred crossfader"}), deck.every(outOfLine) ? "yields" : "") +
       group([0, 1].map(i => outOfLine(deck[i]) ? faderBox(deck[i], `Fader ${i + 1}`, `open:tempo:${i}`, 96) : "").join(""), "end")];
   },
   quantize() {
@@ -291,6 +293,7 @@ function act(a, big) {
     set.range = RANGE[Math.max(0, Math.min(RANGE.length - 1, RANGE.indexOf(set.range) + (head === "range+" ? 1 : -1)))];
     deck.forEach(k => { if (outOfLine(k)) k.caught = false; });
   }
+  if (head === "xfader") set.xfader = !set.xfader;
   if (head === "keylock") deck[arg].keylock = !deck[arg].keylock;
   if (head === "master") set.master = +arg;
   if (head === "glide") set.glide = +arg;
