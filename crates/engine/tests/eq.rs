@@ -11,7 +11,11 @@ use dj_engine::{Audio, Command, Engine, EqBand};
 const RATE: u32 = 48_000;
 
 fn stereo(left_hz: f64, right_hz: f64) -> Audio {
-    let count = RATE as usize * 3;
+    stereo_for(3, left_hz, right_hz)
+}
+
+fn stereo_for(seconds: usize, left_hz: f64, right_hz: f64) -> Audio {
+    let count = RATE as usize * seconds;
     let mut frames = Vec::with_capacity(count);
     for i in 0..count {
         let t = i as f64 / RATE as f64;
@@ -285,5 +289,83 @@ fn a_flat_eq_is_the_file_again_after_a_turn() {
     engine.process(&mut output);
     for (got, want) in output.iter().zip(&source.frames[9_600..]) {
         assert_eq!(got, want);
+    }
+}
+
+#[test]
+fn turning_the_filter_does_not_click() {
+    let detents = |from: i32, to: i32| -> Vec<f32> {
+        let step = if to < from { -1 } else { 1 };
+        (1..=(to - from).abs())
+            .map(|i| (from + i * step) as f32 / 128.0)
+            .collect()
+    };
+    let moves: [Vec<f32>; 8] = [
+        // Out of 12 o'clock one small step at a time, as a hand turns the knob.
+        detents(64, 54),
+        detents(64, 74),
+        // All the way round, and back through the centre.
+        [detents(64, 0), detents(0, 128), detents(128, 64)].concat(),
+        // In one step, which soft takeover or a fast hand can do.
+        vec![0.3, 0.5],
+        vec![0.7, 0.5],
+        vec![0.0, 0.5],
+        // From one side to the other without stopping at the centre.
+        vec![0.4, 0.6, 0.4],
+        vec![0.0, 1.0, 0.0],
+    ];
+    let mut clicks = String::new();
+    for hz in [low_hz(), f64::from(LOW_HZ), 440.0] {
+        // Long enough for the whole sweep in the largest buffers.
+        let tone = stereo_for(18, hz, hz);
+        for moves in &moves {
+            // Different buffer sizes land the move on different phases of the sine.
+            for buffer in [64, 111, 480, 1_024] {
+                let mut engine = Engine::new(RATE);
+                engine.set_crossfader(0.0);
+                engine.deck_mut(0).unwrap().load(tone.clone());
+                engine.deck_mut(0).unwrap().play();
+                let mut heard = Vec::new();
+                let mut output = vec![[0.0; 2]; buffer];
+                for _ in 0..8 {
+                    engine.process(&mut output);
+                    heard.extend(output.iter().map(|frame| frame[0]));
+                }
+                let smooth = kink(&heard);
+                for position in moves {
+                    engine.apply(0, Command::SetFilter(*position));
+                    for _ in 0..3 {
+                        engine.process(&mut output);
+                        heard.extend(output.iter().map(|frame| frame[0]));
+                    }
+                }
+                let worst = kink(&heard);
+                if worst >= smooth * 2.0 + 0.01 {
+                    clicks += &format!(
+                        "{hz:.0} Hz, {} moves from {} in buffers of {buffer}: kink {worst}, sine alone {smooth}\n",
+                        moves.len(),
+                        moves[0],
+                    );
+                }
+            }
+        }
+    }
+    assert!(clicks.is_empty(), "{clicks}");
+}
+
+#[test]
+fn a_centred_filter_is_the_file_again_after_a_turn() {
+    let source = stereo(440.0, 440.0);
+    for position in [0.2, 0.8] {
+        let mut engine = engine_with(440.0, 440.0);
+        let mut output = vec![[0.0; 2]; 4_800];
+        engine.apply(0, Command::SetFilter(position));
+        engine.process(&mut output);
+        engine.apply(0, Command::SetFilter(0.5));
+        engine.process(&mut output);
+        engine.process(&mut output);
+        for (got, want) in output.iter().zip(&source.frames[9_600..]) {
+            assert_eq!(got, want);
+        }
     }
 }
