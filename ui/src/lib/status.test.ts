@@ -1,4 +1,4 @@
-import { bpmStatus, clock, keyStatus, leadingDeck, timeStatus, wheelPlace } from "./status.ts";
+import { bpmStatus, clock, keyStatus, leadingDeck, pitchStatus, timeStatus, wheelPlace } from "./status.ts";
 
 function check(name: string, ok: boolean) {
   if (!ok) throw new Error(name);
@@ -60,5 +60,15 @@ check("tenths", clock(7.49, true) === "0:07.4");
 check("tenths do not round up to a minute", clock(59.99, true) === "0:59.9");
 check("past the end", clock(-1, true) === "0:00.0");
 check("no time", clock(null) === "—");
+
+const pitched = (tempo: number | null, playing: boolean, reach?: number) => {
+  const is = pitchStatus(tempo, playing, reach);
+  return `${is.state} ${is.label} ${is.blink}`;
+};
+check("no track has no pitch state", pitched(null, false) === "none Pitch % false");
+check("at the end of the fader is in reach", pitched(1.08, false) === "idle Pitch % false" && pitched(0.92, true) === "idle Pitch % false");
+check("too far blinks before the start", pitched(1.28, false) === "alarm Far % true");
+check("too far is steady while it plays", pitched(0.78, true) === "alarm Far % false");
+check("a wider fader reaches further", pitched(1.1, false, 0.16) === "idle Pitch % false");
 
 console.log("status ok");

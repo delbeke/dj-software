@@ -28,14 +28,14 @@ Names and prose are not boxed: titles, artists, menus, dialogs, messages. They s
 | `none` | No data: not analysed, or no track | `#143540` hatching, 2 px in every 7 | `#2d6270` |
 
 - Orange and red mean a state and nothing else. Do not use them for decoration, hover, selection, or a brand accent.
-- Colour is never the only signal. The label or the note changes too: `Key` becomes `Near` or `Clash`.
+- Colour is never the only signal. The label or the note changes too: `Key` becomes `Near` or `Clash`, and `Pitch %` becomes `Far %`.
 - A problem between two decks is shown once, on the incoming deck. The leading deck stays `idle`. With one deck playing, that one leads. With both playing, the one that ends first leads. With neither playing, deck 1 leads.
 - No data is never shown as `good` or `warn`.
 - A box can fill as a gauge: a 17% black layer grows behind the text. It shows only in `idle`, so orange and red stay at full strength.
 
 ## Blinking
 
-Blinking is for something that needs a hand within seconds. Today that is one thing: the time left on a playing deck, below 5 seconds. A deck in a loop is not running out, so it does not blink. Adding a second one is a decision for Pieter.
+Blinking is for something that needs a hand within seconds. Today that is two things: the time left on a playing deck, below 5 seconds, and the pitch of a loaded track that is stretched too far and has not started, while another can still be chosen. A deck in a loop is not running out, so its time does not blink. Adding a third one is a decision for Pieter.
 
 - A hard swap every 250 ms, two blinks per second, no fade. Never faster than three per second.
 - The second half is `#ff3a26` text on `#2b0703`, so the value is readable in both halves.
@@ -91,7 +91,7 @@ The waveform and a track's own colour are data and keep their colours. The teal 
 | BPM | Within 0.05 of the other deck, half and double time included | Off, within reach of the tempo fader | Out of reach of the fader at the range it is set to, ±8% at first |
 | Key | Same key, one step on the wheel, or relative major or minor | Two steps, or one step and a change of mode | Anything further |
 | Time left | — | Below 30 s | Below 10 s, blinking below 5 s while playing |
-| Pitch | — | — | — |
+| Pitch | — | — | Further from the recorded speed than the fader reaches, blinking until the deck plays |
 
 In the 200 px column, BPM and time left are the wide boxes, and key and pitch are the narrow ones beside them.
 

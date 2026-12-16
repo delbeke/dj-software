@@ -65,13 +65,13 @@ export class Strip {
 
   private readonly tracks: () => (LoadedTrack | null)[];
   private readonly live: () => Stamp[];
-  private readonly state: () => Pick<LiveMessage, "tempoRange" | "quantize" | "master">;
+  private readonly state: () => Pick<LiveMessage, "tempoRange" | "quantize" | "master" | "sync">;
   private readonly send: (message: Control) => void;
 
   constructor(
     tracks: () => (LoadedTrack | null)[],
     live: () => Stamp[],
-    state: () => Pick<LiveMessage, "tempoRange" | "quantize" | "master">,
+    state: () => Pick<LiveMessage, "tempoRange" | "quantize" | "master" | "sync">,
     send: (message: Control) => void,
   ) {
     this.tracks = tracks;
@@ -103,7 +103,7 @@ export class Strip {
       position: live.position,
       playing: live.playing,
       tempo: live.tempo ?? 1,
-      sync: live.sync ?? false,
+      sync: (this.state().sync ?? "off") !== "off",
       gliding: live.gliding ?? false,
       keyLock: live.keyLock ?? false,
       fader: live.fader ?? null,

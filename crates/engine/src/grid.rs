@@ -128,13 +128,22 @@ impl BeatGrid {
     }
 }
 
-/// Shortest signed distance on a loop of length 1, in `[-0.5, 0.5]`.
-pub fn wrap_phase(delta: f64) -> f64 {
-    let mut wrapped = delta.rem_euclid(1.0);
-    if wrapped > 0.5 {
-        wrapped -= 1.0;
+/// Shortest signed distance on a circle `period` beats long, so at most half
+/// of that either way.
+pub fn wrap_phase(delta: f64, period: f64) -> f64 {
+    let wrapped = delta.rem_euclid(period);
+    if wrapped > period * 0.5 {
+        wrapped - period
+    } else {
+        wrapped
     }
-    wrapped
+}
+
+/// How far two decks can be apart before another beat is nearer, in follower
+/// beats. `ratio` is follower beats per leader beat. A follower at half time
+/// fits on every leader beat, which is every half beat of its own.
+pub fn beat_period(ratio: f64) -> f64 {
+    ratio.min(1.0)
 }
 
 /// `0.5`, `1`, or `2`, whichever brings `leader_bpm` nearest to `follower_bpm`.
@@ -182,6 +191,6 @@ pub fn phase_error(leader: Playhead<'_>, follower: Playhead<'_>) -> f64 {
     }
     let leader_phase = leader.grid.phase(leader.position, leader.sample_rate);
     let follower_phase = follower.grid.phase(follower.position, follower.sample_rate);
-    let leader_as_follower = (leader_phase * follower_heard / leader_heard).rem_euclid(1.0);
-    wrap_phase(leader_as_follower - follower_phase)
+    let ratio = follower_heard / leader_heard;
+    wrap_phase(leader_phase * ratio - follower_phase, beat_period(ratio))
 }

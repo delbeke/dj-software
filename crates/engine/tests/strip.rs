@@ -3,7 +3,7 @@
 
 use std::f64::consts::PI;
 
-use dj_engine::{Audio, BeatGrid, Command, CueSlot, Deck, Engine};
+use dj_engine::{Audio, BeatGrid, Command, CueSlot, Deck, Engine, SyncMode};
 
 const RATE: u32 = 48_000;
 /// One beat at 120 BPM.
@@ -57,7 +57,8 @@ fn two_synced() -> Engine {
         deck.set_grid(grid(120.0, 0.0));
         deck.play();
     }
-    engine.set_master(Some(0));
+    // Off, and on again for deck 1.
+    engine.apply(1, Command::Sync);
     engine.apply(1, Command::Sync);
     engine.process(&mut vec![[0.0; 2]; 4_096]);
     engine
@@ -165,11 +166,11 @@ fn a_pad_whose_loop_is_on_takes_a_new_length_at_once() {
 }
 
 #[test]
-fn a_glide_arrives_over_its_beats_and_turns_sync_off() {
+fn a_glide_arrives_over_its_beats_and_the_fader_ends_it() {
     let mut engine = two_synced();
     engine.apply(1, Command::GlideTempo { to: 1.06, beats: 4.0 });
     let deck = engine.deck(1).unwrap();
-    assert!(deck.is_gliding() && !deck.is_following());
+    assert!(deck.is_gliding());
     let mut buffer = vec![[0.0; 2]; 48_000];
     let before = deck.tempo_moves();
     engine.process(&mut buffer);
@@ -190,6 +191,7 @@ fn a_glide_arrives_over_its_beats_and_turns_sync_off() {
     assert_eq!((deck.tempo(), deck.is_gliding()), (1.02, false), "the fader takes it");
     assert_eq!(deck.tempo_moves(), moves, "the fader is not a move away from it");
 
+    engine.apply(0, Command::Pause);
     engine.apply(1, Command::Pause);
     engine.apply(1, Command::GlideTempo { to: 1.0, beats: 16.0 });
     assert_eq!(engine.deck(1).unwrap().tempo(), 1.0, "paused, it is at once");
@@ -206,9 +208,10 @@ fn moving_the_grid_does_not_bend_a_synced_deck() {
             let heard = engine.deck(1).unwrap().playback_tempo();
             assert!((heard - 1.0).abs() < 1e-9, "deck {edited}: bent to {heard}");
         }
-        assert!(engine.deck(1).unwrap().is_following());
-        // Pressing sync again is how the new grid is lined up.
+        assert_eq!(engine.sync_mode(), SyncMode::On);
+        // Sync off and on again is how the new grid is lined up.
         let before = engine.deck(1).unwrap().position_frames();
+        engine.apply(1, Command::Sync);
         engine.apply(1, Command::Sync);
         let moved = (engine.deck(1).unwrap().position_frames() - before).abs();
         assert!((moved - 6_000.0).abs() < 1.0, "moved {moved}");
@@ -221,7 +224,7 @@ fn a_corrected_bpm_matches_again_and_a_different_one_lets_go() {
     engine.apply(1, Command::SetGrid(grid(121.0, 0.0)));
     let deck = engine.deck(1).unwrap();
     assert!((deck.tempo() - 120.0 / 121.0).abs() < 1e-9);
-    assert!(deck.is_following());
+    assert_eq!(engine.sync_mode(), SyncMode::On);
     let matched = deck.tempo();
     let mut buffer = vec![[0.0; 2]; 512];
     for _ in 0..200 {
@@ -230,10 +233,10 @@ fn a_corrected_bpm_matches_again_and_a_different_one_lets_go() {
         assert!((heard - matched).abs() < 1e-6, "bent to {heard}");
     }
     engine.apply(1, Command::SetGrid(grid(242.0, 0.0)));
-    assert!(engine.deck(1).unwrap().is_following(), "double is the same tempo");
+    assert_eq!(engine.sync_mode(), SyncMode::On, "double is the same tempo");
     assert!((engine.deck(1).unwrap().tempo() - matched).abs() < 1e-9);
     engine.apply(1, Command::SetGrid(grid(150.0, 0.0)));
     let deck = engine.deck(1).unwrap();
-    assert!(!deck.is_following());
+    assert_eq!(engine.sync_mode(), SyncMode::Off);
     assert!((deck.tempo() - matched).abs() < 1e-9, "the speed stays");
 }

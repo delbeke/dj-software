@@ -4,6 +4,8 @@
 //! asks a [`Board`] for the messages that changed since the last frame and
 //! sends only those, so an idle controller gets no traffic.
 
+use dj_engine::SyncMode;
+
 use crate::state::{same_beats, State};
 
 /// What one light shows.
@@ -15,6 +17,8 @@ pub(crate) enum Show {
     /// while a loaded deck is paused anywhere else, where a press stores a
     /// new cue. Off while playing.
     Cue,
+    /// On while sync is on, and blinks while it is semi. Both decks show the
+    /// same.
     Sync,
     HeadphoneCue,
     /// The pad holds a hot cue. Slot from 0.
@@ -57,7 +61,11 @@ impl Light {
             Show::Play => paused_with_track && blink,
             Show::Cue if state.at_main_cue(deck) => true,
             Show::Cue => paused_with_track && blink,
-            Show::Sync => state.following(deck),
+            Show::Sync => match state.sync() {
+                SyncMode::Off => false,
+                SyncMode::Semi => blink,
+                SyncMode::On => true,
+            },
             Show::HeadphoneCue => state.headphone_cue(deck),
             Show::HotCue(slot) => state.hot_cue(deck, slot),
             Show::BeatLoop(beats) => state
@@ -238,6 +246,29 @@ mod tests {
         assert_eq!(lit(&changed, 0x97, 100), Some(127));
         assert_eq!(lit(&changed, 0x98, 100), Some(127));
         assert_eq!(changed.len(), 4, "only those changed: {changed:?}");
+    }
+
+    #[test]
+    fn both_sync_lights_are_on_blink_on_semi_and_dark_when_off() {
+        struct Synced(SyncMode);
+        impl State for Synced {
+            fn sync(&self) -> SyncMode {
+                self.0
+            }
+        }
+        let map = flx4();
+        for (mode, lit_half, dark_half) in [
+            (SyncMode::On, 127, 127),
+            (SyncMode::Semi, 127, 0),
+            (SyncMode::Off, 0, 0),
+        ] {
+            for (blink, want) in [(true, lit_half), (false, dark_half)] {
+                let sent = Board::new().frame(map.lights(), &Synced(mode), blink);
+                for status in [0x90, 0x91] {
+                    assert_eq!(lit(&sent, status, 88), Some(want), "{mode:?} {blink}");
+                }
+            }
+        }
     }
 
     #[test]

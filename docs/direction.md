@@ -100,7 +100,7 @@ Defaults aimed at a booth with a DDJ-FLX4:
 - Two decks
 - Key lock on
 - Quantize on, one beat, snapping cue set, cue jump, loop in, and play-from-cue
-- Sync bends; it does not seek on every buffer
+- Sync on. It bends; it does not seek on every buffer
 - FLX4 is the audio device when it is present: main on channels 1–2, headphones on 3–4
 - Tempo fader follows Pioneer: up is slower
 - Control API on localhost only; show stream off until asked
@@ -124,11 +124,11 @@ One narrow row between the decks and the library, for settings the hardware has 
 - With a grid or a mark open, that deck's zoomed wave closes in to four beats, and dragging it moves the grid or the mark. A paused deck looks at the mark. A playing deck keeps its playhead.
 - An edit applies at once and is stored. Undo steps back through the edits made since the subject was opened.
 - An edit never moves the playhead. A grid edit on a synced, playing deck must not make sync bend: the offset that is heard becomes the one sync keeps.
-- A BPM edit on a synced deck, or on the master, keeps the two decks together when the step is 3% or less. A larger step, such as half or double, turns sync off and leaves the speed alone.
+- A BPM edit while sync is on or semi and both decks play keeps them together when the step is 3% or less. Half or double is the same tempo. Any other step turns sync off and leaves the speed alone.
 - Changing the BPM holds beat 1 in place. Put beat 1 on a clear beat, then go late in the track and adjust the BPM until the grid fits there too.
 - Auto starts a hot loop when the playhead reaches its in point. Loop exit leaves it, and it starts again only after the playhead passes the in point again.
 - Moving the in point of a loop that is sounding applies the next time it starts. Changing its length applies at once.
-- A glide to the fader turns sync off, because the deck leaves the matched tempo.
+- A glide moves both decks while sync is on or semi. Asked of a paused deck, it runs on the one that plays, so nothing jumps.
 - The hardware fader is unknown until it has moved once. Until then its box is empty and the glide to it is off.
 - A track with a flexible grid is not edited here: one tempo would replace its beat markers.
 - Quantize, the fader range, and the glide length last until the host stops. The config file does not hold them yet.
@@ -145,19 +145,48 @@ Axes, all independent:
 |---|---|---|
 | Division | Off, 1/16, 1/8, 1/4, 1/2, 1 beat, 2 beats, 1 bar (4), phrase | 1 beat |
 | What snaps | Cue set, cue jump, loop in/out, play start, beat jump | All of those on |
-| Phase source | This deck's grid, or the master's phase | Master, when sync is on |
+| Phase source | This deck's grid, or the other deck's phase | The other deck, when sync is on |
 
 Stored cue positions stay exact. Quantize applies at the gesture. A press in the second half of the division schedules the jump and lets the current audio finish ([07-cues-quantize-slip](research/07-cues-quantize-slip.md)).
+
+## Beat sync
+
+One state for both decks, and one button on each.
+
+| Mode | Light | Tempo | Beats |
+|---|---|---|---|
+| On | Lit | Moves together | Aligned, and kept there |
+| Semi | Blinks | Moves together | Where the DJ put them |
+| Off | Dark | Free | Free |
+
+- Sync is on when the app starts.
+- A press while it is on or semi turns it off. Both tempos stay as they are. A press while it is off turns it on.
+- The deck whose button is pressed takes the tempo of the other one. When both play it also jumps once, at most half a beat. This does not depend on the master.
+- A pitch bend that moves the beat makes it semi. A brush of the wheel, less than 0.02 of a beat, is pulled back. A scratch leaves it on, and the deck jumps onto the beat when the platter is released.
+- Loading a track turns semi back to on. Off stays off.
+- A loaded or started track adapts to the deck that plays, never the other way round. There is no limit to how far. The pitch box warns when it is out of reach of the fader ([style.md](style.md)).
+- With sync on, a start just before the beat waits for it. A start just after it begins at once, that much further into the track.
+- With sync off, a track started at the tempo that already plays makes it semi. Two presses and a start is how to share a tempo without aligning the beats.
+- Half and double time count as the same tempo everywhere.
+- The tempo never returns to the recorded one by itself.
+- A track without a grid is not held. A grid that arrives while both decks play moves nothing: sync becomes semi when the tempos already fit, and off when they do not.
+
+### Master
+
+The master is the deck that leads the mix: start on next cue waits for its cues, and anything that follows the beat will follow it. It does not decide which deck adapts.
+
+- The only deck that plays is the master. With both playing, the one that led stays until the other is clearly louder, by about 2 dB, counting the channel fader and the crossfader. With none playing the last one stays.
+- Holding the sync button makes that deck the master. It is a change, not a lock: the master moves on when that deck stops, takes another track, or the other one becomes clearly louder. A deck that was clearly louder already does not take it straight back; it has to drop and rise again. The settings strip shows the master and can do the same.
 
 ## Start on next cue
 
 An arm, not a mode that runs all night.
 
-The master deck is the sync leader. The other deck is armed. When the master's playhead reaches the next cue after its current position, the armed deck starts.
+The other deck than the [master](#master) is armed. When the master's playhead reaches the next cue after its current position, the armed deck starts.
 
 "Next cue" means the next stored cue with a position greater than the playhead. The config chooses which cue types count (hot cues, memory cues). If nothing is ahead, the arm waits; it does not wrap to the first cue unless the config says so.
 
-The armed deck starts from its own cue (the main cue, or the cue it was waiting on — the default is its main cue), in phase with the master at that instant. It uses the same one-time align as sync engage, then the normal bend ([06-sync](research/06-sync.md)).
+The armed deck starts from its own cue (the main cue, or the cue it was waiting on — the default is its main cue), in phase with the master at that instant. It turns sync on: one align, then the normal bend ([06-sync](research/06-sync.md)).
 
 The arm is a control. The controller can set it. The screen can show it as a mark on the master's waveform (the cue that will fire) and a waiting state on the other deck. It does not need its own button if the controller has one; the mark is information, which the screen is for.
 

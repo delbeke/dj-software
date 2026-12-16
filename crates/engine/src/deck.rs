@@ -85,10 +85,7 @@ pub struct Deck {
     /// Counts every tempo change that did not come from the fader. A mapping
     /// reads it to make the fader catch the tempo again.
     tempo_moves: u64,
-    /// Phase error, in beats, that sync leaves alone. A grid edit sets it, so
-    /// the beat that is heard does not move when the lines do.
-    sync_offset: f64,
-    /// Extra multiplier from sync. Not the fader, and cleared when sync is off.
+    /// Extra multiplier from sync. Not the fader, and 1 unless sync is on.
     rate_bend: f64,
     /// Set while a nudge button is held. Sync does not fight it.
     nudge: Option<f64>,
@@ -141,7 +138,6 @@ pub struct Deck {
     /// Exact frames, packed from index 0. Empty slots stay empty.
     memory_cues: [Option<f64>; MEMORY_CUES],
     scheduled: Option<Scheduled>,
-    following: bool,
     /// Isolator and filter. Built with the deck, so the callback does not allocate.
     tone: Tone,
 }
@@ -155,7 +151,6 @@ impl Deck {
             tempo: 1.0,
             glide: None,
             tempo_moves: 0,
-            sync_offset: 0.0,
             rate_bend: 1.0,
             nudge: None,
             jog: 0.0,
@@ -184,7 +179,6 @@ impl Deck {
             cue_snap: 0.0,
             memory_cues: [None; MEMORY_CUES],
             scheduled: None,
-            following: false,
             tone: Tone::new(),
         }
     }
@@ -213,7 +207,7 @@ impl Deck {
         self.slip = None;
         self.scheduled = None;
         self.cue_preview = false;
-        self.set_following(false);
+        self.rate_bend = 1.0;
         self.glide = None;
         self.gap_gain = 1.0;
         self.tone.reset_state();
@@ -280,8 +274,6 @@ impl Deck {
             Command::LoopHalve => self.resize_loop(0.5),
             Command::LoopDouble => self.resize_loop(2.0),
             Command::BeatJump(beats) => self.beat_jump(beats),
-            Command::Sync => self.following = true,
-            Command::SyncOff => self.set_following(false),
             Command::PlaceCue {
                 slot,
                 start,
@@ -294,14 +286,12 @@ impl Deck {
             Command::Nudge(amount) => {
                 if amount.is_finite() {
                     self.nudge = Some(amount);
-                    self.drop_sync_for_bend(amount);
                 }
             }
             Command::NudgeRelease => self.nudge = None,
             Command::Jog(amount) => {
                 if amount.is_finite() {
                     self.jog = amount;
-                    self.drop_sync_for_bend(amount);
                 }
             }
             Command::Scratch(rate) => {
@@ -324,7 +314,8 @@ impl Deck {
             Command::Scan(rate) => self.scan(rate),
             Command::SetEq(band, gain) => self.set_eq(band, gain),
             Command::SetFilter(position) => self.set_filter(position),
-            Command::SetMaster
+            Command::Sync
+            | Command::SetMaster
             | Command::ArmStartOnNextCue
             | Command::ClearStartOnNextCue
             | Command::SetCrossfader(_)
@@ -415,7 +406,6 @@ impl Deck {
         if !to.is_finite() || to < 0.0 {
             return;
         }
-        self.set_following(false);
         // Without a grid a beat is half a second, 120 BPM.
         let beat = self.grid.map_or(0.5, |grid| 60.0 / grid.bpm);
         let length = beats * beat;
@@ -473,43 +463,14 @@ impl Deck {
         self.rate_bend = if bend.is_finite() { bend.max(0.0) } else { 1.0 };
     }
 
-    /// True while sync bends this deck towards the master.
-    pub fn is_following(&self) -> bool {
-        self.following
-    }
-
-    /// Mark the deck as following without the engage seek. Turning it off
-    /// drops the bend at once.
-    pub fn set_following(&mut self, following: bool) {
-        self.following = following;
-        if !following {
-            self.rate_bend = 1.0;
-            self.sync_offset = 0.0;
-        }
-    }
-
-    pub(crate) fn sync_offset(&self) -> f64 {
-        self.sync_offset
-    }
-
-    pub(crate) fn set_sync_offset(&mut self, beats: f64) {
-        self.sync_offset = if beats.is_finite() { beats } else { 0.0 };
-    }
-
-    /// A pitch bend on a playing deck is the DJ taking the phase by hand.
-    /// Sync would pull it back after the release, so the bend turns sync off
-    /// and the fader keeps the matched tempo. A scrub on a paused deck leaves
-    /// sync on.
-    fn drop_sync_for_bend(&mut self, amount: f64) {
-        if self.playing && amount != 0.0 {
-            self.set_following(false);
-        }
-    }
-
-    /// A hand is changing the rate: a held nudge, a jog still fading, or a
-    /// touched platter. Sync does not bend while this is true.
+    /// A hand is bending the pitch: a held nudge, or a jog still fading.
     pub fn is_nudging(&self) -> bool {
-        self.nudge.is_some() || self.jog.abs() > 1e-4 || self.scratch.is_some()
+        self.nudge.is_some() || self.jog.abs() > 1e-4
+    }
+
+    /// The platter is touched, for a scratch or a silent seek.
+    pub fn is_scratching(&self) -> bool {
+        self.scratch.is_some()
     }
 
     /// Tempo actually used to move the playhead. A scratch replaces the fader.
@@ -1130,6 +1091,14 @@ impl Deck {
 
     /// Run `action` now, or at the next division boundary when `snap` is on
     /// and the press is in the second half of the division.
+    /// Frames a gesture pressed now waits for its boundary. 0 when it does not.
+    pub(crate) fn wait_frames(&self, snap: bool) -> f64 {
+        if !self.should_wait(snap) {
+            return 0.0;
+        }
+        self.next_boundary().map_or(0.0, |at| at - self.position)
+    }
+
     fn run_quantized(&mut self, snap: bool, action: ScheduledAction) {
         if self.should_wait(snap) {
             if let Some(at) = self.next_boundary() {
@@ -1598,9 +1567,7 @@ struct DeckSnapshot {
     slip: Option<f64>,
     scheduled: Option<Scheduled>,
     cue_preview: bool,
-    following: bool,
     glide: Option<Glide>,
-    sync_offset: f64,
     rate_bend: f64,
     tone: Tone,
     gap_gain: f32,
@@ -1619,9 +1586,7 @@ impl DeckSnapshot {
             slip: deck.slip,
             scheduled: deck.scheduled,
             cue_preview: deck.cue_preview,
-            following: deck.following,
             glide: deck.glide,
-            sync_offset: deck.sync_offset,
             rate_bend: deck.rate_bend,
             tone: deck.tone,
             gap_gain: deck.gap_gain,
@@ -1639,9 +1604,7 @@ impl DeckSnapshot {
         deck.slip = self.slip;
         deck.scheduled = self.scheduled;
         deck.cue_preview = self.cue_preview;
-        deck.following = self.following;
         deck.glide = self.glide;
-        deck.sync_offset = self.sync_offset;
         deck.rate_bend = self.rate_bend;
         deck.tone = self.tone;
         deck.gap_gain = self.gap_gain;

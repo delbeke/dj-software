@@ -69,6 +69,16 @@ export function keyStatus(key: string | null, other: string | null): Status {
   return { state: "alarm", note: "Clash" };
 }
 
+/**
+ * A track stretched further than the fader reaches. It blinks while another
+ * can still be chosen, and stays red once the deck plays.
+ */
+export function pitchStatus(tempo: number | null, playing: boolean, reach = 0.08): { state: State; label: string; blink: boolean } {
+  if (tempo == null) return { state: "none", label: "Pitch %", blink: false };
+  if (Math.abs(tempo - 1) <= reach + 1e-6) return { state: "idle", label: "Pitch %", blink: false };
+  return { state: "alarm", label: "Far %", blink: !playing };
+}
+
 /** `looping` holds the blink: a deck in a loop is not running out. */
 export function timeStatus(left: number | null, playing: boolean, looping: boolean): { state: State; blink: boolean } {
   if (left == null || !Number.isFinite(left)) return { state: "none", blink: false };

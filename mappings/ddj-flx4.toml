@@ -12,7 +12,7 @@
 # channel = 1
 # number = 11
 # deck = 1             # omit for the crossfader, cue-mix, and browse
-# action = "play"      # play, cue, headphone-cue, sync, sync-off, loop-in,
+# action = "play"      # play, cue, headphone-cue, sync, master, loop-in,
 #                      # loop-out, loop-exit, tempo, crossfader, level,
 #                      # jog-touch, jog-ticks, shift, hot-cue, hot-cue-edit,
 #                      # eq, filter, cue-mix, beat-loop, beat-loop-exit,
@@ -61,7 +61,7 @@ number = 12
 deck = 2
 action = "cue"
 
-# Right deck. A short press follows the other deck.
+# Right deck. A short press turns sync on or off for both decks.
 [[input]]
 message = "note"
 channel = 2
@@ -69,13 +69,13 @@ number = 88
 deck = 2
 action = "sync"
 
-# Right deck. Holding Beat Sync drops the follow.
+# Right deck. Holding Beat Sync makes this deck the master.
 [[input]]
 message = "note"
 channel = 2
 number = 92
 deck = 2
-action = "sync-off"
+action = "master"
 
 # Right deck. Press marks the start of a loop.
 [[input]]
@@ -189,7 +189,8 @@ number = 12
 deck = 1
 action = "cue"
 
-# Left deck. A short press follows the other deck. Holding it is a different note.
+# Left deck. A short press turns sync on or off for both decks. Holding it is
+# a different note.
 [[input]]
 message = "note"
 channel = 1
@@ -197,14 +198,14 @@ number = 88
 deck = 1
 action = "sync"
 
-# Left deck. Holding Beat Sync drops the follow. The controller sends this
-# instead of the short-press note.
+# Left deck. Holding Beat Sync makes this deck the master. The controller sends
+# this instead of the short-press note.
 [[input]]
 message = "note"
 channel = 1
 number = 92
 deck = 1
-action = "sync-off"
+action = "master"
 
 # Left deck. Press marks the start of a loop.
 [[input]]

@@ -5,7 +5,7 @@
   import StatusBox from "./StatusBox.svelte";
   import { place, type MarkId } from "./strip";
   import type { Strip } from "./strip.svelte";
-  import { bpmStatus, clock, keyStatus, timeStatus } from "./status";
+  import { bpmStatus, clock, keyStatus, pitchStatus, timeStatus } from "./status";
   import { heardBpm, tempoPercent } from "./tempo";
   import { drag } from "./pane/drag.svelte";
   import { attachWaveform, liveLoop, loopKey, type Edit } from "./waveform";
@@ -63,6 +63,7 @@
   const left = $derived(view && rate > 0 && length > 0 ? Math.max(0, length - shown) / rate : null);
   const bpmIs = $derived(bpmStatus(grid?.bpm ?? null, bpm, against?.bpm ?? null, strip.range));
   const keyIs = $derived(keyStatus(view?.musicalKey ?? null, against?.key ?? null));
+  const pitchIs = $derived(pitchStatus(view ? tempo : null, live?.playing ?? false, strip.range));
   const timeIs = $derived(timeStatus(left, live?.playing ?? false, live?.loopEnd != null));
   let head: Glide | null = null;
   let ghostHead: Glide | null = null;
@@ -271,9 +272,10 @@
         blink={timeIs.blink}
       />
       <StatusBox
-        label="Pitch %"
+        label={pitchIs.label}
         value={view ? percent : "—"}
-        state={view ? "idle" : "none"}
+        state={pitchIs.state}
+        blink={pitchIs.blink}
         title="Open the tempo"
         open={open?.kind === "tempo"}
         press={live ? () => strip.open({ kind: "tempo", deck: index }) : undefined}

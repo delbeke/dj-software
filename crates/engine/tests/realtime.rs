@@ -79,10 +79,12 @@ fn commands_and_rendering_do_not_allocate() {
     let mut buffer = [[0.0f32; 2]; 512];
 
     let allocations = counted(|| {
+        engine.loaded(1);
         // A late play press, pressed again, waits for the master's beat.
         engine.apply(1, Command::Play);
         engine.apply(1, Command::Play);
         engine.process(&mut buffer);
+        engine.apply(1, Command::Sync);
         engine.apply(1, Command::Sync);
         engine.apply(1, Command::SetTempo(1.04));
         engine.apply(1, Command::SetCue(CueSlot::Hot(0)));

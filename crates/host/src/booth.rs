@@ -17,8 +17,7 @@ use std::time::Duration;
 use cpal::traits::{DeviceTrait, StreamTrait};
 use cpal::StreamConfig;
 use dj_engine::{
-    Audio, BeatGrid, Command, CueSlot, Division, Engine, LoadEpoch, LoadSlot, LoadTicket, Quantize,
-    MEMORY_CUES,
+    Audio, BeatGrid, Command, CueSlot, Division, Engine, LoadEpoch, LoadSlot, LoadTicket, MEMORY_CUES, Quantize, SyncMode,
 };
 use dj_protocol::{CuePoint, DeckState, GridPoint, LiveState};
 use rtrb::Consumer;
@@ -70,9 +69,9 @@ pub struct Stage {
     firing_cue: [AtomicU64; DECKS],
     /// BPM and origin of each deck's grid. A BPM of 0 is no grid.
     grid: [[AtomicU64; 2]; DECKS],
-    /// Bit 0 is key lock, bit 1 sync, bit 2 a glide.
+    /// Bit 0 is key lock, bit 1 a glide.
     flags: [AtomicU8; DECKS],
-    /// The deck sync follows. [`NO_MASTER`] until one is chosen.
+    /// The deck that leads the mix. [`NO_MASTER`] until one plays.
     master: AtomicU8,
     quantize: AtomicU32,
     /// What the controller reads back, and the browse and load counts it writes.
@@ -194,6 +193,7 @@ impl Stage {
                     deck.restore_cue(CueSlot::Memory(slot as u8), *frame);
                 }
             }
+            engine.loaded(index);
             self.track[index].store(load.track_id, Ordering::Release);
             self.revision.fetch_add(1, Ordering::Release);
             self.retire(previous);
@@ -254,8 +254,7 @@ impl Stage {
             self.grid[index][0].store(bpm.to_bits(), Ordering::Relaxed);
             self.grid[index][1].store(origin.to_bits(), Ordering::Relaxed);
             let flags = u8::from(deck.key_lock())
-                | (u8::from(deck.is_following()) << 1)
-                | (u8::from(deck.is_gliding()) << 2);
+                | (u8::from(deck.is_gliding()) << 1);
             self.flags[index].store(flags, Ordering::Relaxed);
             self.cues[index].publish(deck);
         }
@@ -297,8 +296,7 @@ impl Stage {
                     origin: f64::from_bits(self.grid[index][1].load(Ordering::Relaxed)),
                 }),
                 key_lock: flags & 1 != 0,
-                sync: flags & 2 != 0,
-                gliding: flags & 4 != 0,
+                gliding: flags & 2 != 0,
                 fader: self.panel.tempo_fader(index as u8),
             });
         }
@@ -308,6 +306,11 @@ impl Stage {
             browse: self.panel.browsed(),
             loads: self.panel.loads(),
             master: Some(self.master.load(Ordering::Relaxed)).filter(|deck| *deck != NO_MASTER),
+            sync: match State::sync(&*self.panel) {
+                SyncMode::Off => "off",
+                SyncMode::Semi => "semi",
+                SyncMode::On => "on",
+            },
             tempo_range: self.panel.range(),
             quantize: crate::desk::snap_of(unpack_quantize(self.quantize.load(Ordering::Relaxed))),
         }
@@ -937,9 +940,10 @@ mod tests {
                 command: Command::SetMaster,
             })
             .unwrap();
-        assert_eq!(engine.master(), Some(0));
         service(&mut engine, &stage, &mut consumer, &mut data, 2);
-        assert!(engine.master().is_none());
+        let free = stage.snapshot();
+        assert_eq!(free.master, Some(0), "chosen again: it is the one that plays");
+        assert_eq!(free.sync, "on");
     }
 
     #[test]

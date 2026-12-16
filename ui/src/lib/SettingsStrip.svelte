@@ -237,12 +237,12 @@
         {:else}
           <Key
             text="To fader"
-            small={deck.sync ? "Sync off" : at.percent == null ? "—" : signed(at.percent, 2)}
+            small={at.percent == null ? "—" : signed(at.percent, 2)}
             off={!strip.outOfLine[index]}
             press={() => at.percent != null && strip.goTo(index, 1 + at.percent / 100)}
           />
         {/if}
-        <Key text="To zero" small={deck.sync ? "Sync off" : "0.00"} off={Math.abs(deck.tempo - 1) < 0.00005} press={() => strip.goTo(index, 1)} />
+        <Key text="To zero" small="0.00" off={Math.abs(deck.tempo - 1) < 0.00005} press={() => strip.goTo(index, 1)} />
       </div>
       {@render ending(false)}
     {:else if subject.kind === "mark" && deck}

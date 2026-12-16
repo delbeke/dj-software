@@ -171,8 +171,6 @@ export type DeckLive = {
   /** The grid the deck plays on. An edit moves it before the catalogue has it. */
   grid?: { bpm: number; origin: number } | null;
   keyLock?: boolean;
-  /** The deck follows the master. */
-  sync?: boolean;
   /** The tempo is on its way to another. */
   gliding?: boolean;
   /** Where the hardware tempo fader points: -1 slow, 1 fast. Null until it has moved. */
@@ -213,8 +211,10 @@ export type LiveMessage = {
   browse?: number;
   /** LOAD button presses per deck since the host started. */
   loads?: number[];
-  /** The deck sync follows. */
+  /** The deck that leads the mix. */
   master?: number | null;
+  /** Beat sync, one state for both decks. */
+  sync?: "off" | "semi" | "on";
   /** Half the travel of the tempo faders: 0.08 is ±8%. */
   tempoRange?: number;
   quantize?: Snap;

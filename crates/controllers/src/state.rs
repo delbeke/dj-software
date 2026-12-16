@@ -6,7 +6,7 @@
 //! has the engine's starting value as its default, so a fake only writes what
 //! it cares about.
 
-use dj_engine::EqBand;
+use dj_engine::{EqBand, SyncMode};
 
 pub trait State {
     fn playing(&self, _deck: u8) -> bool {
@@ -81,9 +81,9 @@ pub trait State {
         false
     }
 
-    /// Sync is bending this deck to the master.
-    fn following(&self, _deck: u8) -> bool {
-        false
+    /// Beat sync, which is one state for both decks.
+    fn sync(&self) -> SyncMode {
+        SyncMode::Off
     }
 
     /// The pad mode the controller is in on this deck, as the map numbers

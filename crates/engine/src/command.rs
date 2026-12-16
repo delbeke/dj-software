@@ -39,12 +39,13 @@ pub enum Command {
     /// Jump to this position in source frames.
     SeekFrames(f64),
     /// Source seconds per output second. `1.0` is the recorded speed.
-    /// This is the fader. Sync may rewrite it when the deck engages.
+    /// This is the fader. While sync is on or semi, the other deck goes along.
     SetTempo(f64),
     /// Move the tempo to `to` in a straight line over this many beats of the
-    /// track. Turns sync off, because the deck leaves the matched tempo. A
-    /// paused deck, or no beats, takes the tempo at once. A fader that has
-    /// caught the tempo, or sync, ends the move.
+    /// track. While sync is on or semi, the other deck glides along, and when
+    /// this deck is paused and the other plays, the glide runs on the other.
+    /// Otherwise a paused deck, or no beats, takes the tempo at once. A fader
+    /// that has caught the tempo, or sync, ends the move.
     GlideTempo {
         to: f64,
         beats: f64,
@@ -94,10 +95,11 @@ pub enum Command {
         end: Option<f64>,
         auto: bool,
     },
-    /// Replace the beat grid by hand. A deck that sync holds keeps the offset
-    /// that is heard now, so the edit does not bend it. A new BPM matches the
-    /// tempo again when that is a small step, and turns sync off when it is
-    /// not. The playhead stays where it is.
+    /// Replace the beat grid by hand. While sync is on and both decks play,
+    /// they keep the offset that is heard now, so the edit does not bend them.
+    /// A new BPM matches the tempo again when that is a small step, and turns
+    /// sync off when it is not. A paused deck always matches the other one.
+    /// The playhead stays where it is.
     SetGrid(Option<crate::BeatGrid>),
     /// Remember a loop start at the playhead. With loop-in quantize on, a beat
     /// within the cue snap is taken instead. The playhead does not move.
@@ -126,17 +128,18 @@ pub enum Command {
     LoopDouble,
     /// Move by this many beats on the grid. Positive is later in the track.
     BeatJump(f64),
-    /// Follow the master: one phase seek, then a small bend. The engine
-    /// chooses the master; applying this straight to a deck only marks it.
+    /// The beat sync button of this deck. With sync on or semi it turns sync
+    /// off for both decks and leaves both tempos alone. With sync off it turns
+    /// sync on: this deck takes the tempo of the other, and when both play it
+    /// jumps once onto the nearest beat. See [`crate::SyncMode`].
     Sync,
-    SyncOff,
     /// Temporary rate offset, for example `0.02` for two percent faster.
-    /// On a playing deck this turns sync off, so the release does not bend
-    /// the phase back to the master. The fader keeps the matched tempo.
+    /// While both decks play with sync on, a bend that moves the beat makes
+    /// sync semi, so the release does not bend the phase back.
     Nudge(f64),
     NudgeRelease,
     /// A jog tick while the platter is not held. On a playing deck this is a
-    /// pitch bend and turns sync off, like [`Command::Nudge`].
+    /// pitch bend and can make sync semi, like [`Command::Nudge`].
     /// While the deck is playing this is added to the tempo and faded out.
     /// While it is paused this is the playback rate until it fades, so the
     /// wheel scrubs and the next play uses the fader.
@@ -159,14 +162,16 @@ pub enum Command {
     Scan(f64),
     /// Mixer crossfader. `0` is deck 0, `1` is deck 1. The deck index is ignored.
     SetCrossfader(f32),
-    /// Choose this deck as the sync leader. An index past the last deck clears
-    /// the leader. This is not the headphone master cue ([`Command::SetMasterCue`]).
+    /// Make this deck the master. The engine goes on from there, and hands it
+    /// over when that deck stops or another one becomes clearly louder. An
+    /// index past the last deck clears the master. This is not the headphone
+    /// master cue ([`Command::SetMasterCue`]).
     SetMaster,
-    /// Arm this deck to start from its main cue when the leader reaches the
+    /// Arm this deck to start from its main cue when the master reaches the
     /// next stored cue. Main, hot, and memory cues all count. Nothing ahead
     /// waits; the cue does not wrap.
     ArmStartOnNextCue,
-    /// Drop that arm. The sync leader stays where it is.
+    /// Drop that arm. The master stays where it is.
     ClearStartOnNextCue,
     /// Headphone master-cue button. On gates the master sum into the cue mix.
     /// Off leaves that side silent. The deck index is ignored.

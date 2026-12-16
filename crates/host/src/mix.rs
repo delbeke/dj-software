@@ -94,6 +94,8 @@ pub fn mix(options: &MixOptions) -> Result<(), HostError> {
     if let Some(deck) = engine.deck_mut(1) {
         crate::library::recall(deck, &db, &options.paths[1]);
     }
+    engine.loaded(0);
+    engine.loaded(1);
     engine.apply(0, Command::Play);
     engine.apply(1, Command::Play);
 
