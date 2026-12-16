@@ -38,7 +38,7 @@ const HP_OPEN_HZ: f32 = 40.0;
 const HP_CLOSED_HZ: f32 = 10_000.0;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
-struct Coeffs {
+pub(crate) struct Coeffs {
     b0: f32,
     b1: f32,
     b2: f32,
@@ -59,14 +59,14 @@ impl Coeffs {
 }
 
 #[derive(Debug, Clone, Copy)]
-struct Biquad {
+pub(crate) struct Biquad {
     coeffs: Coeffs,
     z1: f32,
     z2: f32,
 }
 
 impl Biquad {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             coeffs: Coeffs::wire(),
             z1: 0.0,
@@ -74,16 +74,16 @@ impl Biquad {
         }
     }
 
-    fn set(&mut self, coeffs: Coeffs) {
+    pub(crate) fn set(&mut self, coeffs: Coeffs) {
         self.coeffs = coeffs;
     }
 
-    fn reset(&mut self) {
+    pub(crate) fn reset(&mut self) {
         self.z1 = 0.0;
         self.z2 = 0.0;
     }
 
-    fn process(&mut self, x: f32) -> f32 {
+    pub(crate) fn process(&mut self, x: f32) -> f32 {
         let y = self.coeffs.b0 * x + self.z1;
         self.z1 = self.coeffs.b1 * x - self.coeffs.a1 * y + self.z2;
         self.z2 = self.coeffs.b2 * x - self.coeffs.a2 * y;
@@ -199,15 +199,15 @@ impl Channel {
 
 /// A value that moves to its target in a straight line, one step per frame.
 #[derive(Debug, Clone, Copy)]
-struct Glide {
-    now: f32,
-    target: f32,
+pub(crate) struct Glide {
+    pub(crate) now: f32,
+    pub(crate) target: f32,
     step: f32,
     left: u32,
 }
 
 impl Glide {
-    fn at(value: f32) -> Self {
+    pub(crate) fn at(value: f32) -> Self {
         Self {
             now: value,
             target: value,
@@ -217,7 +217,7 @@ impl Glide {
     }
 
     /// Head for `target` over `frames`. The same target again changes nothing.
-    fn aim(&mut self, target: f32, frames: u32) {
+    pub(crate) fn aim(&mut self, target: f32, frames: u32) {
         if target != self.target {
             self.target = target;
             self.left = frames.max(1);
@@ -225,7 +225,7 @@ impl Glide {
         }
     }
 
-    fn next(&mut self) -> f32 {
+    pub(crate) fn next(&mut self) -> f32 {
         if self.left > 0 {
             self.left -= 1;
             // The last step lands exactly, so a gain of 1 really is 1.
@@ -482,7 +482,7 @@ fn lowpass(hz: f32, rate: f32) -> Coeffs {
     )
 }
 
-fn highpass(hz: f32, rate: f32) -> Coeffs {
+pub(crate) fn highpass(hz: f32, rate: f32) -> Coeffs {
     let (cos, alpha) = angular(hz, rate);
     normalize(
         (1.0 + cos) * 0.5,

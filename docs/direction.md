@@ -112,7 +112,7 @@ One narrow row between the decks and the library, for settings the hardware has 
 
 | Subject | Opens from | Holds |
 |---|---|---|
-| General | Nothing open, or Esc | Quantize division, fader range, key lock and master per deck, and the box of a fader that is out of line |
+| General | Nothing open, or Esc | The effect's length and channel, quantize division, fader range, key lock and master per deck, and the box of a fader that is out of line |
 | Quantize | The quantize box | Division, what snaps, phase source |
 | Beat grid | A deck's BPM box | Move by beat or ms, beat 1 at the playhead, BPM by step, typing, tap, half, double |
 | Tempo | A deck's pitch box, or a fader box | Deck and fader side by side, and a glide to the fader or to zero: now, or over 1, 4, or 16 bars |
@@ -177,6 +177,25 @@ The master is the deck that leads the mix: start on next cue waits for its cues,
 
 - The only deck that plays is the master. With both playing, the one that led stays until the other is clearly louder, by about 2 dB, counting the channel fader and the crossfader. With none playing the last one stays.
 - Holding the sync button makes that deck the master. It is a change, not a lock: the master moves on when that deck stops, takes another track, or the other one becomes clearly louder. A deck that was clearly louder already does not take it straight back; it has to drop and rise again. The settings strip shows the master and can do the same.
+
+## Effect
+
+One effect at a time, on one channel or on the whole mix, worked from the BEAT FX section of the controller. The first is Low Cut Echo: the music without its bass, repeated on the beat and quieter each time.
+
+| Control | Does |
+|---|---|
+| ON/OFF | On feeds the echo. Off stops feeding it, and the repeats already made ring out |
+| FX CH SELECT | Channel 1, channel 2, or the whole mix |
+| BEAT, left and right | Shorter or longer: 1/16, 1/8, 1/4, 1/2, 3/4, 1, 2, 4, 8, 16 beats |
+| LEVEL/DEPTH | Dry to wet. The original stays whole up to the middle, then makes way. Fully right, only the repeats are left |
+
+- It sits after the channel fader and the crossfader, so pulling a fader down leaves the repeats in the mix.
+- The length follows the tempo that is heard: the channel's own, or the master deck's on the whole mix. 120 BPM stands in until a grid names one.
+- Each repeat keeps 0.4 of the one before it, 8 dB less. `effects.echo_feedback` in `dj.toml` changes that: lower is a shorter tail.
+- A delay holds at most 16 seconds. A longer one is halved until it fits.
+- The headphone cue of a deck stays without the effect.
+- The knob is taken wherever it is while the effect is off. While it is on, it has to catch the depth first.
+- The screen shows the length and the channel in one box, because the FLX4 has no display for them.
 
 ## Start on next cue
 

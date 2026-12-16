@@ -66,7 +66,8 @@ screen serves that catalogue at http://127.0.0.1:47321, opens the decks, and
 lets the window load a track onto one. The same queue runs in the background,
 off the audio callback, and a deck still starts from the first decoded chunk.
 The playhead follows the deck. MIDI uses mappings/ddj-flx4.toml when that
-controller is present.";
+controller is present, and the sound goes to its sound card. --device names
+another one. Without the controller it is the default output.";
 
 pub fn version_line() -> String {
     format!(

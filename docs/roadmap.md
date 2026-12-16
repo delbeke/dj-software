@@ -262,6 +262,8 @@ Many options, one file, a default for every key. Live controls win after launch.
 - [x] `dj.toml` beside the host, or `--config`, sets how long a track plays before it counts as played, 30 s by default
 - [x] `deck.auto_cue` turns auto cue off, and `deck.auto_cue_db` sets its level
 - [x] `deck.cue_snap_ms` sets the cue snap for main, hot, and auto cues, 50 ms by default, 0 for off
+- [x] `effects.echo_feedback` sets how fast the repeats of Low Cut Echo fall, 0.4 by default
+- [x] The controller's sound card is used when it is plugged in at the start, and the default output otherwise
 - [ ] One config file with a default for every key
 - [ ] The file sets quantize and the tempo fader range at launch. Today they start from their defaults and the map
 - [ ] Live controls win over the file for the rest of the session
@@ -299,6 +301,18 @@ Our own phase vocoder replaced the overlap-add, which lost the bass and played a
 - [ ] A limiter on the master: a stretched club master peaks up to 4 dB above full scale, and two decks can add up to more
 - [ ] Later, if a 96 kHz card is ever used: scale the grain lengths with the card's rate. The pitch is already right there, but the grains last half as long and the band splits land twice as high (`NOMINAL_RATE` in `keylock.rs`)
 
+## 23. Effects
+
+What it does is in [direction.md](direction.md#effect).
+
+- [x] Low Cut Echo in the engine: on and off, depth, length in beats, on channel 1, channel 2, or the master
+- [x] The BEAT FX section of the FLX4 bound, with the light on ON/OFF, and the channel switch asked for its position at the start
+- [x] The screen shows the length, the channel, and the depth
+- [x] The channel switch, the arrows, ON/OFF, and the depth knob recorded with `dj-host listen`
+- [ ] The BEAT FX section tried in the app on a plugged-in FLX4, with ON/OFF, its light, and the arrows also tried with the switch on 2
+- [ ] Pieter listens to it with his own tracks: how fast the repeats fall, how much bass goes, and the range of the depth knob
+- [ ] FX SELECT, once there is a second effect
+
 ## 22. Lighting OSC feed
 
 Last. The show side listens. It cannot start a deck, move a fader, or write a cue. The callback publishes a lock-free snapshot. A network thread sends it.
@@ -319,7 +333,7 @@ Last. The show side listens. It cannot start a deck, move a fader, or write a cu
 - The library list shows key and tempo as chips, compared with the leading deck
 - Import from Rekordbox, Traktor, and Serato
 - USB export
-- Effects, stems, automix, recording
+- Stems, automix, recording
 - Ableton Link, if Ableton grants a separate licence
 - MIDI clock out
 - More decks than two

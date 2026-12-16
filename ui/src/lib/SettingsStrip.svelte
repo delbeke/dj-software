@@ -97,6 +97,20 @@
     <div class="artist">
       {#if !deck}Both decks{:else if id && !mark}Cleared{:else}Deck {index + 1} · {deck.title}{/if}
     </div>
+    {#if subject.kind === "general" && strip.fx}
+      {@const fx = strip.fx}
+      <div class="fx">
+        <StatusBox
+          label="Echo"
+          value={beatsName(fx.beats)}
+          note={fx.on ? "On" : "Off"}
+          minor={{ label: fx.deck == null ? "" : "Deck", value: fx.deck == null ? "Master" : String(fx.deck + 1) }}
+          played={fx.on ? fx.depth : null}
+          title="Low Cut Echo: its length in beats, and the channel it is on. While it is on, the fill is the depth"
+          width={88}
+        />
+      </div>
+    {/if}
   </div>
   <div class="controls">
     {#if subject.kind === "general"}

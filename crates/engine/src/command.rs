@@ -31,6 +31,15 @@ pub enum EqBand {
     High,
 }
 
+/// What the effect is on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FxTarget {
+    /// One deck, from 0, after its channel fader and the crossfader.
+    Deck(u8),
+    /// The whole mix.
+    Master,
+}
+
 /// One change to apply at the start of the next audio buffer.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Command {
@@ -194,6 +203,24 @@ pub enum Command {
     /// closed high-pass. The cutoff moves with the position. A value that is
     /// not a number is ignored. Values outside 0 to 1 stop at the ends.
     SetFilter(f32),
+    /// Switch the effect, Low Cut Echo, on or off. Off stops feeding it, and
+    /// the repeats already made ring out. The deck index is ignored here and
+    /// in the other effect commands.
+    SetFx(bool),
+    /// Effect depth. `0` is the original alone, `1` the repeats alone. The
+    /// original stays whole up to the middle. A value that is not a number is
+    /// ignored.
+    SetFxDepth(f32),
+    /// How much of each repeat of the echo comes back in the next one. `0` is a
+    /// single repeat, and it stops at 0.9. A value that is not a number is ignored.
+    SetFxFeedback(f32),
+    /// Effect length: the nearest of [`crate::FX_BEATS`].
+    SetFxBeats(f64),
+    /// Go this many places along [`crate::FX_BEATS`]. It stops at the ends.
+    StepFxBeats(i8),
+    /// Choose what the effect is on. A deck that does not exist is ignored.
+    /// Repeats of the channel it leaves ring out.
+    SetFxTarget(FxTarget),
     /// How close to a beat a newly set main or hot cue has to be, in seconds, to be
     /// stored on that beat. `0` stores the exact playhead. A value that is not
     /// a number, or below 0, is 0. Through the engine this applies to every

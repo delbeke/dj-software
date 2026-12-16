@@ -6,7 +6,7 @@
 
 use std::str::FromStr;
 
-use dj_engine::{Command, CueSlot, EqBand};
+use dj_engine::{Command, CueSlot, EqBand, FxTarget};
 use serde::Deserialize;
 
 use crate::knob::{eq_gain, eq_position, filter_position};
@@ -56,6 +56,8 @@ pub struct Map {
     modes: Vec<String>,
     /// The mode the controller starts in, when the file says.
     start_mode: Option<u8>,
+    /// Sent to the controller once it is connected. See [`Map::hello`].
+    hello: Vec<u8>,
 }
 
 #[derive(Debug, Clone)]
@@ -138,6 +140,14 @@ enum Action {
     Eq,
     Filter,
     CueMix,
+    /// The effect's on/off button.
+    Fx,
+    FxDepth,
+    /// Along the list of effect lengths: `sign` places.
+    FxBeats,
+    /// The effect channel switch has this deck. Held together with another
+    /// deck's row, the effect is on the master.
+    FxTarget,
     /// A latched loop of `beats`. The same pad again, while that loop is on,
     /// turns it off. Another length replaces it.
     BeatLoop,
@@ -164,6 +174,8 @@ struct FileMap {
     #[serde(default)]
     pad_mode: Option<String>,
     #[serde(default)]
+    hello: Vec<u8>,
+    #[serde(default)]
     input: Vec<FileBind>,
     #[serde(default)]
     light: Vec<FileLight>,
@@ -173,7 +185,8 @@ struct FileMap {
 struct FileLight {
     channel: u8,
     number: u8,
-    deck: u8,
+    #[serde(default)]
+    deck: Option<u8>,
     show: String,
     #[serde(default)]
     slot: Option<u8>,
@@ -254,7 +267,11 @@ impl Map {
         if file.name.is_empty() || file.port.is_empty() {
             return Err("a mapping needs a name and a match string".into());
         }
+        if !file.hello.is_empty() && (file.hello[0] != 0xF0 || file.hello.last() != Some(&0xF7)) {
+            return Err("hello is one system exclusive message, F0 to F7".into());
+        }
         Ok(Self {
+            hello: file.hello,
             name: file.name,
             port: file.port,
             binds,
@@ -287,6 +304,12 @@ impl Map {
     /// The pad mode the controller powers up in, when the file says.
     pub fn start_mode(&self) -> Option<u8> {
         self.start_mode
+    }
+
+    /// A message that asks the controller for its switch positions. Empty when
+    /// the file has none. The answer comes back as ordinary input.
+    pub fn hello(&self) -> &[u8] {
+        &self.hello
     }
 
     pub fn matches_port(&self, port_name: &str) -> bool {
@@ -325,7 +348,16 @@ impl FileBind {
             return Err(format!("MIDI channel {} is not 1..=16", self.channel));
         }
         let action = Action::parse(&self.action)?;
-        let needs_deck = !matches!(action, Action::Crossfader | Action::CueMix | Action::Browse);
+        let needs_deck = !matches!(
+            action,
+            Action::Crossfader
+                | Action::CueMix
+                | Action::Browse
+                | Action::Fx
+                | Action::FxDepth
+                | Action::FxBeats
+        );
+
         let deck = match self.deck {
             Some(deck) if deck >= 1 => deck - 1,
             Some(deck) => return Err(format!("deck {deck} is not numbered from 1")),
@@ -333,7 +365,9 @@ impl FileBind {
             None => 0,
         };
         let edge = match self.edge.as_deref() {
-            None if matches!(action, Action::JogTouch | Action::Shift) => Edge::Change,
+            None if matches!(action, Action::JogTouch | Action::Shift | Action::FxTarget) => {
+                Edge::Change
+            }
             None => Edge::Press,
             Some("press") => Edge::Press,
             Some("release") => Edge::Release,
@@ -424,14 +458,17 @@ impl FileLight {
         if !(1..=16).contains(&self.channel) {
             return Err(format!("MIDI channel {} is not 1..=16", self.channel));
         }
-        if self.deck == 0 {
-            return Err("a light's deck is numbered from 1".into());
-        }
+        let deck = match self.deck {
+            Some(deck) if deck >= 1 => deck - 1,
+            None if self.show == "fx" => 0,
+            _ => return Err("a light's deck is numbered from 1".into()),
+        };
         let show = match self.show.as_str() {
             "play" => Show::Play,
             "cue" => Show::Cue,
             "sync" => Show::Sync,
             "headphone-cue" => Show::HeadphoneCue,
+            "fx" => Show::Fx,
             "hot-cue" => match self.slot {
                 Some(slot) if (1..=8).contains(&slot) => Show::HotCue(slot - 1),
                 _ => return Err("a hot-cue light needs a slot from 1 to 8".into()),
@@ -449,7 +486,7 @@ impl FileLight {
         Ok(Light {
             channel: self.channel - 1,
             number: self.number,
-            deck: self.deck - 1,
+            deck,
             show,
         })
     }
@@ -477,6 +514,10 @@ impl Action {
             "eq" => Self::Eq,
             "filter" => Self::Filter,
             "cue-mix" => Self::CueMix,
+            "fx" => Self::Fx,
+            "fx-depth" => Self::FxDepth,
+            "fx-beats" => Self::FxBeats,
+            "fx-target" => Self::FxTarget,
             "beat-loop" => Self::BeatLoop,
             "beat-loop-exit" => Self::BeatLoopExit,
             "loop-roll" => Self::LoopRoll,
@@ -507,6 +548,8 @@ pub struct Session {
     /// Where each deck's tempo fader is. `-1` is the slow end, `1` the fast
     /// end. A fader is unknown until it moves: MIDI cannot ask.
     tempo_fader: Vec<Option<f64>>,
+    /// The decks the effect channel switch holds, one bit each.
+    fx_decks: u32,
     /// Last high and low bytes of each 14-bit fader.
     high: Vec<u8>,
     low: Vec<u8>,
@@ -524,6 +567,7 @@ impl Session {
             takeover,
             tempo_seen: vec![(0, 0.0); count],
             tempo_fader: vec![None; 4],
+            fx_decks: 0,
             high: vec![64; count],
             low: vec![0; count],
         }
@@ -613,6 +657,26 @@ impl Session {
             Action::LoopRoll if pressed => Command::LoopRoll(bind.beats),
             Action::LoopRoll => Command::LoopRollRelease,
             Action::BeatJump => Command::BeatJump(bind.beats),
+            Action::Fx => Command::SetFx(!now.fx()),
+            Action::FxBeats => Command::StepFxBeats(bind.sign.clamp(-100, 100) as i8),
+            Action::FxTarget => {
+                let bit = 1u32.checked_shl(u32::from(deck)).unwrap_or(0);
+                let before = self.fx_decks;
+                self.fx_decks = if pressed { before | bit } else { before & !bit };
+                // Between two positions the switch holds nothing for a moment.
+                if self.fx_decks == before || self.fx_decks == 0 {
+                    return None;
+                }
+                let target = if self.fx_decks.is_power_of_two() {
+                    FxTarget::Deck(self.fx_decks.trailing_zeros() as u8)
+                } else {
+                    FxTarget::Master
+                };
+                return Some(Output::Deck {
+                    deck: 0,
+                    command: Command::SetFxTarget(target),
+                });
+            }
             Action::LoopHalve => Command::LoopHalve,
             Action::LoopDouble => Command::LoopDouble,
             Action::Load => return Some(Output::Load(deck)),
@@ -771,7 +835,7 @@ impl Session {
                 }
                 return Some(Output::Crossfader(hardware as f32));
             }
-            Action::Eq | Action::Filter | Action::CueMix => {
+            Action::Eq | Action::Filter | Action::CueMix | Action::FxDepth => {
                 let MidiMessage::Control { number, value, .. } = message else {
                     return None;
                 };
@@ -782,6 +846,10 @@ impl Session {
                 let engine = match bind.action {
                     Action::Eq => eq_position(now.eq(deck, bind.band)),
                     Action::Filter => now.filter(deck),
+                    // Nothing hears the knob while the effect is off, so
+                    // there is nothing to catch.
+                    Action::FxDepth if !now.fx() => hardware,
+                    Action::FxDepth => now.fx_depth(),
                     _ => now.cue_mix(),
                 };
                 if !self.takeover[index].accept(hardware, engine.clamp(0.0, 1.0)) {
@@ -790,6 +858,7 @@ impl Session {
                 let command = match bind.action {
                     Action::Eq => Command::SetEq(bind.band, eq_gain(hardware) as f32),
                     Action::Filter => Command::SetFilter(filter_position(hardware) as f32),
+                    Action::FxDepth => Command::SetFxDepth(hardware as f32),
                     _ => return Some(Output::CueMix(hardware as f32)),
                 };
                 return Some(Output::Deck { deck, command });
@@ -1660,6 +1729,8 @@ range = 0.08
     /// old closures did.
     #[derive(Default)]
     struct Deckish {
+        fx: bool,
+        fx_depth: f64,
         eq_high: Option<f64>,
         filter: Option<f64>,
         cue_mix: f64,
@@ -1668,6 +1739,12 @@ range = 0.08
     }
 
     impl State for Deckish {
+        fn fx(&self) -> bool {
+            self.fx
+        }
+        fn fx_depth(&self) -> f64 {
+            self.fx_depth
+        }
         fn eq(&self, _deck: u8, band: EqBand) -> f64 {
             match band {
                 EqBand::High => self.eq_high.unwrap_or(1.0),
@@ -1818,6 +1895,59 @@ range = 0.08
             vec![Output::CueMix(1.0)],
             "a sweep across the whole knob is taken"
         );
+    }
+
+    #[test]
+    fn flx4_effect_section() {
+        let mut session = flx4();
+        let mut state = Deckish::default();
+        let one = |command| vec![Output::Deck { deck: 0, command }];
+        let target = |target| one(Command::SetFxTarget(target));
+        // The switch lets go of one position and takes the next.
+        // Recorded on the unit: 2, 1, 2, both, 2. Both is 1 and 2 together.
+        // Before each press the switch also releases notes nobody binds.
+        assert_eq!(session.handle(note(5, 17, 127), &state), target(FxTarget::Deck(1)));
+        assert_eq!(session.handle(note(4, 17, 0), &state), vec![]);
+        assert_eq!(session.handle(note(5, 16, 0), &state), vec![]);
+        assert_eq!(session.handle(note(5, 17, 0), &state), vec![]);
+        assert_eq!(session.handle(note(4, 16, 127), &state), target(FxTarget::Deck(0)));
+        assert_eq!(session.handle(note(4, 16, 0), &state), vec![]);
+        assert_eq!(session.handle(note(5, 17, 127), &state), target(FxTarget::Deck(1)));
+        assert_eq!(session.handle(note(4, 16, 127), &state), target(FxTarget::Master));
+        assert_eq!(session.handle(note(5, 17, 127), &state), vec![]);
+        assert_eq!(session.handle(note(4, 16, 0), &state), target(FxTarget::Deck(1)));
+        assert_eq!(session.handle(note(4, 74, 127), &state), one(Command::StepFxBeats(-1)));
+        assert_eq!(session.handle(note(4, 75, 127), &state), one(Command::StepFxBeats(1)));
+
+        // Off, the knob is taken wherever it is. On, it has to be caught.
+        assert_eq!(knob(&mut session, &state, 4, 2, 16383), one(Command::SetFxDepth(1.0)));
+        // The button sends on another channel with the switch on 2.
+        assert_eq!(session.handle(note(5, 71, 127), &state), one(Command::SetFx(true)));
+        state.fx = true;
+        state.fx_depth = 1.0;
+        assert_eq!(session.handle(note(4, 71, 127), &state), one(Command::SetFx(false)));
+        assert_eq!(session.handle(note(4, 71, 0), &state), vec![]);
+        assert_eq!(
+            knob(&mut session, &state, 4, 2, 12_000),
+            one(Command::SetFxDepth((12_000.0f64 / 16383.0) as f32)),
+            "a knob that set the depth goes on from there"
+        );
+        let mut fresh = flx4();
+        state.fx_depth = 0.2;
+        assert_eq!(knob(&mut fresh, &state, 4, 2, 12_000), vec![]);
+
+        let map = flx4().map().clone();
+        assert_eq!(map.hello().first(), Some(&0xF0));
+        assert_eq!(map.hello().last(), Some(&0xF7));
+        let lit = |state: &Deckish| {
+            map.lights()
+                .iter()
+                .filter(|light| light.show == Show::Fx && light.value(state, false) > 0)
+                .count()
+        };
+        assert_eq!(lit(&state), 2);
+        state.fx = false;
+        assert_eq!(lit(&state), 0);
     }
 
     #[test]

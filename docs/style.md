@@ -58,7 +58,8 @@ A box is a fact. A key is something to press. [design/settings-strip.html](../de
 What it is for is in [direction.md](direction.md#settings-strip). It is drawn by `ui/src/lib/SettingsStrip.svelte`.
 
 - 92 px high: a 44 px row with 20 px of empty ground above it and 28 px below. The empty ground separates it from the library, not a line. There are no lines inside it either.
-- The left 200 px names the subject, in line with the deck facts and with the track's colour bar. The rest is keys and boxes.
+- The left 200 px names the subject, and in General the effect's box sits beside the word. It is always `idle`: the note says `On` or `Off`, and the fill is the depth while it is on. It is there because the right end belongs to the fader boxes.
+- The name is in line with the deck facts and with the track's colour bar. The rest is keys and boxes.
 - One row, no scrolling and no second row, also at the minimum window of 960 px. When a subject does not fit, take a key out. A larger step is Shift or a drag on the wave, not another key.
 - With nothing wrong, General shows no fader box. It appears at the right end when a fader is out of line, so nothing else moves.
 - Undo and Close are always at the right end.

@@ -51,7 +51,7 @@
     };
   }
 
-  let desk = $state.raw<Pick<LiveMessage, "tempoRange" | "quantize" | "master" | "sync">>({});
+  let desk = $state.raw<Pick<LiveMessage, "tempoRange" | "quantize" | "master" | "sync" | "fx">>({});
   let send: (message: Control) => void = () => {};
   const strip = new Strip(
     () => decks,
@@ -169,7 +169,7 @@
         const next = message.decks.slice(0, 2).map((deck) => ({ ...deck, receivedAt: now }));
         while (next.length < 2) next.push(blank());
         live = next as [(typeof live)[0], (typeof live)[0]];
-        desk = { tempoRange: message.tempoRange, quantize: message.quantize, master: message.master, sync: message.sync };
+        desk = { tempoRange: message.tempoRange, quantize: message.quantize, master: message.master, sync: message.sync, fx: message.fx };
         strip.settle(now);
       },
       (open) => {

@@ -3,8 +3,9 @@
 //! Sync and the choice of the master deck are in `sync.rs`. A cue the master
 //! has not reached yet can start another deck.
 
-use crate::command::{Command, CueSlot};
+use crate::command::{Command, CueSlot, FxTarget};
 use crate::deck::Deck;
+use crate::echo::Echo;
 use crate::grid::Quantize;
 use crate::sync::Sync;
 
@@ -24,6 +25,8 @@ pub struct Engine {
     master_cue: bool,
     /// Per deck, whether that deck is in the channel-cue sum.
     headphone_cue: Vec<bool>,
+    /// The one effect, on a channel or on the mix.
+    echo: Echo,
     pub(crate) output_rate: u32,
     pub(crate) quantize: Quantize,
     pub(crate) sync: Sync,
@@ -64,6 +67,7 @@ impl Engine {
             cue_mix: 0.0,
             master_cue: false,
             headphone_cue: vec![false; count],
+            echo: Echo::new(count, output_rate),
             output_rate,
             quantize: Quantize::default(),
             sync: Sync::new(count),
@@ -149,6 +153,26 @@ impl Engine {
     /// Whether deck `index` is in the channel-cue sum. An unknown deck is off.
     pub fn headphone_cue(&self, index: usize) -> bool {
         self.headphone_cue.get(index).copied().unwrap_or(false)
+    }
+
+    /// Whether the effect is switched on. Its last repeats can still sound
+    /// when it is not.
+    pub fn fx(&self) -> bool {
+        self.echo.on
+    }
+
+    /// Effect depth. `0` is the original, `1` the repeats.
+    pub fn fx_depth(&self) -> f32 {
+        self.echo.depth
+    }
+
+    /// Effect length, one of [`crate::FX_BEATS`].
+    pub fn fx_beats(&self) -> f64 {
+        self.echo.beats()
+    }
+
+    pub fn fx_target(&self) -> FxTarget {
+        self.echo.target
     }
 
     /// Choose the master by hand. The engine goes on from there, and hands it
@@ -249,6 +273,39 @@ impl Engine {
         if let Command::SetGain(gain) = command {
             self.set_gain(deck, gain);
             return;
+        }
+        match command {
+            Command::SetFx(on) => {
+                self.echo.on = on;
+                return;
+            }
+            Command::SetFxDepth(depth) => {
+                self.echo.set_depth(depth);
+                return;
+            }
+            Command::SetFxFeedback(feedback) => {
+                self.echo.set_feedback(feedback);
+                return;
+            }
+            Command::SetFxBeats(beats) => {
+                self.echo.set_beats(beats);
+                return;
+            }
+            Command::StepFxBeats(steps) => {
+                self.echo.step_beats(steps);
+                return;
+            }
+            Command::SetFxTarget(target) => {
+                let exists = match target {
+                    FxTarget::Deck(deck) => usize::from(deck) < self.decks.len(),
+                    FxTarget::Master => true,
+                };
+                if exists {
+                    self.echo.target = target;
+                }
+                return;
+            }
+            _ => {}
         }
         if let Command::SetMaster = command {
             self.set_master((deck < self.decks.len()).then_some(deck));
@@ -413,12 +470,29 @@ impl Engine {
             }
     }
 
-    fn mix(&self, master: &mut [[f32; 2]], cue: &mut [[f32; 2]]) {
+    /// The tempo the effect counts its beats in: the deck it is on, or the
+    /// master deck. A deck without a grid leaves it to the other one.
+    fn fx_bpm(&self) -> Option<f64> {
+        let first = match self.echo.target {
+            FxTarget::Deck(deck) => Some(usize::from(deck)),
+            FxTarget::Master => None,
+        };
+        first
+            .into_iter()
+            .chain(self.master)
+            .chain(0..self.decks.len())
+            .find_map(|deck| self.heard_bpm(deck))
+    }
+
+    fn mix(&mut self, master: &mut [[f32; 2]], cue: &mut [[f32; 2]]) {
         debug_assert_eq!(master.len(), cue.len());
+        let bpm = self.fx_bpm();
+        let echoing = self.echo.aim(bpm);
         let (deck0, deck1) = self.crossfade();
         for (index, frame) in master.iter_mut().enumerate() {
             let mut mixed = [0.0f32; 2];
             let mut cued = [0.0f32; 2];
+            let mut feed = [0.0f32; 2];
             for deck in 0..self.decks.len() {
                 let sample = self.buffers[deck][index];
                 let mut gain = self.gains[deck];
@@ -427,14 +501,22 @@ impl Engine {
                 } else if deck == 1 {
                     gain *= deck1;
                 }
-                mixed[0] += sample[0] * gain;
-                mixed[1] += sample[1] * gain;
+                let mut heard = [sample[0] * gain, sample[1] * gain];
+                if echoing {
+                    heard = self.echo.insert(deck, heard, &mut feed);
+                }
+                mixed[0] += heard[0];
+                mixed[1] += heard[1];
                 if self.headphone_cue[deck] {
                     cued[0] += sample[0];
                     cued[1] += sample[1];
                 }
             }
-            *frame = mixed;
+            *frame = if echoing {
+                self.echo.finish(mixed, feed)
+            } else {
+                mixed
+            };
             cue[index] = cued;
         }
     }

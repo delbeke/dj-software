@@ -76,19 +76,23 @@ pub fn serve(options: &ScreenOptions) -> Result<(), HostError> {
         deck: 0,
         command: Command::SetCueSnap(config.deck.cue_snap_seconds()),
     });
+    let _ = producer.push(Directed {
+        deck: 0,
+        command: Command::SetFxFeedback(config.effects.echo_feedback as f32),
+    });
     let stop = Arc::new(AtomicBool::new(false));
+    let map = controller_map();
     let decks = DeckOutput::open(
         options.device.as_deref(),
+        map.as_ref().map(|map| map.port.as_str()),
         Arc::clone(&stage),
         consumer,
         Arc::clone(&stop),
     );
     let producer = Arc::new(Mutex::new(producer));
-    let midi = if options.midi {
-        attach_midi(Arc::clone(&producer), Arc::clone(&stage))
-    } else {
-        None
-    };
+    let midi = map
+        .filter(|_| options.midi)
+        .and_then(|map| attach_midi(map, Arc::clone(&producer), Arc::clone(&stage)));
     let clients = Arc::new(Mutex::new(Vec::new()));
     let desk = Arc::new(Desk::new(
         Arc::clone(&stage),
@@ -768,10 +772,8 @@ fn stream_opened(file: File, ticket: LoadTicket) -> Result<dj_engine::Audio, Rep
     }
 }
 
-fn attach_midi(
-    producer: Arc<Mutex<rtrb::Producer<Directed>>>,
-    stage: Arc<Stage>,
-) -> Option<crate::controller::Controller> {
+/// The mapping file, or nothing after saying what is wrong with it.
+fn controller_map() -> Option<dj_controllers::Map> {
     let path = PathBuf::from(crate::DEFAULT_MAP);
     let text = match std::fs::read_to_string(&path) {
         Ok(text) => text,
@@ -780,13 +782,20 @@ fn attach_midi(
             return None;
         }
     };
-    let map = match dj_controllers::Map::parse(&text) {
-        Ok(map) => map,
+    match dj_controllers::Map::parse(&text) {
+        Ok(map) => Some(map),
         Err(err) => {
-            eprintln!("{err}");
-            return None;
+            eprintln!("{}: {err}", path.display());
+            None
         }
-    };
+    }
+}
+
+fn attach_midi(
+    map: dj_controllers::Map,
+    producer: Arc<Mutex<rtrb::Producer<Directed>>>,
+    stage: Arc<Stage>,
+) -> Option<crate::controller::Controller> {
     let query = map.port.clone();
     match crate::controller::attach(map, &query, producer, stage.panel()) {
         Ok(controller) => {

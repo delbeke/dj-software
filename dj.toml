@@ -1,0 +1,21 @@
+# Settings read when the host starts. A key left out keeps its default, and
+# every value below is the default.
+
+[library]
+# Seconds a track has to be heard on the main output before it counts as played.
+played_after_seconds = 30
+
+[deck]
+# A track with no stored main cue waits on its first sound.
+auto_cue = true
+# The level, in dB below full scale, that counts as sound. Pioneer's players
+# offer -36 to -78 in steps of 6, and ship at -60.
+auto_cue_db = -60
+# A main or hot cue set this close to a beat, and an auto cue this close, go on
+# the beat. 0 keeps the exact playhead.
+cue_snap_ms = 50
+
+[effects]
+# How much of each echo comes back in the next one, 0 to 0.9. Lower is a
+# shorter tail: 0.3 loses 10 dB per repeat, 0.4 loses 8, 0.6 loses 4.
+echo_feedback = 0.4

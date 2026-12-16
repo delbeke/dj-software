@@ -2,7 +2,7 @@
 // it sent, and what Undo puts back. The host decides. A value sent here is
 // shown until the deck answers, so a held key steps from where it got to.
 
-import type { Control, CueMark, DeckLive, LiveMessage, LoadedTrack, Snap } from "./api";
+import type { Control, CueMark, DeckLive, Effect, LiveMessage, LoadedTrack, Snap } from "./api";
 import {
   beatFrames, GLIDE_BARS, MAX_BPM, MIN_BPM, moved, outOfLine, sameMark, settled, tappedBpm, type Grid, type MarkId,
 } from "./strip.ts";
@@ -65,13 +65,13 @@ export class Strip {
 
   private readonly tracks: () => (LoadedTrack | null)[];
   private readonly live: () => Stamp[];
-  private readonly state: () => Pick<LiveMessage, "tempoRange" | "quantize" | "master" | "sync">;
+  private readonly state: () => Pick<LiveMessage, "tempoRange" | "quantize" | "master" | "sync" | "fx">;
   private readonly send: (message: Control) => void;
 
   constructor(
     tracks: () => (LoadedTrack | null)[],
     live: () => Stamp[],
-    state: () => Pick<LiveMessage, "tempoRange" | "quantize" | "master" | "sync">,
+    state: () => Pick<LiveMessage, "tempoRange" | "quantize" | "master" | "sync" | "fx">,
     send: (message: Control) => void,
   ) {
     this.tracks = tracks;
@@ -115,6 +115,10 @@ export class Strip {
 
   get range(): number {
     return this.state().tempoRange ?? 0.08;
+  }
+
+  get fx(): Effect | null {
+    return this.state().fx ?? null;
   }
 
   get quantize(): Snap | null {

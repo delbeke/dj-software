@@ -7,7 +7,8 @@
 
 use std::sync::atomic::{AtomicI64, AtomicU16, AtomicU64, AtomicU8, Ordering};
 
-use dj_engine::{CueSlot, Engine, EqBand, SyncMode};
+use dj_engine::{CueSlot, Engine, EqBand, FxTarget, SyncMode};
+use dj_protocol::FxState;
 
 const DECKS: usize = 2;
 
@@ -35,6 +36,11 @@ pub struct Panel {
     loop_beats: [AtomicU64; DECKS],
     crossfader: AtomicU64,
     cue_mix: AtomicU64,
+    fx: AtomicU8,
+    fx_depth: AtomicU64,
+    fx_beats: AtomicU64,
+    /// The deck the effect is on. [`ON_MASTER`] is the whole mix.
+    fx_target: AtomicU8,
     browse: AtomicI64,
     loads: [AtomicU64; DECKS],
     /// The map's number for each deck's pad mode. [`NO_MODE`] until known.
@@ -42,6 +48,7 @@ pub struct Panel {
 }
 
 const NO_MODE: u8 = u8::MAX;
+const ON_MASTER: u8 = u8::MAX;
 
 fn float(value: f64) -> AtomicU64 {
     AtomicU64::new(value.to_bits())
@@ -86,6 +93,10 @@ impl Default for Panel {
             loop_beats: std::array::from_fn(|_| float(f64::NAN)),
             crossfader: float(0.5),
             cue_mix: float(0.0),
+            fx: AtomicU8::new(0),
+            fx_depth: float(0.5),
+            fx_beats: float(1.0),
+            fx_target: AtomicU8::new(ON_MASTER),
             browse: AtomicI64::new(0),
             loads: std::array::from_fn(|_| AtomicU64::new(0)),
             pad_mode: std::array::from_fn(|_| AtomicU8::new(NO_MODE)),
@@ -166,6 +177,16 @@ impl Panel {
             .store(f64::from(engine.crossfader()).to_bits(), Ordering::Relaxed);
         self.cue_mix
             .store(f64::from(engine.cue_mix()).to_bits(), Ordering::Relaxed);
+        self.fx.store(u8::from(engine.fx()), Ordering::Relaxed);
+        self.fx_depth
+            .store(f64::from(engine.fx_depth()).to_bits(), Ordering::Relaxed);
+        self.fx_beats
+            .store(engine.fx_beats().to_bits(), Ordering::Relaxed);
+        let target = match engine.fx_target() {
+            FxTarget::Deck(deck) => deck,
+            FxTarget::Master => ON_MASTER,
+        };
+        self.fx_target.store(target, Ordering::Relaxed);
     }
 
     /// The browse knob turned. Clockwise is positive.
@@ -205,6 +226,17 @@ impl Panel {
     pub fn tempo_fader(&self, deck: u8) -> Option<f64> {
         let throw = self.tempo_fader.get(deck as usize).map(read)?;
         throw.is_finite().then_some(throw)
+    }
+
+    /// The effect, for the screen.
+    pub fn fx_state(&self) -> FxState {
+        let target = self.fx_target.load(Ordering::Relaxed);
+        FxState {
+            on: self.fx.load(Ordering::Relaxed) != 0,
+            depth: read(&self.fx_depth),
+            beats: read(&self.fx_beats),
+            deck: (target != ON_MASTER).then_some(target),
+        }
     }
 
     /// Every browse click since the host started.
@@ -271,6 +303,14 @@ impl dj_controllers::State for Panel {
         read(&self.cue_mix)
     }
 
+    fn fx(&self) -> bool {
+        self.fx.load(Ordering::Relaxed) != 0
+    }
+
+    fn fx_depth(&self) -> f64 {
+        read(&self.fx_depth)
+    }
+
     fn looping(&self, deck: u8) -> bool {
         bit(&self.looping, deck)
     }
@@ -324,6 +364,33 @@ mod tests {
         engine.apply(1, Command::SetHeadphoneCue(false));
         panel.publish(&engine);
         assert!(!panel.headphone_cue(1));
+    }
+
+    #[test]
+    fn the_effect_is_published() {
+        let panel = Panel::default();
+        let mut engine = Engine::new(48_000);
+        panel.publish(&engine);
+        assert_eq!(panel.fx_state(), Panel::default().fx_state());
+        for command in [
+            Command::SetFx(true),
+            Command::SetFxDepth(0.25),
+            Command::StepFxBeats(-1),
+            Command::SetFxTarget(FxTarget::Deck(1)),
+        ] {
+            engine.apply(0, command);
+        }
+        panel.publish(&engine);
+        assert!(panel.fx());
+        assert_eq!(
+            panel.fx_state(),
+            FxState {
+                on: true,
+                depth: 0.25,
+                beats: 0.75,
+                deck: Some(1)
+            }
+        );
     }
 
     #[test]

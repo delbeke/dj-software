@@ -21,6 +21,8 @@ pub(crate) enum Show {
     /// same.
     Sync,
     HeadphoneCue,
+    /// The effect is on. The light's deck is ignored.
+    Fx,
     /// The pad holds a hot cue. Slot from 0.
     HotCue(u8),
     /// A loop of this many beats is on.
@@ -66,6 +68,7 @@ impl Light {
                 SyncMode::Semi => blink,
                 SyncMode::On => true,
             },
+            Show::Fx => state.fx(),
             Show::HeadphoneCue => state.headphone_cue(deck),
             Show::HotCue(slot) => state.hot_cue(deck, slot),
             Show::BeatLoop(beats) => state
