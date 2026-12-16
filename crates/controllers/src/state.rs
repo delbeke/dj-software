@@ -86,11 +86,6 @@ pub trait State {
         SyncMode::Off
     }
 
-    /// This deck is the master because it was chosen by hand.
-    fn master_pinned(&self, _deck: u8) -> bool {
-        false
-    }
-
     /// The pad mode the controller is in on this deck, as the map numbers
     /// its modes. Absent until the map knows it.
     fn pad_mode(&self, _deck: u8) -> Option<u8> {

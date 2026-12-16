@@ -195,7 +195,7 @@ export type Control =
   | { do: "quantize"; snap: Snap }
   | { do: "tempoRange"; range: number }
   | { do: "keyLock"; deck: number; on: boolean }
-  | { do: "master"; deck: number; on: boolean }
+  | { do: "master"; deck: number }
   | { do: "glide"; deck: number; tempo: number; beats: number }
   | { do: "stopGlide"; deck: number }
   | { do: "grid"; deck: number; trackId: number; grid: { bpm: number; origin: number } | null }
@@ -213,8 +213,6 @@ export type LiveMessage = {
   loads?: number[];
   /** The deck that leads the mix. */
   master?: number | null;
-  /** The master was chosen by hand. It holds until that deck stops. */
-  masterPinned?: boolean;
   /** Beat sync, one state for both decks. */
   sync?: "off" | "semi" | "on";
   /** Half the travel of the tempo faders: 0.08 is ±8%. */

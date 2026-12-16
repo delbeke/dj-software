@@ -95,9 +95,8 @@ pub struct CuePoint {
 /// deck. They are totals, not events, so a screen that misses a message still
 /// moves by the right amount: it acts on the change since the last one it saw.
 ///
-/// `master` is the deck that leads the mix, absent until one plays, and
-/// `master_pinned` is true while it was chosen by hand. `sync` is `off`,
-/// `semi`, or `on` for both decks.
+/// `master` is the deck that leads the mix, absent until one plays. `sync` is
+/// `off`, `semi`, or `on` for both decks.
 /// `tempo_range` is half the travel of the tempo faders: `0.08` is ±8%.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -107,7 +106,6 @@ pub struct LiveState {
     pub browse: i64,
     pub loads: Vec<u64>,
     pub master: Option<u8>,
-    pub master_pinned: bool,
     pub sync: &'static str,
     pub tempo_range: f64,
     pub quantize: Snap,
@@ -152,7 +150,6 @@ pub enum Control {
     },
     Master {
         deck: u8,
-        on: bool,
     },
     /// Move the tempo to `tempo` over `beats`. No beats is at once.
     Glide {

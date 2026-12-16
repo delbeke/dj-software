@@ -151,17 +151,18 @@ impl Engine {
         self.headphone_cue.get(index).copied().unwrap_or(false)
     }
 
-    /// Choose the master by hand. It holds until that deck stops or takes
-    /// another file. An index past the last deck, or nothing, clears both the
-    /// choice and the master, and the next buffer chooses one.
+    /// Choose the master by hand. The engine goes on from there, and hands it
+    /// over when that deck stops or another one becomes clearly louder. An
+    /// index past the last deck, or nothing, clears the master, and the next
+    /// buffer chooses one.
     ///
     /// While another deck is armed, the cue that will fire is read again from
     /// the new master. Choosing the armed deck itself drops the arm. Clearing
     /// the master leaves the arm waiting, with no cue until one returns.
     pub fn set_master(&mut self, index: Option<usize>) {
         let master = index.filter(|index| *index < self.decks.len());
-        self.pin_master(master);
         self.change_master(master);
+        self.master_chosen();
     }
 
     pub(crate) fn change_master(&mut self, master: Option<usize>) {
@@ -259,10 +260,6 @@ impl Engine {
         }
         if let Command::ClearStartOnNextCue = command {
             self.clear_start_on_next_cue();
-            return;
-        }
-        if let Command::AutoMaster = command {
-            self.pin_master(None);
             return;
         }
         if deck >= self.decks.len() {

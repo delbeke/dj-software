@@ -296,7 +296,6 @@ impl Deck {
             Command::SetFilter(position) => self.set_filter(position),
             Command::Sync
             | Command::SetMaster
-            | Command::AutoMaster
             | Command::ArmStartOnNextCue
             | Command::ClearStartOnNextCue
             | Command::SetCrossfader(_)

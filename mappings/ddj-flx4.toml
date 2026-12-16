@@ -69,8 +69,7 @@ number = 88
 deck = 2
 action = "sync"
 
-# Right deck. Holding Beat Sync makes this deck the master, and holding it
-# again lets the engine choose.
+# Right deck. Holding Beat Sync makes this deck the master.
 [[input]]
 message = "note"
 channel = 2
@@ -199,9 +198,8 @@ number = 88
 deck = 1
 action = "sync"
 
-# Left deck. Holding Beat Sync makes this deck the master, and holding it again
-# lets the engine choose. The controller sends this instead of the short-press
-# note.
+# Left deck. Holding Beat Sync makes this deck the master. The controller sends
+# this instead of the short-press note.
 [[input]]
 message = "note"
 channel = 1

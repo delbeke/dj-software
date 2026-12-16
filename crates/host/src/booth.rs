@@ -300,14 +300,12 @@ impl Stage {
                 fader: self.panel.tempo_fader(index as u8),
             });
         }
-        let master = Some(self.master.load(Ordering::Relaxed)).filter(|deck| *deck != NO_MASTER);
         LiveState {
             revision: self.revision(),
             decks,
             browse: self.panel.browsed(),
             loads: self.panel.loads(),
-            master_pinned: master.is_some_and(|deck| State::master_pinned(&*self.panel, deck)),
-            master,
+            master: Some(self.master.load(Ordering::Relaxed)).filter(|deck| *deck != NO_MASTER),
             sync: match State::sync(&*self.panel) {
                 SyncMode::Off => "off",
                 SyncMode::Semi => "semi",
@@ -942,10 +940,8 @@ mod tests {
                 command: Command::SetMaster,
             })
             .unwrap();
-        assert!(stage.snapshot().master_pinned);
         service(&mut engine, &stage, &mut consumer, &mut data, 2);
         let free = stage.snapshot();
-        assert!(!free.master_pinned);
         assert_eq!(free.master, Some(0), "chosen again: it is the one that plays");
         assert_eq!(free.sync, "on");
     }

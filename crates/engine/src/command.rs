@@ -162,14 +162,11 @@ pub enum Command {
     Scan(f64),
     /// Mixer crossfader. `0` is deck 0, `1` is deck 1. The deck index is ignored.
     SetCrossfader(f32),
-    /// Make this deck the master by hand. It stays the master until it stops
-    /// or takes another file, and then the engine chooses again. An index past
-    /// the last deck clears the choice and the master. This is not the
-    /// headphone master cue ([`Command::SetMasterCue`]).
+    /// Make this deck the master. The engine goes on from there, and hands it
+    /// over when that deck stops or another one becomes clearly louder. An
+    /// index past the last deck clears the master. This is not the headphone
+    /// master cue ([`Command::SetMasterCue`]).
     SetMaster,
-    /// Drop the choice made by [`Command::SetMaster`], so the engine chooses
-    /// the master again. The deck index is ignored.
-    AutoMaster,
     /// Arm this deck to start from its main cue when the master reaches the
     /// next stored cue. Main, hot, and memory cues all count. Nothing ahead
     /// waits; the cue does not wrap.

@@ -19,8 +19,6 @@ pub struct Panel {
     at_cue: AtomicU8,
     /// 0 is off, 1 semi, 2 on.
     sync: AtomicU8,
-    /// The deck chosen as the master by hand. [`NO_DECK`] without one.
-    pinned: AtomicU8,
     /// One bit per pad, eight per deck.
     hot: AtomicU16,
     tempo: [AtomicU64; DECKS],
@@ -44,7 +42,6 @@ pub struct Panel {
 }
 
 const NO_MODE: u8 = u8::MAX;
-const NO_DECK: u8 = u8::MAX;
 
 fn float(value: f64) -> AtomicU64 {
     AtomicU64::new(value.to_bits())
@@ -78,7 +75,6 @@ impl Default for Panel {
             looping: AtomicU8::new(0),
             at_cue: AtomicU8::new(0),
             sync: AtomicU8::new(0),
-            pinned: AtomicU8::new(NO_DECK),
             hot: AtomicU16::new(0),
             tempo: std::array::from_fn(|_| float(1.0)),
             tempo_moves: std::array::from_fn(|_| AtomicU64::new(0)),
@@ -165,10 +161,6 @@ impl Panel {
             SyncMode::On => 2,
         };
         self.sync.store(sync, Ordering::Relaxed);
-        let pinned = engine.master().filter(|_| engine.master_pinned());
-        let pinned = pinned.and_then(|deck| u8::try_from(deck).ok());
-        self.pinned
-            .store(pinned.unwrap_or(NO_DECK), Ordering::Relaxed);
         self.hot.store(hot, Ordering::Relaxed);
         self.crossfader
             .store(f64::from(engine.crossfader()).to_bits(), Ordering::Relaxed);
@@ -298,10 +290,6 @@ impl dj_controllers::State for Panel {
             1 => SyncMode::Semi,
             _ => SyncMode::On,
         }
-    }
-
-    fn master_pinned(&self, deck: u8) -> bool {
-        deck != NO_DECK && self.pinned.load(Ordering::Relaxed) == deck
     }
 
     fn pad_mode(&self, deck: u8) -> Option<u8> {

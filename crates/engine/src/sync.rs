@@ -53,10 +53,11 @@ pub(crate) struct Sync {
     /// Per deck, the phase in beats that sync leaves alone. A grid edit sets
     /// it, so the beat that is heard does not move when the lines do.
     offsets: Vec<f64>,
-    /// The master chosen by hand.
-    pinned: Option<usize>,
-    /// The chosen master has played, so stopping it ends the choice.
-    pinned_played: bool,
+    /// The deck that was clearly louder already when the DJ chose the master by
+    /// hand. It has to fall back and pass it again before it takes over.
+    passed_over: Option<usize>,
+    /// The master played in the last buffer, so its stop is noticed.
+    master_played: bool,
 }
 
 impl Sync {
@@ -66,8 +67,8 @@ impl Sync {
             anchor: None,
             beats: vec![1.0; decks],
             offsets: vec![0.0; decks],
-            pinned: None,
-            pinned_played: false,
+            passed_over: None,
+            master_played: false,
         }
     }
 }
@@ -77,11 +78,6 @@ impl Engine {
         self.sync.mode
     }
 
-    /// The master was chosen by hand and the choice still stands.
-    pub fn master_pinned(&self) -> bool {
-        self.sync.pinned.is_some()
-    }
-
     /// Call after another file, its grid, and its cues are on `deck`. Semi
     /// returns to on, and the new track takes the tempo of the other deck.
     pub fn loaded(&mut self, deck: usize) {
@@ -89,8 +85,8 @@ impl Engine {
             return;
         }
         self.pending_plays[deck] = None;
-        if self.sync.pinned == Some(deck) {
-            self.sync.pinned = None;
+        if self.master == Some(deck) {
+            self.sync.passed_over = None;
         }
         if self.sync.anchor == Some(deck) {
             self.sync.anchor = None;
@@ -509,25 +505,10 @@ impl Engine {
         beats < 0.99 || (beats - beats.round()).abs() > 0.01
     }
 
-    /// Choose the master by hand, or with nothing let go of it.
-    pub(crate) fn pin_master(&mut self, deck: Option<usize>) {
-        self.sync.pinned = deck;
-        self.sync.pinned_played = deck.is_some_and(|deck| self.decks[deck].is_playing());
-    }
-
-    /// Choose the master: the deck picked by hand, else the only one that
-    /// plays, else the one that led already until another is clearly louder.
-    /// With nothing playing the last one stays.
-    pub(crate) fn elect_master(&mut self) {
-        if let Some(deck) = self.sync.pinned {
-            let playing = self.decks[deck].is_playing();
-            if playing || !self.sync.pinned_played {
-                self.sync.pinned_played = playing;
-                return;
-            }
-            self.sync.pinned = None;
-        }
-        let mut best = self.master.filter(|deck| self.decks[*deck].is_playing());
+    /// The deck that should lead instead of `master`: one that plays while
+    /// `master` does not, or one that is clearly louder.
+    fn challenger(&self, master: Option<usize>) -> Option<usize> {
+        let mut best = master.filter(|deck| self.decks[*deck].is_playing());
         for deck in (0..self.decks.len()).filter(|deck| self.decks[*deck].is_playing()) {
             let wins = best.is_none_or(|best| {
                 deck != best && self.level(deck) > self.level(best) * LOUDER + LOUDER_FLOOR
@@ -536,8 +517,37 @@ impl Engine {
                 best = Some(deck);
             }
         }
-        if best.is_some() {
-            self.change_master(best);
+        best.filter(|best| Some(*best) != master)
+    }
+
+    /// The DJ chose the master. It is a change, not a lock: a deck that leads
+    /// already does not take it straight back, but the next change counts.
+    pub(crate) fn master_chosen(&mut self) {
+        self.sync.passed_over = self.master.and(self.challenger(self.master));
+        self.sync.master_played = self.master_plays();
+    }
+
+    fn master_plays(&self) -> bool {
+        self.master
+            .is_some_and(|deck| self.decks[deck].is_playing())
+    }
+
+    /// Keep the master, or hand it to the deck that leads now. With nothing
+    /// playing the last one stays.
+    pub(crate) fn elect_master(&mut self) {
+        let plays = self.master_plays();
+        if self.sync.master_played && !plays {
+            self.sync.passed_over = None;
+        }
+        self.sync.master_played = plays;
+        let challenger = self.challenger(self.master);
+        if challenger == self.sync.passed_over {
+            return;
+        }
+        self.sync.passed_over = None;
+        if challenger.is_some() {
+            self.change_master(challenger);
+            self.sync.master_played = true;
         }
     }
 }

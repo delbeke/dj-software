@@ -176,7 +176,7 @@ One state for both decks, and one button on each.
 The master is the deck that leads the mix: start on next cue waits for its cues, and anything that follows the beat will follow it. It does not decide which deck adapts.
 
 - The only deck that plays is the master. With both playing, the one that led stays until the other is clearly louder, by about 2 dB, counting the channel fader and the crossfader. With none playing the last one stays.
-- Holding the sync button makes that deck the master by hand, until it stops or takes another track. Holding it again gives the choice back. The settings strip shows the master and can do the same.
+- Holding the sync button makes that deck the master. It is a change, not a lock: the master moves on when that deck stops, takes another track, or the other one becomes clearly louder. A deck that was clearly louder already does not take it straight back; it has to drop and rise again. The settings strip shows the master and can do the same.
 
 ## Start on next cue
 

@@ -120,7 +120,7 @@ enum Action {
     Play,
     Cue,
     Sync,
-    /// Make the deck the master, or let the engine choose again.
+    /// Make the deck the master.
     Master,
     LoopIn,
     LoopOut,
@@ -640,7 +640,6 @@ impl Session {
             Action::HotCue => Command::JumpCue(CueSlot::Hot(bind.slot)),
             Action::HotCueEdit => Command::ToggleCue(CueSlot::Hot(bind.slot)),
             Action::Sync => Command::Sync,
-            Action::Master if now.master_pinned(deck) => Command::AutoMaster,
             Action::Master => Command::SetMaster,
             Action::LoopIn => Command::LoopIn,
             Action::LoopOut => Command::LoopOut,
@@ -1244,15 +1243,11 @@ range = 0.08
 
     #[test]
     fn flx4_beat_sync_is_a_short_press_and_the_master_a_long_one() {
-        struct Pinned(Option<u8>);
-        impl State for Pinned {
-            fn master_pinned(&self, deck: u8) -> bool {
-                self.0 == Some(deck)
-            }
-        }
+        struct Idle;
+        impl State for Idle {}
         let text = include_str!("../../../mappings/ddj-flx4.toml");
         let mut session = Session::new(Map::parse(text).unwrap());
-        let mut press = |channel: u8, note: u8, pinned: Option<u8>| {
+        let mut press = |channel: u8, note: u8| {
             let mut sent = Vec::new();
             for velocity in [127, 0] {
                 let message = MidiMessage::Note {
@@ -1260,16 +1255,14 @@ range = 0.08
                     note,
                     velocity,
                 };
-                sent.extend(session.handle(message, &Pinned(pinned)));
+                sent.extend(session.handle(message, &Idle));
             }
             sent
         };
         for deck in [0, 1] {
             let only = |command| vec![Output::Deck { deck, command }];
-            assert_eq!(press(deck, 88, None), only(Command::Sync));
-            assert_eq!(press(deck, 92, None), only(Command::SetMaster));
-            assert_eq!(press(deck, 92, Some(1 - deck)), only(Command::SetMaster));
-            assert_eq!(press(deck, 92, Some(deck)), only(Command::AutoMaster));
+            assert_eq!(press(deck, 88), only(Command::Sync));
+            assert_eq!(press(deck, 92), only(Command::SetMaster));
         }
     }
 

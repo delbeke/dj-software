@@ -125,9 +125,7 @@
       </div>
       <div class="set">
         {#each [0, 1] as number (number)}
-          {@const on = strip.master === number}
-          {@const pinned = on && strip.masterPinned}
-          <Key text="Deck {number + 1}" small={pinned ? "Master set" : "Master"} {on} off={!strip.deck(number)} press={() => strip.setMaster(number, !pinned)} />
+          <Key text="Deck {number + 1}" small="Master" on={strip.master === number} off={!strip.deck(number)} press={() => strip.setMaster(number)} />
         {/each}
       </div>
       <div class="set end">

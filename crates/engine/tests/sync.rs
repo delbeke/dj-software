@@ -433,30 +433,57 @@ fn the_master_is_the_deck_that_leads_the_mix() {
 }
 
 #[test]
-fn a_master_chosen_by_hand_holds_until_that_deck_stops() {
+fn choosing_the_master_changes_it_and_does_not_lock_it() {
     let mut engine = mixing(120.0, 120.0);
+    let master_after = |engine: &mut Engine, deck: usize, command: Command| {
+        engine.apply(deck, command);
+        run(engine, 1_000);
+        engine.master()
+    };
     assert_eq!(engine.master(), Some(0));
+    assert_eq!(master_after(&mut engine, 1, Command::SetMaster), Some(1));
+    assert_eq!(
+        master_after(&mut engine, 1, Command::SetGain(0.5)),
+        Some(0),
+        "the other one becomes clearly louder"
+    );
+
+    // Deck 0 is louder already, so it does not take the master straight back.
+    assert_eq!(master_after(&mut engine, 1, Command::SetMaster), Some(1));
+    assert_eq!(master_after(&mut engine, 1, Command::SetGain(0.3)), Some(1));
+    assert_eq!(master_after(&mut engine, 1, Command::SetGain(1.0)), Some(1));
+    assert_eq!(
+        master_after(&mut engine, 1, Command::SetGain(0.3)),
+        Some(0),
+        "louder again after they were level"
+    );
+
+    assert_eq!(master_after(&mut engine, 1, Command::SetMaster), Some(1));
+    assert_eq!(
+        master_after(&mut engine, 1, Command::Pause),
+        Some(0),
+        "the chosen deck stops"
+    );
+}
+
+#[test]
+fn a_paused_deck_chosen_as_master_keeps_it_until_it_has_played() {
+    let mut engine = pair(120.0, 120.0);
+    engine.apply(0, Command::Play);
+    run(&mut engine, 1_000);
     engine.apply(1, Command::SetMaster);
-    engine.apply(1, Command::SetGain(0.0));
     run(&mut engine, 1_000);
     assert_eq!(engine.master(), Some(1));
-    assert!(engine.master_pinned());
-
+    engine.apply(1, Command::Play);
+    run(&mut engine, 48_000);
+    assert_eq!(engine.master(), Some(1));
     engine.apply(1, Command::Pause);
     run(&mut engine, 256);
     assert_eq!(engine.master(), Some(0));
-    assert!(!engine.master_pinned());
 
-    // Chosen while paused, it waits for the deck to play.
     engine.apply(1, Command::SetMaster);
-    run(&mut engine, 1_000);
-    assert_eq!(engine.master(), Some(1));
+    run(&mut engine, 256);
     load(&mut engine, 1, 124.0);
     run(&mut engine, 256);
     assert_eq!(engine.master(), Some(0), "another track ends the choice");
-
-    engine.apply(1, Command::SetMaster);
-    engine.apply(9, Command::AutoMaster);
-    run(&mut engine, 256);
-    assert_eq!(engine.master(), Some(0));
 }

@@ -128,7 +128,6 @@ fn commands_and_rendering_do_not_allocate() {
         engine.apply(1, Command::ArmStartOnNextCue);
         engine.process(&mut buffer);
         engine.apply(1, Command::ClearStartOnNextCue);
-        engine.apply(4, Command::AutoMaster);
         engine.apply(4, Command::SetMaster);
         engine.process(&mut buffer);
         engine.apply(1, Command::ClearLoop);
