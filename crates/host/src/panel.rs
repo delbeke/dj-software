@@ -7,7 +7,7 @@
 
 use std::sync::atomic::{AtomicI64, AtomicU16, AtomicU64, AtomicU8, Ordering};
 
-use dj_engine::{CueSlot, Engine, EqBand};
+use dj_engine::{CueSlot, Engine, EqBand, SyncMode};
 
 const DECKS: usize = 2;
 
@@ -17,7 +17,10 @@ pub struct Panel {
     headphone_cue: AtomicU8,
     looping: AtomicU8,
     at_cue: AtomicU8,
-    following: AtomicU8,
+    /// 0 is off, 1 semi, 2 on.
+    sync: AtomicU8,
+    /// The deck chosen as the master by hand. [`NO_DECK`] without one.
+    pinned: AtomicU8,
     /// One bit per pad, eight per deck.
     hot: AtomicU16,
     tempo: [AtomicU64; DECKS],
@@ -41,6 +44,7 @@ pub struct Panel {
 }
 
 const NO_MODE: u8 = u8::MAX;
+const NO_DECK: u8 = u8::MAX;
 
 fn float(value: f64) -> AtomicU64 {
     AtomicU64::new(value.to_bits())
@@ -73,7 +77,8 @@ impl Default for Panel {
             headphone_cue: AtomicU8::new(0),
             looping: AtomicU8::new(0),
             at_cue: AtomicU8::new(0),
-            following: AtomicU8::new(0),
+            sync: AtomicU8::new(0),
+            pinned: AtomicU8::new(NO_DECK),
             hot: AtomicU16::new(0),
             tempo: std::array::from_fn(|_| float(1.0)),
             tempo_moves: std::array::from_fn(|_| AtomicU64::new(0)),
@@ -100,7 +105,6 @@ impl Panel {
         let mut cued = 0u8;
         let mut looping = 0u8;
         let mut at_cue = 0u8;
-        let mut following = 0u8;
         let mut hot = 0u16;
         for index in 0..DECKS {
             let Some(deck) = engine.deck(index) else {
@@ -118,9 +122,6 @@ impl Panel {
             }
             if engine.headphone_cue(index) {
                 cued |= flag;
-            }
-            if deck.is_following() {
-                following |= flag;
             }
             let held = deck.is_previewing_cue();
             if held || (!deck.is_playing() && deck.at_main_cue()) {
@@ -158,7 +159,16 @@ impl Panel {
         self.headphone_cue.store(cued, Ordering::Relaxed);
         self.looping.store(looping, Ordering::Relaxed);
         self.at_cue.store(at_cue, Ordering::Relaxed);
-        self.following.store(following, Ordering::Relaxed);
+        let sync = match engine.sync_mode() {
+            SyncMode::Off => 0,
+            SyncMode::Semi => 1,
+            SyncMode::On => 2,
+        };
+        self.sync.store(sync, Ordering::Relaxed);
+        let pinned = engine.master().filter(|_| engine.master_pinned());
+        let pinned = pinned.and_then(|deck| u8::try_from(deck).ok());
+        self.pinned
+            .store(pinned.unwrap_or(NO_DECK), Ordering::Relaxed);
         self.hot.store(hot, Ordering::Relaxed);
         self.crossfader
             .store(f64::from(engine.crossfader()).to_bits(), Ordering::Relaxed);
@@ -282,8 +292,16 @@ impl dj_controllers::State for Panel {
         bit(&self.at_cue, deck)
     }
 
-    fn following(&self, deck: u8) -> bool {
-        bit(&self.following, deck)
+    fn sync(&self) -> SyncMode {
+        match self.sync.load(Ordering::Relaxed) {
+            0 => SyncMode::Off,
+            1 => SyncMode::Semi,
+            _ => SyncMode::On,
+        }
+    }
+
+    fn master_pinned(&self, deck: u8) -> bool {
+        deck != NO_DECK && self.pinned.load(Ordering::Relaxed) == deck
     }
 
     fn pad_mode(&self, deck: u8) -> Option<u8> {

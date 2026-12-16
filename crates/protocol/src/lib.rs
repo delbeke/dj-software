@@ -27,7 +27,7 @@ pub const PROTOCOL_VERSION: u32 = 1;
 /// a cue is still ahead. The screen marks that frame.
 ///
 /// `tempo` is the tempo fader, source seconds per output second: `1.0` is
-/// the recorded speed and `1.02` is 2% faster. Sync writes it when it engages.
+/// the recorded speed and `1.02` is 2% faster. Sync writes it as well.
 /// A jog, a nudge, or a scratch does not change it.
 ///
 /// `cues` is every cue the deck holds right now, so a cue set on the
@@ -35,8 +35,8 @@ pub const PROTOCOL_VERSION: u32 = 1;
 /// first, then the pads, then the memory cues.
 ///
 /// `grid` is the grid the deck plays on, which an edit moves before the
-/// catalogue has it. `sync` is true while the deck follows the master, and
-/// `gliding` while its tempo is on its way to another.
+/// catalogue has it. `gliding` is true while its tempo is on its way to
+/// another.
 ///
 /// `fader` is where the hardware tempo fader points, `-1` at the slow end and
 /// `1` at the fast end. Times `LiveState::tempo_range`, plus one, it is a
@@ -60,7 +60,6 @@ pub struct DeckState {
     pub cues: Vec<CuePoint>,
     pub grid: Option<GridPoint>,
     pub key_lock: bool,
-    pub sync: bool,
     pub gliding: bool,
     pub fader: Option<f64>,
 }
@@ -96,7 +95,9 @@ pub struct CuePoint {
 /// deck. They are totals, not events, so a screen that misses a message still
 /// moves by the right amount: it acts on the change since the last one it saw.
 ///
-/// `master` is the deck sync follows, absent until one is chosen.
+/// `master` is the deck that leads the mix, absent until one plays, and
+/// `master_pinned` is true while it was chosen by hand. `sync` is `off`,
+/// `semi`, or `on` for both decks.
 /// `tempo_range` is half the travel of the tempo faders: `0.08` is ±8%.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -106,6 +107,8 @@ pub struct LiveState {
     pub browse: i64,
     pub loads: Vec<u64>,
     pub master: Option<u8>,
+    pub master_pinned: bool,
+    pub sync: &'static str,
     pub tempo_range: f64,
     pub quantize: Snap,
 }
@@ -149,6 +152,7 @@ pub enum Control {
     },
     Master {
         deck: u8,
+        on: bool,
     },
     /// Move the tempo to `tempo` over `beats`. No beats is at once.
     Glide {

@@ -225,6 +225,7 @@ function leader() {
   if (a.playing !== b.playing) return a.playing ? 0 : 1;
   return a.playing && b.left < a.left ? 1 : 0;
 }
+const far = d => Math.abs(d.pitch) > REACH + 1e-6;
 function facts(i) {
   const d = deck[i], o = deck[1 - i], hush = set.who === "incoming" && leader() === i;
   if (!d.t) return ["BPM","Key","Left","Pitch"].map(label => ({label,s:"none",v:"—"}));
@@ -234,7 +235,7 @@ function facts(i) {
     {label:"BPM", s:bs[0], sub:bs[1], v:b ? b.toFixed(2) : "—", orig:d.t.bpm?.toFixed(2)},
     {label:ks[1] || "Key", s:ks[0], v:NAMES[d.t.key] ?? "—"},
     {label:"Left", s:ts, sub:"of " + clock(d.t.dur), v:clock(d.left, d.left < set.warnAt), blink:d.playing && d.left < set.blinkAt && d.left > 0, drain:1 - d.left / d.t.dur},
-    {label:"Pitch %", s:"idle", v:Math.abs(d.pitch) < .005 ? "0.00" : signed(d.pitch, 2)},
+    {label:far(d) ? "Far %" : "Pitch %", s:far(d) ? "alarm" : "idle", blink:far(d) && !d.playing, v:Math.abs(d.pitch) < .005 ? "0.00" : signed(d.pitch, 2)},
   ];
 }
 const inner = f => `${f.drain != null ? `<i class="drain" style="width:${(f.drain * 100).toFixed(1)}%"></i>` : ""}<div class="row"><span>${esc(f.label)}</span>${f.sub ? `<span>${esc(f.sub)}</span>` : ""}</div><div class="val"><div class="num" role="img" aria-label="${esc(f.v)}">${digits(f.v)}</div>${f.orig ? `<div class="orig"><i>Orig</i>${esc(f.orig)}</div>` : ""}</div>`;
@@ -296,7 +297,8 @@ function sheet() {
     F({label:"Left",s:"idle",sub:"of 6:12",v:"4:08",drain:.33},"Time left","The dark part grows as the track plays.") +
     F({label:"Left",s:"warn",sub:"of 6:12",v:"0:24.6",drain:.93},"Time short",`Below ${set.warnAt} seconds, tenths appear.`) +
     F({label:"Left",s:"alarm",sub:"of 6:12",v:"0:08.2",drain:.98},"Time critical",`Below ${set.alarmAt} seconds.`) +
-    F({label:"Left",s:"alarm",sub:"of 6:12",v:"0:03.4",drain:.99,blink:true},"Blinking",`Below ${set.blinkAt} seconds while playing. Nothing else blinks.`);
+    F({label:"Left",s:"alarm",sub:"of 6:12",v:"0:03.4",drain:.99,blink:true},"Blinking",`Below ${set.blinkAt} seconds while playing.`) +
+    F({label:"Far %",s:"alarm",v:"+28.00",blink:true},"Stretched too far",`More than ${REACH}% from the recorded speed. It blinks until the deck plays, and then stays red.`,1);
 }
 
 /* ---- controls ---- */
@@ -305,7 +307,7 @@ const pick = (id, label, opts, v) => `<label class="field" for="${id}"><span>${l
 const slide = (id, label, min, max, step) => `<label class="field" for="${id}"><span>${label}</span><input type="range" id="${id}" min="${min}" max="${max}" step="${step}"><output id="${id}o"></output></label>`;
 [0, 1].forEach(i => {
   $("c" + i).innerHTML = pick(`track${i}`, "Track", [["","Empty"], ...TRACKS.map((t, n) => [n, t.title])]) + pick(`key${i}`, "Key", [["","Not analysed"], ...KEYS.map(k => [k, `${NAMES[k]} (${k})`])]) +
-    slide(`bpm${i}`, "Track BPM", 60, 180, .5) + slide(`pitch${i}`, "Pitch", -8, 8, .01) + slide(`left${i}`, "Time left", 0, 420, .1) +
+    slide(`bpm${i}`, "Track BPM", 60, 180, .5) + slide(`pitch${i}`, "Pitch", -30, 30, .01) + slide(`left${i}`, "Time left", 0, 420, .1) +
     `<button class="act" id="play${i}" style="margin-top:8px"></button>`;
   const on = (name, fn) => $(name + i).addEventListener("input", e => { if (name === "track" || deck[i].t) fn(deck[i], e.target.value); situation = ""; panel(); });
   on("track", (d, v) => { deck[i] = v === "" ? mk(null, 0, 0, false) : mk(+v, 0, TRACKS[v].dur, d.playing); });

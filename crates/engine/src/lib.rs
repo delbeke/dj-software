@@ -9,6 +9,7 @@ mod engine;
 mod eq;
 mod grid;
 mod keylock;
+mod sync;
 
 pub use audio::{
     decode, decode_streaming, Audio, DecodeError, LoadEpoch, LoadSlot, LoadTicket, CHUNK_FRAMES,
@@ -18,5 +19,6 @@ pub use deck::Deck;
 pub use dj_protocol::crossover;
 pub use engine::Engine;
 pub use grid::{matched_tempo, phase_error, BeatGrid, Division, Playhead, Quantize};
+pub use sync::SyncMode;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

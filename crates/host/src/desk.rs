@@ -89,7 +89,8 @@ impl Desk {
                 }
             }
             Control::KeyLock { deck, on } => self.send(deck, Command::SetKeyLock(on)),
-            Control::Master { deck } => {
+            Control::Master { deck, on: false } => self.send(deck, Command::AutoMaster),
+            Control::Master { deck, on: true } => {
                 // A deck past the last one would clear the master.
                 if deck < 2 {
                     self.send(deck, Command::SetMaster);

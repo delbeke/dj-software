@@ -65,13 +65,13 @@ export class Strip {
 
   private readonly tracks: () => (LoadedTrack | null)[];
   private readonly live: () => Stamp[];
-  private readonly state: () => Pick<LiveMessage, "tempoRange" | "quantize" | "master">;
+  private readonly state: () => Pick<LiveMessage, "tempoRange" | "quantize" | "master" | "masterPinned" | "sync">;
   private readonly send: (message: Control) => void;
 
   constructor(
     tracks: () => (LoadedTrack | null)[],
     live: () => Stamp[],
-    state: () => Pick<LiveMessage, "tempoRange" | "quantize" | "master">,
+    state: () => Pick<LiveMessage, "tempoRange" | "quantize" | "master" | "masterPinned" | "sync">,
     send: (message: Control) => void,
   ) {
     this.tracks = tracks;
@@ -103,7 +103,7 @@ export class Strip {
       position: live.position,
       playing: live.playing,
       tempo: live.tempo ?? 1,
-      sync: live.sync ?? false,
+      sync: (this.state().sync ?? "off") !== "off",
       gliding: live.gliding ?? false,
       keyLock: live.keyLock ?? false,
       fader: live.fader ?? null,
@@ -123,6 +123,10 @@ export class Strip {
 
   get master(): number | null {
     return this.state().master ?? null;
+  }
+
+  get masterPinned(): boolean {
+    return this.state().masterPinned ?? false;
   }
 
   get canUndo(): boolean {
@@ -313,8 +317,9 @@ export class Strip {
     this.send({ do: "keyLock", deck, on });
   }
 
-  setMaster(deck: number) {
-    this.send({ do: "master", deck });
+  /** Off lets the engine choose the master again. */
+  setMaster(deck: number, on: boolean) {
+    this.send({ do: "master", deck, on });
   }
 
   goTo(deck: number, tempo: number) {

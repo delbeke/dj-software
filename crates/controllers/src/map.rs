@@ -120,7 +120,8 @@ enum Action {
     Play,
     Cue,
     Sync,
-    SyncOff,
+    /// Make the deck the master, or let the engine choose again.
+    Master,
     LoopIn,
     LoopOut,
     LoopExit,
@@ -460,7 +461,7 @@ impl Action {
             "play" => Self::Play,
             "cue" => Self::Cue,
             "sync" => Self::Sync,
-            "sync-off" => Self::SyncOff,
+            "master" => Self::Master,
             "loop-in" => Self::LoopIn,
             "loop-out" => Self::LoopOut,
             "loop-exit" => Self::LoopExit,
@@ -639,7 +640,8 @@ impl Session {
             Action::HotCue => Command::JumpCue(CueSlot::Hot(bind.slot)),
             Action::HotCueEdit => Command::ToggleCue(CueSlot::Hot(bind.slot)),
             Action::Sync => Command::Sync,
-            Action::SyncOff => Command::SyncOff,
+            Action::Master if now.master_pinned(deck) => Command::AutoMaster,
+            Action::Master => Command::SetMaster,
             Action::LoopIn => Command::LoopIn,
             Action::LoopOut => Command::LoopOut,
             Action::LoopExit => Command::ClearLoop,
@@ -1238,6 +1240,37 @@ range = 0.08
         let map = Map::parse(text).expect("flx4 map");
         assert!(map.matches_port("DDJ-FLX4"));
         assert!(!map.matches_port("Speakers"));
+    }
+
+    #[test]
+    fn flx4_beat_sync_is_a_short_press_and_the_master_a_long_one() {
+        struct Pinned(Option<u8>);
+        impl State for Pinned {
+            fn master_pinned(&self, deck: u8) -> bool {
+                self.0 == Some(deck)
+            }
+        }
+        let text = include_str!("../../../mappings/ddj-flx4.toml");
+        let mut session = Session::new(Map::parse(text).unwrap());
+        let mut press = |channel: u8, note: u8, pinned: Option<u8>| {
+            let mut sent = Vec::new();
+            for velocity in [127, 0] {
+                let message = MidiMessage::Note {
+                    channel,
+                    note,
+                    velocity,
+                };
+                sent.extend(session.handle(message, &Pinned(pinned)));
+            }
+            sent
+        };
+        for deck in [0, 1] {
+            let only = |command| vec![Output::Deck { deck, command }];
+            assert_eq!(press(deck, 88, None), only(Command::Sync));
+            assert_eq!(press(deck, 92, None), only(Command::SetMaster));
+            assert_eq!(press(deck, 92, Some(1 - deck)), only(Command::SetMaster));
+            assert_eq!(press(deck, 92, Some(deck)), only(Command::AutoMaster));
+        }
     }
 
     #[test]

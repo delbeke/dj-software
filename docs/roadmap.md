@@ -92,12 +92,18 @@ The read wraps and the join crossfades. Loop in, loop out, and loop exit are on 
 
 ## 7. Sync
 
-Sync seeks once, then bends. Sync and sync off are on the FLX4. A queued command chooses the master, and a queued command arms or clears the other deck. The controller does not send those yet (block 13). The screen marks the cue that will fire.
+How it behaves is in [direction.md](direction.md#beat-sync). Sync seeks once, then bends. The sync button and the master are on the FLX4. A queued command arms or clears the other deck, and the controller does not send that yet (block 13). The screen marks the cue that will fire.
 
 - [x] Sync seeks once on engage, then bends by at most 3%
 - [x] A 140 BPM track following 70 stays at double-time
 - [x] Start on the master's next cue
 - [x] Sync and sync off on the FLX4
+- [x] One sync state for both decks: on, semi, and off. A tempo change on either deck moves both
+- [x] The deck that is loaded, started, or pressed adapts, and a deck that plays is left alone
+- [x] A late press on a hot cue lands on the beat while sync is on, and the cue button stops exactly on the cue
+- [x] A half-time deck is not pulled around on every other beat
+- [x] The engine chooses the master from what plays and how loud it is
+- [ ] Beat sync checked on a plugged-in FLX4: the three modes and their light, a brush of the wheel against a real bend, and a start before and after the beat
 
 ## 8. Jog, nudge, and scratch
 
@@ -167,7 +173,8 @@ Each of these already changes the engine. The map has no action for it, or the c
 - [x] Loop roll from a pad
 - [x] Beat jump from a pad
 - [x] A queued command chooses the master deck
-- [ ] The controller sends that command
+- [x] The controller sends that command: holding the sync button
+- [ ] Holding the sync button checked on a plugged-in FLX4
 - [x] A queued command arms start-on-next-cue, and a queued command clears the arm
 - [ ] The controller sends those commands
 - [x] The live state names the cue that will fire, and the screen marks it

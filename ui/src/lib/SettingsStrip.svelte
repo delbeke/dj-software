@@ -125,7 +125,9 @@
       </div>
       <div class="set">
         {#each [0, 1] as number (number)}
-          <Key text="Deck {number + 1}" small="Master" on={strip.master === number} off={!strip.deck(number)} press={() => strip.setMaster(number)} />
+          {@const on = strip.master === number}
+          {@const pinned = on && strip.masterPinned}
+          <Key text="Deck {number + 1}" small={pinned ? "Master set" : "Master"} {on} off={!strip.deck(number)} press={() => strip.setMaster(number, !pinned)} />
         {/each}
       </div>
       <div class="set end">
@@ -237,12 +239,12 @@
         {:else}
           <Key
             text="To fader"
-            small={deck.sync ? "Sync off" : at.percent == null ? "—" : signed(at.percent, 2)}
+            small={at.percent == null ? "—" : signed(at.percent, 2)}
             off={!strip.outOfLine[index]}
             press={() => at.percent != null && strip.goTo(index, 1 + at.percent / 100)}
           />
         {/if}
-        <Key text="To zero" small={deck.sync ? "Sync off" : "0.00"} off={Math.abs(deck.tempo - 1) < 0.00005} press={() => strip.goTo(index, 1)} />
+        <Key text="To zero" small="0.00" off={Math.abs(deck.tempo - 1) < 0.00005} press={() => strip.goTo(index, 1)} />
       </div>
       {@render ending(false)}
     {:else if subject.kind === "mark" && deck}

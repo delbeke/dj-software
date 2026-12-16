@@ -2,7 +2,7 @@
 
 use std::f64::consts::PI;
 
-use dj_engine::{phase_error, Audio, BeatGrid, Command, CueSlot, Deck, Engine, Playhead};
+use dj_engine::{phase_error, Audio, BeatGrid, Command, CueSlot, Deck, Engine, Playhead, SyncMode};
 
 fn tone(frequency: f64, sample_rate: u32, frames: u32) -> Audio {
     let mut samples = Vec::with_capacity(frames as usize);
@@ -736,7 +736,8 @@ fn sync_locks_double_time_once_then_bends() {
     let beat = rate as f64 * 60.0 / 140.0;
     engine.deck_mut(1).unwrap().seek_frames(0.3 * beat);
     let before = engine.deck(1).unwrap().position_frames();
-    engine.set_master(Some(0));
+    // Off, and on again for deck 1.
+    engine.apply(1, Command::Sync);
     engine.apply(1, Command::Sync);
 
     let tempo = engine.deck(1).unwrap().tempo();
@@ -781,78 +782,7 @@ fn sync_locks_double_time_once_then_bends() {
         (nudged - 1_050.0).abs() < 5.0,
         "nudge should be five percent with sync standing aside, moved {nudged}"
     );
-    assert!(
-        !engine.deck(1).unwrap().is_following(),
-        "a nudge on a playing deck turns sync off"
-    );
-}
-
-/// Two decks at 120 BPM, both playing, deck 1 synced to deck 0.
-fn synced_pair(rate: u32) -> Engine {
-    let mut engine = Engine::new(rate);
-    let audio = tone(220.0, rate, rate * 20);
-    engine.deck_mut(0).unwrap().load(audio.clone());
-    engine.deck_mut(1).unwrap().load(audio);
-    engine.deck_mut(0).unwrap().set_grid(Some(grid(120.0)));
-    engine.deck_mut(1).unwrap().set_grid(Some(grid(120.0)));
-    engine.deck_mut(0).unwrap().play();
-    engine.deck_mut(1).unwrap().play();
-    engine.set_master(Some(0));
-    engine.apply(1, Command::Sync);
-    assert!(engine.deck(1).unwrap().is_following());
-    engine
-}
-
-/// Deck 1 against deck 0, in beats.
-fn gap_in_beats(engine: &Engine, rate: u32) -> f64 {
-    let beat = rate as f64 * 60.0 / 120.0;
-    let gap = engine.deck(1).unwrap().position_frames() - engine.deck(0).unwrap().position_frames();
-    gap / beat
-}
-
-#[test]
-fn a_nudge_turns_sync_off_and_the_release_keeps_the_new_phase() {
-    let rate = 48_000u32;
-    let mut engine = synced_pair(rate);
-    let mut buffer = vec![[0.0; 2]; 256];
-    engine.process(&mut buffer);
-    let locked = gap_in_beats(&engine, rate);
-
-    engine.apply(1, Command::Nudge(0.03));
-    for _ in 0..(rate as usize / 256) {
-        engine.process(&mut buffer);
-    }
-    engine.apply(1, Command::NudgeRelease);
-    let bent = gap_in_beats(&engine, rate);
-    assert!(
-        (bent - locked).abs() > 0.03,
-        "the nudge should move the phase"
-    );
-    assert!(!engine.deck(1).unwrap().is_following());
-
-    for _ in 0..(rate as usize * 4 / 256) {
-        engine.process(&mut buffer);
-    }
-    let kept = gap_in_beats(&engine, rate);
-    assert!(
-        (kept - bent).abs() < 1e-6,
-        "sync pulled the phase back from {bent} to {kept}"
-    );
-}
-
-#[test]
-fn a_jog_on_a_playing_deck_turns_sync_off() {
-    let mut engine = synced_pair(48_000);
-    engine.apply(1, Command::Jog(0.02));
-    assert!(!engine.deck(1).unwrap().is_following());
-}
-
-#[test]
-fn a_scrub_on_a_paused_deck_keeps_sync() {
-    let mut engine = synced_pair(48_000);
-    engine.apply(1, Command::Pause);
-    engine.apply(1, Command::Jog(0.5));
-    assert!(engine.deck(1).unwrap().is_following());
+    assert_eq!(engine.sync_mode(), SyncMode::Semi);
 }
 
 #[test]
@@ -869,9 +799,10 @@ fn sync_without_a_master_grid_keeps_a_waiting_cue_jump() {
     follower.apply(Command::SetCue(CueSlot::Hot(0)));
     follower.seek_frames(18_000.0);
     follower.play();
-    engine.set_master(Some(0));
 
     engine.apply(1, Command::JumpCue(CueSlot::Hot(0)));
+    // Off, and on again for deck 1.
+    engine.apply(1, Command::Sync);
     engine.apply(1, Command::Sync);
     let mut past_the_beat = vec![[0.0; 2]; 7_000];
     engine.process(&mut past_the_beat);
@@ -918,7 +849,7 @@ fn start_on_next_cue_launches_the_other_deck() {
     engine.process(&mut later);
     assert!(engine.deck(1).unwrap().is_playing());
     assert!(engine.armed_deck().is_none());
-    assert!(engine.deck(1).unwrap().is_following());
+    assert_eq!(engine.sync_mode(), SyncMode::On);
 }
 
 #[test]
@@ -1091,7 +1022,7 @@ fn start_on_next_cue_counts_a_memory_cue() {
     let mut later = vec![[0.0; 2]; 1_000];
     engine.process(&mut later);
     assert!(engine.deck(1).unwrap().is_playing());
-    assert!(engine.deck(1).unwrap().is_following());
+    assert_eq!(engine.sync_mode(), SyncMode::On);
     assert!(engine.armed_deck().is_none());
     assert!(engine.firing_cue().is_none());
 }
@@ -1137,7 +1068,7 @@ fn a_queued_arm_names_the_next_cue_and_starts_the_other_deck() {
     let mut later = vec![[0.0; 2]; 1_000];
     engine.process(&mut later);
     assert!(engine.deck(1).unwrap().is_playing());
-    assert!(engine.deck(1).unwrap().is_following());
+    assert_eq!(engine.sync_mode(), SyncMode::On);
     assert!(engine.armed_deck().is_none());
     assert!(engine.firing_cue().is_none());
 }
