@@ -199,6 +199,31 @@ impl Audio {
         let fraction = (position - index as f64) as f32;
         lerp(frames[index], frames[index + 1], fraction)
     }
+
+    /// The frame nearest to `position`, for a read that looks past the
+    /// playhead: the stretcher, and the curve between two frames. Silence outside the track. Where the worker has not
+    /// published yet, the frames before the edge are mirrored across it: the
+    /// chunk is usually there by the time the playhead is, and a hole would
+    /// be heard before that. The deck fades out if it is not.
+    pub(crate) fn frame_near(&self, position: f64) -> [f32; 2] {
+        if position < -0.5 {
+            return [0.0, 0.0];
+        }
+        let index = (position + 0.5) as u64;
+        let Some(live) = &self.live else {
+            return self.frames.get(index as usize).copied().unwrap_or_default();
+        };
+        let published = live.observe_published();
+        if index < published {
+            return live.frame(index, published);
+        }
+        if live.resolved().is_some_and(|end| index >= end) {
+            return [0.0, 0.0];
+        }
+        (2 * published)
+            .checked_sub(index + 1)
+            .map_or([0.0, 0.0], |mirrored| live.frame(mirrored, published))
+    }
 }
 
 /// Why [`decode`] returned no audio.

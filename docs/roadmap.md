@@ -43,10 +43,10 @@ The callback owns playback. Play, the channel faders, and the crossfader are on 
 
 ## 2. Tempo, pitch, and key lock
 
-Tempo and pitch are different numbers. Key lock is on in the engine. The hardware cannot turn it off yet (block 13). The overlap-add is the stretcher until block 21.
+Tempo and pitch are different numbers. Key lock is on in the engine. The hardware cannot turn it off yet (block 13). The stretcher itself is block 21.
 
 - [x] Tempo and pitch are separate numbers
-- [x] Key lock with the overlap-add stretcher between 0.25× and 4×, bypassed at unity tempo
+- [x] Key lock between 0.25× and 4×, bypassed at unity tempo
 - [x] Tempo fader, 14-bit, Pioneer direction, ±8%
 
 ## 3. Beat grid
@@ -289,9 +289,15 @@ The screen loads a track over localhost and listens for position and speed. This
 
 ## 21. Key-lock stretcher
 
-The overlap-add path is what ships. This replacement waits until libclang builds on this machine. The blocks around it do not wait on it.
+Our own phase vocoder replaced the overlap-add, which lost the bass and played a 44.1 kHz file sharp on a 48 kHz card. It measures at least as well as Signalsmith Stretch on the same tracks and keeps attacks sharper, so the Signalsmith build is no longer needed.
 
-- [ ] Signalsmith stretch replaces the overlap-add once libclang builds on this machine
+- [x] The pitch holds from bass to treble, whatever the rates of the file and the card
+- [x] Attacks are copied from the recording, on the beat
+- [x] Reads between two frames are band-limited, with key lock on or off
+- [x] Hiss and hi-hats do not ring at very low tempos: from 18% slower the hiss is made anew instead of repeated
+- [x] Pieter listens to it on the FLX4 with his own tracks
+- [ ] A limiter on the master: a stretched club master peaks up to 4 dB above full scale, and two decks can add up to more
+- [ ] Later, if a 96 kHz card is ever used: scale the grain lengths with the card's rate. The pitch is already right there, but the grains last half as long and the band splits land twice as high (`NOMINAL_RATE` in `keylock.rs`)
 
 ## 22. Lighting OSC feed
 

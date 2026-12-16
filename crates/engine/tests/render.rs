@@ -550,7 +550,9 @@ fn render_join(
 ) -> Vec<[f32; 2]> {
     let rate = 48_000u32;
     let mut deck = Deck::new();
-    deck.load(ramp(0.002, rate, rate * 2));
+    // Full scale at the end of the file. The stretcher starts from a filtered
+    // copy that holds a trace, 75 dB down, of the out point behind it.
+    deck.load(ramp(0.00001, rate, rate * 2));
     deck.set_key_lock(key_lock);
     deck.set_tempo(tempo);
     assert!(deck.set_loop(0.0, 24_000.0));
@@ -931,4 +933,202 @@ fn pcm16_wav(audio: &Audio) -> Vec<u8> {
     out.extend_from_slice(&data_len.to_le_bytes());
     out.extend_from_slice(&data);
     out
+}
+
+/// Level of exactly `hz` in `samples`, 1 for a full-scale sine. Over two
+/// seconds a tone that is half a hertz off is gone.
+fn level_at(samples: &[f32], rate: u32, hz: f64) -> f64 {
+    let (mut re, mut im) = (0.0, 0.0);
+    for (index, sample) in samples.iter().enumerate() {
+        let phase = 2.0 * PI * hz * index as f64 / f64::from(rate);
+        re += f64::from(*sample) * phase.cos();
+        im += f64::from(*sample) * phase.sin();
+    }
+    re.hypot(im) * 2.0 / samples.len() as f64
+}
+
+/// A 44.1 kHz file on a 48 kHz card, which is the usual pair. The grains used
+/// to be copied frame for frame, so every key-locked track played 1.5
+/// semitones sharp, and bass notes were not locked at all.
+#[test]
+fn key_lock_keeps_the_pitch_on_a_card_with_another_rate() {
+    for tempo in [0.84, 0.92, 1.08, 1.16] {
+        for tone in [55.0, 110.0, 440.0, 3_000.0] {
+            let mut deck = Deck::new();
+            deck.load(sine(tone, 44_100, 44_100 * 6));
+            deck.set_key_lock(true);
+            deck.set_tempo(tempo);
+            deck.play();
+            let out = left(&render_buffers(&mut deck, 48_000 * 3, 48_000));
+            let settled = &out[24_000..24_000 + 96_000];
+            let level = level_at(settled, 48_000, tone);
+            assert!(
+                (level - 1.0).abs() < 0.05,
+                "{tone} Hz at tempo {tempo} has level {level}"
+            );
+        }
+    }
+}
+
+/// A thump with a click in front, like a kick drum.
+fn kick(index: usize, rate: f64) -> f32 {
+    let t = index as f64 / rate;
+    let body = (2.0 * PI * (50.0 * t + 5.4 * (1.0 - (-t / 0.03).exp()))).sin();
+    let click = (index as f64 * 2.1).sin() * (1.0 - index as f64 / 96.0).max(0.0);
+    ((body * 0.6 + click * 0.3) * (-t / 0.09).exp()) as f32
+}
+
+#[test]
+fn a_key_locked_kick_lands_on_the_beat_and_stays_sharp() {
+    let rate = 48_000;
+    let mut frames = vec![[0.0; 2]; 48_000 * 8];
+    for beat in 0..16 {
+        for index in 0..12_000 {
+            frames[beat * 24_000 + index] = [kick(index, 48_000.0); 2];
+        }
+    }
+    for tempo in [0.92, 1.08] {
+        let mut deck = Deck::new();
+        deck.load(Audio::from_frames(rate, frames.clone()));
+        deck.set_key_lock(true);
+        deck.set_tempo(tempo);
+        deck.play();
+        let out = left(&render_buffers(&mut deck, rate * 6, rate));
+        let energy = |range: std::ops::Range<usize>| -> f32 {
+            let len = range.len() as f32;
+            out[range].iter().map(|s| s * s).sum::<f32>() / len
+        };
+        for beat in 2..10 {
+            let at = (beat as f64 * 24_000.0 / tempo).round() as usize;
+            // The first 4 ms, which is what makes a kick hit.
+            let want: f32 = (0..192).map(|i| kick(i, 48_000.0).powi(2)).sum::<f32>() / 192.0;
+            let got = energy(at..at + 192);
+            let decibels = 10.0 * (got / want).log10();
+            assert!(
+                decibels.abs() < 1.5,
+                "tempo {tempo}: the attack of beat {beat} changed by {decibels} dB"
+            );
+            let early = 10.0 * (energy(at - 960..at - 96) / want).log10();
+            assert!(
+                early < -25.0,
+                "tempo {tempo}: beat {beat} is heard early, at {early} dB"
+            );
+        }
+    }
+}
+
+/// The stretcher reads ahead. A loop left just before its end must not let
+/// the head of the loop through.
+#[test]
+fn leaving_a_key_locked_loop_late_does_not_play_its_head() {
+    let rate = 48_000;
+    let frames = (0..rate * 4)
+        .map(|i| {
+            // Silence at the head of the loop, a tone everywhere else.
+            let loud = !(24_000..34_000).contains(&i);
+            let value = (2.0 * PI * 440.0 * f64::from(i) / f64::from(rate)).sin();
+            [if loud { value as f32 } else { 0.0 }; 2]
+        })
+        .collect();
+    let mut deck = Deck::new();
+    deck.load(Audio::from_frames(rate, frames));
+    deck.set_key_lock(true);
+    deck.set_tempo(1.05);
+    assert!(deck.set_loop(24_000.0, 72_000.0));
+    deck.seek_frames(60_000.0);
+    deck.play();
+    while deck.position_frames() < 71_000.0 {
+        render(&mut deck, 64, rate);
+    }
+    deck.apply(Command::ClearLoop);
+    let out = render_buffers(&mut deck, 8_192, rate);
+    for (index, cycle) in out.chunks(128).enumerate() {
+        let peak = cycle.iter().map(|frame| frame[0].abs()).fold(0.0, f32::max);
+        assert!(peak > 0.8, "a hole {} frames on, peak {peak}", index * 128);
+    }
+}
+
+/// Sync bends a tempo back and forth over 1, and the button goes on and off.
+/// Neither may click.
+#[test]
+fn crossing_unity_and_switching_key_lock_do_not_click() {
+    let rate = 48_000;
+    let mut deck = Deck::new();
+    deck.load(sine(220.0, rate, rate * 20));
+    deck.set_key_lock(true);
+    deck.play();
+    let mut out = Vec::new();
+    for round in 0..6 {
+        for tempo in [1.004, 1.0, 0.996, 1.0] {
+            deck.set_tempo(tempo);
+            out.extend(render_buffers(&mut deck, 4_096, rate));
+        }
+        deck.set_tempo(1.0);
+        // Long enough for the plain reader to take over again.
+        let pause = if round % 2 == 0 { rate * 3 / 2 } else { 2_048 };
+        out.extend(render_buffers(&mut deck, pause, rate));
+        deck.set_tempo(1.03);
+        out.extend(render_buffers(&mut deck, 4_096, rate));
+        deck.set_key_lock(false);
+        out.extend(render_buffers(&mut deck, 4_096, rate));
+        deck.set_key_lock(true);
+    }
+    let biggest = max_step(&out);
+    let allowed = sine_max_step(220.0, rate) * 2.0;
+    assert!(
+        biggest < allowed,
+        "a switch clicked: step {biggest} exceeded {allowed}"
+    );
+}
+
+/// Power of the sound, and how much each short stretch of it repeats itself a
+/// few milliseconds later. Hiss that repeats itself sounds metallic.
+fn level_and_repeats(samples: &[f32]) -> (f64, f64) {
+    const BLOCK: usize = 2_048;
+    let (mut power, mut repeats) = (0.0, 0.0);
+    let blocks = samples.chunks_exact(BLOCK);
+    let count = blocks.len() as f64;
+    for block in blocks {
+        let product = |lag: usize| -> f64 {
+            block[lag..]
+                .iter()
+                .zip(block)
+                .map(|(a, b)| f64::from(a * b))
+                .sum::<f64>()
+                / (BLOCK - lag) as f64
+        };
+        let level = product(0);
+        power += level / count;
+        let squares: f64 = (64..512).map(|lag| (product(lag) / level).powi(2)).sum();
+        repeats += squares / 448.0 / count;
+    }
+    (power, repeats)
+}
+
+#[test]
+fn key_locked_hiss_at_half_speed_does_not_ring() {
+    let rate = 48_000;
+    let mut seed = 1u32;
+    let hiss: Vec<[f32; 2]> = (0..rate * 4)
+        .map(|_| {
+            [(); 2].map(|()| {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                (seed >> 8) as f32 / (1u32 << 24) as f32 - 0.5
+            })
+        })
+        .collect();
+    let (level, repeats) = level_and_repeats(&left(&hiss));
+
+    let mut deck = Deck::new();
+    deck.load(Audio::from_frames(rate, hiss));
+    deck.set_key_lock(true);
+    deck.set_tempo(0.5);
+    deck.play();
+    let out = left(&render_buffers(&mut deck, rate * 7, rate));
+    let (slow_level, slow_repeats) = level_and_repeats(&out[rate as usize / 2..]);
+
+    let louder = 10.0 * (slow_level / level).log10();
+    assert!(louder.abs() < 1.0, "the hiss changed level by {louder} dB");
+    let more = slow_repeats / repeats;
+    assert!(more < 1.5, "the hiss repeats itself {more} times as much");
 }

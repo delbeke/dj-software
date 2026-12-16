@@ -8,4 +8,5 @@ description = "Realtime decks and mixer. No sockets, no database, no files of it
 
 [dependencies]
 dj-protocol.workspace = true
+rustfft = "6.4.1"
 symphonia.workspace = true

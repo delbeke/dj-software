@@ -9,6 +9,7 @@ mod engine;
 mod eq;
 mod grid;
 mod keylock;
+mod sinc;
 mod sync;
 
 pub use audio::{
