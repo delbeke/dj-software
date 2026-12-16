@@ -103,7 +103,7 @@ How it behaves is in [direction.md](direction.md#beat-sync). Sync seeks once, th
 - [x] A late press on a hot cue lands on the beat while sync is on, and the cue button stops exactly on the cue
 - [x] A half-time deck is not pulled around on every other beat
 - [x] The engine chooses the master from what plays and how loud it is
-- [ ] Beat sync checked on a plugged-in FLX4: the three modes and their light, a brush of the wheel against a real bend, and a start before and after the beat
+- [x] Beat sync checked on a plugged-in FLX4: the three modes and their light, a brush of the wheel against a real bend, and a start before and after the beat
 
 ## 8. Jog, nudge, and scratch
 
