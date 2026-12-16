@@ -174,7 +174,7 @@ Each of these already changes the engine. The map has no action for it, or the c
 - [x] Beat jump from a pad
 - [x] A queued command chooses the master deck
 - [x] The controller sends that command: holding the sync button
-- [ ] Holding the sync button checked on a plugged-in FLX4
+- [x] Holding the sync button checked on a plugged-in FLX4
 - [x] A queued command arms start-on-next-cue, and a queued command clears the arm
 - [ ] The controller sends those commands
 - [x] The live state names the cue that will fire, and the screen marks it
