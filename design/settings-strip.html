@@ -48,6 +48,7 @@ button.box:hover::after{content:"";position:absolute;inset:0;box-shadow:inset 0 
 .strip.gone{display:none}
 .subject{justify-content:center;gap:1px;padding-block:0;border-right:0}
 .subject::before{top:2px;bottom:2px}
+.subject .fx{position:absolute;top:0;right:8px;bottom:0;display:flex}
 .subject .title{display:flex;align-items:center;gap:6px}
 .flag{flex:none;min-width:16px;height:16px;padding:0 4px;font:600 11px/16px "Segoe UI",sans-serif;text-align:center;color:#101216;background:var(--c)}
 .controls{display:flex;align-items:stretch;gap:28px;padding:0 16px}
@@ -129,6 +130,7 @@ function box({label, note = "", v, s = "idle", minor = "", act = "", w = 0, on =
 }
 const key = (act, text, small = "", {on = null, off = false, cls = "", title = ""} = {}) =>
   `<button class="key ${/^[A-Za-z]/.test(text) ? "word" : ""} ${cls}" data-a="${act}" ${on == null ? "" : `aria-pressed="${on}"`} ${off ? "disabled" : ""} ${title ? `title="${esc(title)}"` : ""}><span>${esc(text)}</span>${small ? `<small>${esc(small)}</small>` : ""}</button>`;
+const fxBox = () => `<div class="fx">${box({label:"Echo",v:"3/4",note:"On",minor:"Deck 1",w:88,title:"The effect: its length in beats, and the channel it is on"})}</div>`;
 const group = (html, cls = "") => `<div class="set ${cls}">${html}</div>`;
 
 /* ---- sample tracks: `beat` is where the beats really are ---- */
@@ -213,7 +215,7 @@ const close = (canUndo = true) => group((canUndo ? key("undo", "Undo", "", {off:
 /* Each view answers: title, second line, track colour, controls. */
 const VIEW = {
   rest() {
-    return ["General", "Both decks", "",
+    return ["General", `Both decks${fxBox()}`, "",
       group(key("div-", "−", "", {off:!set.div}) + box({label:"Quantize",v:DIV[set.div],note:["","","","","","Beat","Beats",""][set.div],act:"open:quantize",w:100,title:"Choose what snaps"}) + key("div+", "+", "", {off:set.div === DIV.length - 1})) +
       group(key("range-", "−", "", {off:set.range === RANGE[0]}) + box({label:"Range %",v:"±" + set.range,w:76}) + key("range+", "+", "", {off:set.range === RANGE.at(-1)})) +
       group([0, 1].map(i => key(`keylock:${i}`, `Deck ${i + 1}`, "Key lock", {on:deck[i].keylock})).join("")) +

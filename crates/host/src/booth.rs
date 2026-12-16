@@ -311,6 +311,7 @@ impl Stage {
                 SyncMode::Semi => "semi",
                 SyncMode::On => "on",
             },
+            fx: self.panel.fx_state(),
             tempo_range: self.panel.range(),
             quantize: crate::desk::snap_of(unpack_quantize(self.quantize.load(Ordering::Relaxed))),
         }
@@ -473,15 +474,18 @@ pub struct Output {
 }
 
 impl Output {
+    /// Open the device `device_query` names. Without one, the sound card of
+    /// the `controller` comes first, and then the system's default output.
     pub fn open(
         device_query: Option<&str>,
+        controller: Option<&str>,
         stage: Arc<Stage>,
         consumer: Consumer<Directed>,
         stop: Arc<std::sync::atomic::AtomicBool>,
     ) -> Self {
         let cues = std::array::from_fn(|_| Arc::new(CueMirror::new()));
         let errors = Arc::new(AtomicU64::new(0));
-        match open_device(device_query) {
+        match first_open(device_query, controller, open_device) {
             Ok(opened) => {
                 stage.set_output_rate(opened.rate);
                 println!(
@@ -541,6 +545,24 @@ struct Opened {
     channels: u16,
     rate: u32,
     name: String,
+}
+
+/// A device asked for by name is the only one tried. Otherwise a controller
+/// that is away, or whose card does not open, leaves the default output.
+fn first_open<T>(
+    asked: Option<&str>,
+    controller: Option<&str>,
+    open: impl Fn(Option<&str>) -> Result<T, HostError>,
+) -> Result<T, HostError> {
+    match (asked, controller) {
+        (None, Some(name)) => open(Some(name)).or_else(|err| {
+            if !matches!(err, HostError::UnknownDevice { .. }) {
+                eprintln!("{err}. Using the default output.");
+            }
+            open(None)
+        }),
+        _ => open(asked),
+    }
 }
 
 fn open_device(query: Option<&str>) -> Result<Opened, HostError> {
@@ -634,6 +656,27 @@ mod tests {
 
     fn current_ticket() -> dj_engine::LoadTicket {
         LoadEpoch::new().accept()
+    }
+
+    #[test]
+    fn the_controller_sound_card_comes_before_the_default_output() {
+        let plugged = |present: bool| {
+            move |query: Option<&str>| match query {
+                None => Ok("default".to_string()),
+                Some("FLX4") if !present => Err(HostError::UnknownDevice {
+                    query: "FLX4".into(),
+                    names: Vec::new(),
+                }),
+                Some("gone") => Err(HostError::NoDevice),
+                Some(name) => Ok(name.to_string()),
+            }
+        };
+        let open = |asked, present| first_open(asked, Some("FLX4"), plugged(present)).ok();
+        assert_eq!(open(None, true).as_deref(), Some("FLX4"));
+        assert_eq!(open(None, false).as_deref(), Some("default"));
+        assert_eq!(open(Some("Speakers"), true).as_deref(), Some("Speakers"));
+        assert_eq!(open(Some("gone"), true), None, "a name is not replaced");
+        assert_eq!(first_open(None, None, plugged(true)).unwrap(), "default");
     }
 
     #[test]

@@ -322,6 +322,12 @@ impl Deck {
             | Command::SetMasterCue(_)
             | Command::SetHeadphoneCue(_)
             | Command::SetCueMix(_)
+            | Command::SetFx(_)
+            | Command::SetFxDepth(_)
+            | Command::SetFxFeedback(_)
+            | Command::SetFxBeats(_)
+            | Command::StepFxBeats(_)
+            | Command::SetFxTarget(_)
             | Command::SetGain(_) => {}
             Command::SetQuantize(quantize) => self.quantize = quantize,
             Command::SetCueSnap(seconds) => {

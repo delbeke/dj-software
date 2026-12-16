@@ -109,6 +109,18 @@ pub struct LiveState {
     pub sync: &'static str,
     pub tempo_range: f64,
     pub quantize: Snap,
+    pub fx: FxState,
+}
+
+/// The effect, Low Cut Echo. `depth` is 0 for the original alone and 1 for the
+/// repeats alone. `beats` is the time between two repeats. `deck` is the
+/// channel it is on, and absent on the whole mix.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct FxState {
+    pub on: bool,
+    pub depth: f64,
+    pub beats: f64,
+    pub deck: Option<u8>,
 }
 
 /// The quantize settings. `division` is the width of one step in beats, and

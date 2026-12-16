@@ -19,6 +19,11 @@
 //! # A main or hot cue set this close to a beat, and an auto cue this close, go on
 //! # the beat. 0 keeps the exact playhead.
 //! cue_snap_ms = 50
+//!
+//! [effects]
+//! # How much of each echo comes back in the next one, 0 to 0.9. Lower is a
+//! # shorter tail: 0.3 loses 10 dB per repeat, 0.4 loses 8, 0.6 loses 4.
+//! echo_feedback = 0.4
 //! ```
 
 use std::path::{Path, PathBuf};
@@ -34,6 +39,7 @@ pub const DEFAULT_PATH: &str = "dj.toml";
 pub struct Config {
     pub library: LibraryConfig,
     pub deck: DeckConfig,
+    pub effects: EffectsConfig,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -74,6 +80,19 @@ impl Default for DeckConfig {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct EffectsConfig {
+    /// How much of each repeat of Low Cut Echo comes back in the next one.
+    pub echo_feedback: f64,
+}
+
+impl Default for EffectsConfig {
+    fn default() -> Self {
+        Self { echo_feedback: 0.4 }
+    }
+}
+
 impl DeckConfig {
     /// The auto-cue level as a linear sample value, or `None` when auto cue is off.
     /// The cue snap in seconds.
@@ -107,6 +126,12 @@ impl Config {
         if !snap.is_finite() || !(0.0..=500.0).contains(&snap) {
             return Err(HostError::Usage(format!(
                 "config: deck.cue_snap_ms has to be between 0 and 500, got {snap}"
+            )));
+        }
+        let feedback = config.effects.echo_feedback;
+        if !(0.0..=0.9).contains(&feedback) {
+            return Err(HostError::Usage(format!(
+                "config: effects.echo_feedback has to be between 0 and 0.9, got {feedback}"
             )));
         }
         Ok(config)
@@ -164,6 +189,16 @@ mod tests {
         assert_eq!(off.deck.cue_snap_seconds(), 0.0);
         assert!(Config::parse("[deck]\ncue_snap_ms = -1\n").is_err());
         assert!(Config::parse("[deck]\ncue_snap_ms = 900\n").is_err());
+    }
+
+    #[test]
+    fn the_echo_feedback_is_read_and_checked() {
+        assert_eq!(Config::default().effects.echo_feedback, 0.4);
+        let config = Config::parse("[effects]\necho_feedback = 0.3\n").unwrap();
+        assert_eq!(config.effects.echo_feedback, 0.3);
+        assert!(Config::parse("[effects]\necho_feedback = 1\n").is_err());
+        assert!(Config::parse("[effects]\necho_feedback = -0.1\n").is_err());
+        assert!(Config::parse("[effects]\necho_feedback = nan\n").is_err());
     }
 
     #[test]
