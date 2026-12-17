@@ -1069,6 +1069,44 @@ mod tests {
         serde_json::from_slice(&reply.body).unwrap()
     }
 
+    /// Deleting a session, a playlist of either kind, or a folder leaves the
+    /// rest of the tree as it was.
+    #[test]
+    fn the_pane_deletes_sessions_and_playlists() {
+        let library = Mutex::new(Library::memory().unwrap());
+        let make = |kind: &str, parent: Option<i64>| {
+            call(&library, "POST", "/api/nodes", json!({ "kind": kind, "name": kind, "parentId": parent }))["id"]
+                .as_i64()
+                .unwrap()
+        };
+        let folder = make("folder", None);
+        make("playlist", Some(folder));
+        let playlist = make("playlist", None);
+        let smart = make("smart", None);
+        let (first, second) = {
+            let mut open = library.lock().unwrap();
+            (open.start_session(1).unwrap(), open.start_session(2).unwrap())
+        };
+        let ids = |list: &str| -> Vec<i64> {
+            let tree = get(&library, "/api/tree");
+            tree[list].as_array().unwrap().iter().map(|item| item["id"].as_i64().unwrap()).collect()
+        };
+
+        call(&library, "DELETE", &format!("/api/nodes/{playlist}"), json!({}));
+        assert!(!ids("nodes").contains(&playlist));
+        assert!(ids("nodes").contains(&smart));
+        call(&library, "DELETE", &format!("/api/nodes/{smart}"), json!({}));
+        assert_eq!(ids("nodes").len(), 2);
+        call(&library, "DELETE", &format!("/api/nodes/{folder}"), json!({}));
+        assert!(ids("nodes").is_empty());
+
+        // The tree leaves out a session without plays, so ask the library.
+        call(&library, "DELETE", &format!("/api/history/{first}"), json!({}));
+        let gone = write(&library, None, "DELETE", &format!("/api/history/{first}"), b"").unwrap();
+        assert_eq!(gone.status, 404);
+        call(&library, "DELETE", &format!("/api/history/{second}"), json!({}));
+    }
+
     /// Files the window adds go under the folder the DJ confirmed, into the
     /// open playlist, and the list, the tree, and the history follow edits.
     #[test]
