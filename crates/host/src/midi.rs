@@ -65,6 +65,14 @@ pub fn listen(options: &crate::ListenOptions) -> Result<(), HostError> {
     Ok(())
 }
 
+/// Whether an input whose name contains `query` is plugged in now.
+pub(crate) fn input_present(query: &str) -> bool {
+    MidiInput::new("dj-host")
+        .ok()
+        .and_then(|midi| input_names(&midi).ok())
+        .is_some_and(|names| names.iter().any(|name| contains_ignore_case(name, query)))
+}
+
 /// Open the first output whose name contains `query`.
 pub(crate) fn connect_output_first(
     query: &str,

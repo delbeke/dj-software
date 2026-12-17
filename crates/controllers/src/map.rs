@@ -583,7 +583,8 @@ impl Session {
 
     /// While this is on, the engine takes every fader and knob where it is,
     /// without waiting for it to be caught. It is for the answer to
-    /// [`Map::hello`], which comes before anything plays.
+    /// [`Map::hello`]. The tempo of a deck that plays is the exception: it may
+    /// be synced to the other deck, so its fader still has to be caught.
     pub fn believe(&mut self, on: bool) {
         self.believing = on;
     }
@@ -817,7 +818,12 @@ impl Session {
                     self.takeover[index].release();
                 }
                 let engine = tempo_throw(now.tempo(deck), range, bind.invert);
-                if !self.catches(index, hardware, engine) {
+                let caught = if now.playing(deck) {
+                    self.takeover[index].accept(hardware, engine)
+                } else {
+                    self.catches(index, hardware, engine)
+                };
+                if !caught {
                     return None;
                 }
                 return Some(Output::Deck {
@@ -1753,6 +1759,8 @@ range = 0.08
     /// old closures did.
     #[derive(Default)]
     struct Deckish {
+        playing: bool,
+        tempo: Option<f64>,
         fx: bool,
         fx_depth: f64,
         eq_high: Option<f64>,
@@ -1763,6 +1771,12 @@ range = 0.08
     }
 
     impl State for Deckish {
+        fn playing(&self, _deck: u8) -> bool {
+            self.playing
+        }
+        fn tempo(&self, _deck: u8) -> f64 {
+            self.tempo.unwrap_or(1.0)
+        }
         fn fx(&self) -> bool {
             self.fx
         }
@@ -2030,6 +2044,32 @@ range = 0.08
         );
         // Later moves go on from there, though the engine's answer is late.
         assert_eq!(knob(&mut session, &state, 0, 19, 400).len(), 1);
+
+        // Unplugged and back while deck 1 plays, off the tempo its fader is
+        // at: the mixer is taken as it is, and the tempo of deck 1 is not.
+        let state = Deckish {
+            playing: true,
+            tempo: Some(1.05),
+            ..Deckish::default()
+        };
+        let mut session = flx4();
+        session.believe(true);
+        let outputs: Vec<Output> = ANSWER
+            .iter()
+            .filter_map(|bytes| crate::parse_midi(bytes))
+            .flat_map(|message| session.handle(message, &state))
+            .collect();
+        assert!(outputs.contains(&Output::Deck {
+            deck: 0,
+            command: Command::SetGain(0.0)
+        }));
+        assert!(outputs
+            .iter()
+            .any(|output| matches!(output, Output::Crossfader(_))));
+        assert!(!outputs.iter().any(|output| matches!(
+            output,
+            Output::Deck { deck: 0, command: Command::SetTempo(_) }
+        )));
 
         let unasked = hear(&mut flx4());
         assert!(!unasked

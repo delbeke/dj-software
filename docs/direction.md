@@ -101,7 +101,7 @@ Defaults aimed at a booth with a DDJ-FLX4:
 - Key lock on
 - Quantize on, one beat, snapping cue set, cue jump, loop in, and play-from-cue
 - Sync on. It bends; it does not seek on every buffer
-- FLX4 is the audio device when it is present: main on channels 1–2, headphones on 3–4
+- FLX4 is the audio device when it is present: main on channels 1–2, headphones on 3–4. It can be plugged in after the app starts. The sound then moves to it, unless a deck is playing or `--device` named another card. When it is unplugged, the decks go on through the default output and the app searches again. When it is back, the sound returns to it and the mixer takes the positions of the faders and knobs, also while a deck plays. The tempo of a deck that plays stays until its fader catches it
 - Tempo fader follows Pioneer: up is slower
 - Control API on localhost only; show stream off until asked
 - Analysis yields while a deck is playing, and a loaded track is analysed before the batch queue

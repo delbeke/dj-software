@@ -140,7 +140,7 @@ The shape was found by comparison. The DDJ-400 and the DDJ-FLX10 are asked with 
 
 Another project's FLX4 map sends the same message ending in `50 02`. That one is a keep-alive, not a question. Three seconds after it the unit sent the channel switch only, with positions 1 and 2 both held, while the switch was on 1. Do not use it.
 
-The map's `hello` is sent once, when the controller connects. For half a second after it the engine takes every fader and knob as it is, without soft takeover. Nothing can be playing yet. After that, soft takeover applies as before.
+The map's `hello` is sent once, when the controller connects. For half a second after it the engine takes every fader and knob as it is, without soft takeover. A deck can only be playing already when the controller was unplugged and comes back. The mixer still follows the hardware at once, so a channel fader that was pulled down while unplugged is down in the mix. Only the tempo fader of a deck that plays has to be caught, because sync may have moved that tempo. After that, soft takeover applies as before.
 
 The channel switch, recorded with `dj-host listen`: position 1 holds note 16 on channel 5, position 2 holds note 17 on channel 6, and the third position holds both at once. It has no note of its own.
 
