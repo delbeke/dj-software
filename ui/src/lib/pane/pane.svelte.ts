@@ -1,0 +1,326 @@
+// The state of the library pane: what is open, what is selected, the stored
+// view preferences, and the dialogs. It reads from the host and keeps the
+// undo list. The edits are functions over it in trackActions.ts,
+// nodeActions.ts, and drop.ts, and the components only draw it.
+
+import { tick } from "svelte";
+import { CatalogueError, type CatalogueQuery } from "../api";
+import { readRows, readTree } from "./client";
+import type { MenuItem } from "./ContextMenu.svelte";
+import {
+  DEFAULT_VISIBLE,
+  nextUp,
+  playlistTargets,
+  rowKey,
+  sameSource,
+  sessionLabel,
+  sortRows,
+  sourceKey,
+  totals,
+  type ColumnId,
+  type NodeView,
+  type Row,
+  type SessionView,
+  type Sort,
+  type Source,
+} from "./model";
+import type TrackTable from "./TrackTable.svelte";
+
+/** What the pane needs from the window around it. */
+export type PaneHost = {
+  /** The track on each deck, from the live feed. */
+  onDecks: () => (number | null)[];
+  /** The live feed's catalogue counter. A change means read again. */
+  catalogue: () => number;
+  load: (deck: number, row: Row) => void;
+  connection: (up: boolean) => void;
+};
+
+export type Confirm = { title: string; text: string; label: string; run: () => Promise<void> };
+export type ImportRequest = {
+  paths: string[] | null;
+  playlist: { id: number; name: string } | null;
+  at: number | null;
+};
+
+type Undo = { label: string; run: () => Promise<unknown> };
+
+/** A query that leaves nothing out. */
+export const EVERYTHING: CatalogueQuery = { text: "", key: "", minBpm: "", maxBpm: "" };
+
+export function plural(count: number, word: string): string {
+  return `${count} ${word}${count === 1 ? "" : "s"}`;
+}
+
+function stored<T>(key: string, fallback: T): T {
+  try {
+    const text = localStorage.getItem(key);
+    return text ? (JSON.parse(text) as T) : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function keep(key: string, value: unknown) {
+  try {
+    localStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    // A full or blocked store only loses the preference.
+  }
+}
+
+/** Made while a component starts, because it registers effects. */
+export class Pane {
+  readonly host: PaneHost;
+
+  // --- Stored view preferences ---------------------------------------------
+
+  visibleColumns = $state<ColumnId[]>(stored("dj.pane.columns", DEFAULT_VISIBLE));
+  widths = $state<Partial<Record<ColumnId, number>>>(stored("dj.pane.widths", {}));
+  sorts = $state<Record<string, Sort>>(stored("dj.pane.sorts", {}));
+  expanded = $state(new Set<number>(stored<number[]>("dj.pane.expanded", [])));
+  historyOpen = $state(stored("dj.pane.history", false));
+  treeWidth = $state(stored("dj.pane.treeWidth", 240));
+
+  // --- Catalogue state -----------------------------------------------------
+
+  nodes = $state<NodeView[]>([]);
+  sessions = $state<SessionView[]>([]);
+  source = $state<Source>(stored("dj.pane.source", { kind: "collection" }));
+  rows = $state<Row[]>([]);
+  status = $state("Opening the catalogue…");
+  selected = $state(new Set<string>());
+  cursor = $state<string | null>(null);
+  text = $state("");
+  musicalKey = $state("");
+  minTempo = $state("");
+  maxTempo = $state("");
+  treeSearch = $state("");
+  /** The node whose name is being typed. */
+  renaming = $state<number | null>(null);
+  /** Where files held over the window would land. */
+  fileTarget = $state<number | "collection" | null>(null);
+
+  // --- What is on top of the pane ------------------------------------------
+
+  menu = $state<{ items: MenuItem[]; x: number; y: number } | null>(null);
+  trackDialog = $state<Row[] | null>(null);
+  nodeDialog = $state<NodeView | null>(null);
+  importDialog = $state<ImportRequest | null>(null);
+  confirm = $state<Confirm | null>(null);
+  notice = $state<{ text: string; undo: boolean; error?: boolean } | null>(null);
+
+  table = $state<ReturnType<typeof TrackTable> | null>(null);
+  listSearch = $state<HTMLInputElement | null>(null);
+
+  // --- Worked out from the above -------------------------------------------
+
+  readonly query = $derived<CatalogueQuery>({
+    text: this.text,
+    key: this.musicalKey,
+    minBpm: this.minTempo,
+    maxBpm: this.maxTempo,
+  });
+  readonly filtered = $derived(Object.values(this.query).some((field) => field.trim() !== ""));
+  readonly sort = $derived(this.sorts[sourceKey(this.source)] ?? null);
+  readonly shown = $derived(sortRows(this.rows, this.sort));
+  readonly openNode = $derived.by(() => {
+    const current = this.source;
+    return current.kind === "node" ? (this.nodes.find((node) => node.id === current.id) ?? null) : null;
+  });
+  readonly openPlaylist = $derived(this.openNode?.kind === "playlist" ? this.openNode : null);
+  readonly canMove = $derived(!!this.openPlaylist && !this.openPlaylist.locked);
+  readonly canReorder = $derived(this.canMove && this.sort == null);
+  readonly nextKey = $derived.by(() => {
+    const index = this.source.kind === "node" && this.sort == null ? nextUp(this.shown, this.host.onDecks()) : null;
+    return index != null ? rowKey(this.shown[index]) : null;
+  });
+  readonly sum = $derived(totals(this.shown));
+  readonly chosen = $derived(this.shown.filter((row) => this.selected.has(rowKey(row))));
+  readonly chosenSum = $derived(totals(this.chosen));
+  readonly genres = $derived([...new Set(this.rows.map((row) => row.genre).filter(Boolean))].sort());
+  readonly targets = $derived(playlistTargets(this.nodes));
+  readonly title = $derived.by(() => {
+    const current = this.source;
+    if (current.kind === "collection") return "Collection";
+    if (current.kind === "history") {
+      const session = this.sessions.find((item) => item.id === current.session);
+      return session ? `History · ${sessionLabel(session)}` : "History";
+    }
+    return this.openNode?.name ?? "";
+  });
+
+  private token = 0;
+  private down = false;
+  private lastCatalogue = -1;
+  private readonly undos: Undo[] = [];
+  private noticeTimer: ReturnType<typeof setTimeout> | null = null;
+
+  constructor(host: PaneHost) {
+    this.host = host;
+
+    $effect(() => keep("dj.pane.columns", this.visibleColumns));
+    $effect(() => keep("dj.pane.widths", this.widths));
+    $effect(() => keep("dj.pane.sorts", this.sorts));
+    $effect(() => keep("dj.pane.expanded", [...this.expanded]));
+    $effect(() => keep("dj.pane.history", this.historyOpen));
+    $effect(() => keep("dj.pane.source", this.source));
+    $effect(() => keep("dj.pane.treeWidth", this.treeWidth));
+
+    // Search and source changes read after a short pause; the counter reads now.
+    $effect(() => {
+      void sourceKey(this.source);
+      void this.query.text;
+      void this.query.key;
+      void this.query.minBpm;
+      void this.query.maxBpm;
+      const handle = setTimeout(() => void this.refresh(), 120);
+      return () => clearTimeout(handle);
+    });
+
+    $effect(() => {
+      const value = this.host.catalogue();
+      if (value === this.lastCatalogue) return;
+      const first = this.lastCatalogue < 0;
+      this.lastCatalogue = value;
+      if (first) return;
+      const handle = setTimeout(() => void this.refresh(), 60);
+      return () => clearTimeout(handle);
+    });
+
+    $effect(() => {
+      if (!this.down) return;
+      const handle = setInterval(() => void this.refresh(), 1000);
+      return () => clearInterval(handle);
+    });
+  }
+
+  // --- Reading -------------------------------------------------------------
+
+  async refresh() {
+    const mine = ++this.token;
+    const asked = $state.snapshot(this.source) as Source;
+    try {
+      const [tree, found] = await Promise.all([readTree(), readRows(asked, $state.snapshot(this.query))]);
+      if (mine !== this.token) return;
+      this.nodes = tree.nodes;
+      this.sessions = tree.sessions;
+      this.rows = found;
+      this.keepSelection(found);
+      this.status = found.length ? "" : this.emptyStatus(asked);
+      if (this.down) {
+        this.down = false;
+        this.host.connection(true);
+      }
+    } catch (error) {
+      if (mine !== this.token) return;
+      if (error instanceof CatalogueError && error.status === 404 && asked.kind === "node") {
+        this.open({ kind: "collection" });
+        return;
+      }
+      if (error instanceof CatalogueError && error.status >= 400 && error.status < 500) {
+        this.status = error.message;
+        return;
+      }
+      this.down = true;
+      this.host.connection(false);
+      this.status = "The host is not running. Start it with dj-host screen.";
+    }
+  }
+
+  /** Drop what is gone from the selection. With nothing left, take the first row. */
+  private keepSelection(found: Row[]) {
+    const present = new Set(found.map(rowKey));
+    const kept = new Set([...this.selected].filter((key) => present.has(key)));
+    if (kept.size !== this.selected.size) this.selected = kept;
+    if (this.cursor != null && !present.has(this.cursor)) this.cursor = null;
+    if (this.cursor == null && found.length > 0 && this.selected.size === 0) {
+      this.cursor = rowKey(sortRows(found, this.sort)[0]);
+      this.selected = new Set([this.cursor]);
+    }
+  }
+
+  private emptyStatus(asked: Source): string {
+    if (this.filtered) return "Nothing matches.";
+    if (asked.kind === "node") return "This playlist is empty. Drag tracks here, or right-click to add files.";
+    if (asked.kind === "history") return "Nothing played yet. A track counts after it is heard on the main output.";
+    return "The collection is empty. Right-click to add files.";
+  }
+
+  open(next: Source) {
+    if (sameSource(next, this.source)) return;
+    this.source = next;
+    this.rows = [];
+    this.selected = new Set();
+    this.cursor = null;
+    this.status = "";
+  }
+
+  async openAndReveal(next: Source, trackId: number) {
+    this.open(next);
+    await this.refresh();
+    const row = this.shown.find((item) => item.id === trackId);
+    if (row) {
+      this.selected = new Set([rowKey(row)]);
+      this.cursor = rowKey(row);
+      await tick();
+      this.table?.reveal(this.cursor);
+    }
+  }
+
+  /** Open or close a folder in the tree. Without `want` it switches. */
+  toggle(id: number, want?: boolean) {
+    const next = new Set(this.expanded);
+    if (want ?? !next.has(id)) next.add(id);
+    else next.delete(id);
+    this.expanded = next;
+  }
+
+  /** The rows a command acts on: the selection, or `row` when it is outside it. */
+  selection(row?: Row | null): Row[] {
+    if (row && !this.selected.has(rowKey(row))) return [row];
+    return this.chosen.length ? this.chosen : row ? [row] : [];
+  }
+
+  cursorRow(): Row | null {
+    return this.shown.find((row) => rowKey(row) === this.cursor) ?? this.chosen[0] ?? null;
+  }
+
+  // --- Notices and undo ----------------------------------------------------
+
+  say(text: string, options: { undo?: boolean; error?: boolean } = {}) {
+    this.notice = { text, undo: !!options.undo, error: options.error };
+    if (this.noticeTimer) clearTimeout(this.noticeTimer);
+    this.noticeTimer = setTimeout(() => (this.notice = null), options.error ? 8000 : 5000);
+  }
+
+  /** Report an edit, with the way back when there is one. */
+  did(label: string, undo: (() => Promise<unknown>) | null) {
+    if (undo) {
+      this.undos.push({ label, run: undo });
+      if (this.undos.length > 50) this.undos.shift();
+    }
+    this.say(label, { undo: !!undo });
+  }
+
+  /** Run an edit, show why it failed, and read the lists again either way. */
+  async act(work: () => Promise<unknown>, failure = "That did not work.") {
+    try {
+      await work();
+    } catch (error) {
+      const message = error instanceof Error && error.message && !/^\w+ \d+$/.test(error.message) ? error.message : failure;
+      this.say(message, { error: true });
+    }
+    await this.refresh();
+  }
+
+  async undoLast() {
+    const last = this.undos.pop();
+    if (!last) {
+      this.say("Nothing to undo.");
+      return;
+    }
+    await this.act(last.run, "That could not be undone.");
+    this.say(`Undone: ${last.label}`);
+  }
+}

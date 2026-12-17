@@ -1,0 +1,102 @@
+// The right-click menu of the tree: what each kind of line offers.
+
+import type { MenuItem } from "./ContextMenu.svelte";
+import type { NodeView } from "./model";
+import {
+  analyseAll,
+  analyseMissing,
+  clearHistory,
+  create,
+  duplicate,
+  exportPlaylist,
+  remove,
+  removeSession,
+  resetPlayed,
+  toggleLock,
+} from "./nodeActions";
+import type { Pane } from "./pane.svelte";
+import { startImport } from "./trackActions";
+import type { TreeTarget } from "./Tree.svelte";
+
+export function openTreeMenu(pane: Pane, event: MouseEvent, target: TreeTarget) {
+  pane.menu = { items: itemsFor(pane, target), x: event.clientX, y: event.clientY };
+}
+
+function itemsFor(pane: Pane, target: TreeTarget): MenuItem[] {
+  switch (target.kind) {
+    case "empty":
+      return creating(pane, null);
+    case "collection":
+      return [
+        { label: "Add files…", action: () => startImport(pane, null, null) },
+        { label: "Analyse what is missing", action: () => void analyseMissing(pane) },
+        { separator: true },
+        { label: "Reset played state", action: () => void resetPlayed(pane, target) },
+        { separator: true },
+        ...creating(pane, null),
+      ];
+    case "history":
+      return [
+        { label: "Reset played state of these tracks", action: () => void resetPlayed(pane, target) },
+        { separator: true },
+        {
+          label: "Clear the whole history…",
+          danger: true,
+          disabled: pane.sessions.length === 0,
+          action: () => clearHistory(pane),
+        },
+      ];
+    case "session":
+      return [
+        { label: "Reset played state of these tracks", action: () => void resetPlayed(pane, target) },
+        { separator: true },
+        { label: "Delete this session…", danger: true, action: () => removeSession(pane, target.id) },
+      ];
+    case "node":
+      return nodeItems(pane, target.node);
+  }
+}
+
+function creating(pane: Pane, parent: number | null): MenuItem[] {
+  return [
+    { label: "New playlist", action: () => void create(pane, parent, "playlist") },
+    { label: "New folder", action: () => void create(pane, parent, "folder") },
+    { label: "New smart playlist", action: () => void create(pane, parent, "smart") },
+  ];
+}
+
+function nodeItems(pane: Pane, node: NodeView): MenuItem[] {
+  const items: MenuItem[] = [];
+  if (node.kind === "folder") items.push(...creating(pane, node.id), { separator: true });
+  if (node.kind === "playlist") {
+    items.push(
+      { label: "Add files…", disabled: node.locked, action: () => startImport(pane, null, node) },
+      { separator: true },
+    );
+  }
+  items.push(
+    { label: "Rename", hint: "F2", disabled: node.locked, action: () => (pane.renaming = node.id) },
+    {
+      label: node.kind === "smart" ? "Edit search and info…" : "Edit info…",
+      action: () => (pane.nodeDialog = node),
+    },
+    { label: "Duplicate", action: () => void duplicate(pane, node) },
+  );
+  if (node.kind === "playlist") {
+    items.push({ label: node.locked ? "Unlock" : "Lock", action: () => void toggleLock(pane, node) });
+  }
+  items.push(
+    { separator: true },
+    { label: "Reset played state", action: () => void resetPlayed(pane, { kind: "node", node }) },
+    { label: "Analyse all", action: () => void analyseAll(pane, node, false) },
+    { label: "Analyse all again from scratch", action: () => void analyseAll(pane, node, true) },
+  );
+  if (node.kind !== "folder") {
+    items.push({ label: "Export as M3U…", action: () => void exportPlaylist(pane, node) });
+  }
+  items.push(
+    { separator: true },
+    { label: "Delete…", hint: "Del", danger: true, disabled: node.locked, action: () => remove(pane, node) },
+  );
+  return items;
+}
