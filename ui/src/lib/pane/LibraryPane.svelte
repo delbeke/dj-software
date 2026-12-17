@@ -1262,8 +1262,10 @@
     submitLabel={asking.label}
     danger
     onsubmit={async () => {
+      // `asking` follows `confirm`, so take the action before closing.
+      const { run } = asking;
       confirm = null;
-      await asking.run();
+      await run();
     }}
   >
     <p>{asking.text}</p>
