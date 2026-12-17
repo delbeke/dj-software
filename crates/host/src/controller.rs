@@ -26,7 +26,7 @@ const LIGHT_FRAME: Duration = Duration::from_millis(20);
 const BLINK_HALF: Duration = Duration::from_millis(500);
 
 /// How long after the question a message counts as the answer. The FLX4 takes
-/// about 30 ms. Nothing can be playing this early.
+/// about 30 ms.
 const ANSWER: Duration = Duration::from_millis(500);
 
 /// Kept alive for as long as the controller should work. Dropping it closes
@@ -34,6 +34,16 @@ const ANSWER: Duration = Duration::from_millis(500);
 pub(crate) struct Controller {
     _input: MidiInputConnection<()>,
     lights: Option<(Arc<AtomicBool>, JoinHandle<()>)>,
+    /// A light that could be sent before no longer can.
+    lost: Arc<AtomicBool>,
+}
+
+impl Controller {
+    /// Whether the connection broke. A controller that is unplugged and back
+    /// before its port is missed shows up here.
+    pub(crate) fn is_lost(&self) -> bool {
+        self.lost.load(Ordering::Acquire)
+    }
 }
 
 impl Drop for Controller {
@@ -53,22 +63,14 @@ pub(crate) fn attach(
     producer: Arc<Mutex<rtrb::Producer<Directed>>>,
     panel: Arc<Panel>,
 ) -> Result<Controller, HostError> {
-    let lights = match connect_output_first(port) {
-        Ok((_, output)) => Some((output, map.clone(), Arc::clone(&panel))),
-        Err(err) => {
-            eprintln!("no lights: {err}");
-            None
-        }
-    };
+    let lights = connect_output_first(port)
+        .map(|(_, output)| (output, map.clone(), Arc::clone(&panel)));
     // The host cannot ask which mode the pads are in, so it starts from the
     // mode the controller powers up in. A mode button press corrects it.
     if let Some(mode) = map.start_mode() {
         for deck in 0..2 {
             panel.set_pad_mode(deck, mode);
         }
-    }
-    if let Some(range) = map.tempo_range() {
-        panel.set_tempo_range(range);
     }
     let mut session = Session::new(map);
     let asked = Arc::new(OnceLock::<Instant>::new());
@@ -114,17 +116,24 @@ pub(crate) fn attach(
             }
         }
     })?;
+    // Said once the input is open, so a connection that is tried again does not
+    // repeat it.
+    let lights = lights
+        .map_err(|err| eprintln!("no lights: {err}"))
+        .ok();
+    let lost = Arc::new(AtomicBool::new(false));
     // Only now can the answer to the map's question be heard.
     let lights = lights.map(|(mut output, map, panel)| {
         if !map.hello().is_empty() {
             let _ = asked.set(Instant::now());
             let _ = output.send(map.hello());
         }
-        start_lights(output, map, panel)
+        start_lights(output, map, panel, Arc::clone(&lost))
     });
     Ok(Controller {
         _input: input,
         lights,
+        lost,
     })
 }
 
@@ -132,12 +141,14 @@ fn start_lights(
     mut output: MidiOutputConnection,
     map: Map,
     panel: Arc<Panel>,
+    lost: Arc<AtomicBool>,
 ) -> (Arc<AtomicBool>, JoinHandle<()>) {
     let stop = Arc::new(AtomicBool::new(false));
     let flag = Arc::clone(&stop);
     let thread = thread::spawn(move || {
         let started = Instant::now();
         let mut board = Board::new();
+        let mut worked = false;
         while !flag.load(Ordering::Acquire) {
             let halves = started.elapsed().as_millis() / BLINK_HALF.as_millis();
             let blink = halves.is_multiple_of(2);
@@ -146,8 +157,12 @@ fn start_lights(
                     // The controller went away. Send everything again if it
                     // comes back on the same connection.
                     board.forget();
+                    if worked {
+                        lost.store(true, Ordering::Release);
+                    }
                     break;
                 }
+                worked = true;
             }
             thread::sleep(LIGHT_FRAME);
         }

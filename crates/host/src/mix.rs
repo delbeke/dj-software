@@ -111,6 +111,9 @@ pub fn mix(options: &MixOptions) -> Result<(), HostError> {
         let text =
             fs::read_to_string(&map_path).map_err(|err| HostError::Io(map_path.clone(), err))?;
         let map = dj_controllers::Map::parse(&text).map_err(HostError::Map)?;
+        if let Some(range) = map.tempo_range() {
+            live.panel.set_tempo_range(range);
+        }
         let query = options.port.clone().unwrap_or_else(|| map.port.clone());
         Some(crate::controller::attach(
             map,

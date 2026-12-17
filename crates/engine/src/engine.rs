@@ -88,6 +88,22 @@ impl Engine {
         }
     }
 
+    /// Go on at another sound card's rate. The decks, the mixer, and the
+    /// settings of the effect stay; repeats that still sound are dropped.
+    /// Allocates, so it belongs between two sound cards and not on the callback.
+    pub fn set_output_rate(&mut self, rate: u32) {
+        if rate == self.output_rate {
+            return;
+        }
+        let scale = f64::from(rate) / f64::from(self.output_rate.max(1));
+        for left in self.pending_plays.iter_mut().flatten() {
+            *left *= scale;
+        }
+        self.crossfader_in = Glide::at(self.crossfader_in.target);
+        self.echo = self.echo.at_rate(rate);
+        self.output_rate = rate;
+    }
+
     pub fn deck(&self, index: usize) -> Option<&Deck> {
         self.decks.get(index)
     }

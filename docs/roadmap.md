@@ -264,6 +264,9 @@ Many options, one file, a default for every key. Live controls win after launch.
 - [x] `deck.cue_snap_ms` sets the cue snap for main, hot, and auto cues, 50 ms by default, 0 for off
 - [x] `effects.echo_feedback` sets how fast the repeats of Low Cut Echo fall, 0.4 by default
 - [x] The controller's sound card is used when it is plugged in at the start, and the default output otherwise
+- [x] A controller plugged in after the start connects, and the sound moves to its card. The search rests while it is connected and starts again when it is gone
+- [x] When the controller is unplugged, the decks go on through the default output, and the sound goes back when it returns
+- [x] Plugging in the FLX4 after the start checked on the unit: buttons, lights, fader positions, and sound. The same after unplugging it, with a deck stopped and with one playing
 - [x] The crossfader can be switched off in the settings strip, and `mixer.crossfader` sets how it starts
 - [ ] One config file with a default for every key
 - [ ] The file sets quantize and the tempo fader range at launch. Today they start from their defaults and the map

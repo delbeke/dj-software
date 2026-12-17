@@ -99,6 +99,19 @@ impl Echo {
         echo
     }
 
+    /// The same settings on a line for another sound card, with no repeats in
+    /// it. Allocates.
+    pub fn at_rate(&self, rate: u32) -> Self {
+        let mut echo = Self::new(self.deck_in.len(), rate);
+        echo.on = self.on;
+        echo.depth = self.depth;
+        echo.feedback = self.feedback;
+        echo.step = self.step;
+        echo.target = self.target;
+        echo.bpm = self.bpm;
+        echo
+    }
+
     pub fn beats(&self) -> f64 {
         FX_BEATS[self.step]
     }

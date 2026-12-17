@@ -9,7 +9,8 @@
 //! and speed leave the callback as atomics. A later thread sends them to the
 //! window.
 
-use std::sync::atomic::{AtomicI64, AtomicPtr, AtomicU32, AtomicU64, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicPtr, AtomicU32, AtomicU64, AtomicU8, Ordering};
+use std::sync::mpsc::{sync_channel, Receiver, SyncSender};
 use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::Duration;
@@ -469,11 +470,73 @@ fn cue_points(mirror: &CueMirror) -> Vec<CuePoint> {
     main.into_iter().chain(hot).chain(memory).collect()
 }
 
+/// What the callback owns. It travels from one sound card to the next, so a
+/// loaded deck and the queue survive the move.
+struct Rig {
+    engine: Engine,
+    commands: Consumer<Directed>,
+}
+
+/// The rig while a callback or the clock has it. Dropping this sends the rig
+/// home. That happens when a stream closes, or when one fails to open, and
+/// never while a buffer is being filled.
+struct Lent {
+    rig: Option<Rig>,
+    home: SyncSender<Rig>,
+}
+
+impl Lent {
+    fn service(
+        &mut self,
+        stage: &Stage,
+        cues: &[Arc<CueMirror>; DECKS],
+        data: &mut [f32],
+        channels: u16,
+    ) {
+        let Some(rig) = self.rig.as_mut() else {
+            return;
+        };
+        service(&mut rig.engine, stage, &mut rig.commands, data, channels);
+        for (index, mirror) in cues.iter().enumerate() {
+            if let Some(deck) = rig.engine.deck(index) {
+                mirror.publish(deck);
+            }
+        }
+    }
+}
+
+impl Drop for Lent {
+    fn drop(&mut self) {
+        if let Some(rig) = self.rig.take() {
+            let _ = self.home.try_send(rig);
+        }
+    }
+}
+
+/// What asks for the next buffer.
+enum Sink {
+    Card { name: String, _stream: cpal::Stream },
+    Clock { stop: Arc<AtomicBool>, join: Option<JoinHandle<()>> },
+    /// Between two of the others.
+    Nothing,
+}
+
+impl Drop for Sink {
+    fn drop(&mut self) {
+        if let Self::Clock { stop, join } = self {
+            stop.store(true, Ordering::Release);
+            if let Some(join) = join.take() {
+                let _ = join.join();
+            }
+        }
+    }
+}
+
 /// The sound card, or a clock that keeps the decks moving when there is no device.
 pub struct Output {
-    stop: Arc<std::sync::atomic::AtomicBool>,
-    join: Option<JoinHandle<()>>,
-    stream: Option<cpal::Stream>,
+    sink: Sink,
+    stage: Arc<Stage>,
+    home: (SyncSender<Rig>, Receiver<Rig>),
     cues: [Arc<CueMirror>; DECKS],
     errors: Arc<AtomicU64>,
 }
@@ -485,44 +548,150 @@ impl Output {
         device_query: Option<&str>,
         controller: Option<&str>,
         stage: Arc<Stage>,
-        consumer: Consumer<Directed>,
-        stop: Arc<std::sync::atomic::AtomicBool>,
+        commands: Consumer<Directed>,
     ) -> Self {
-        let cues = std::array::from_fn(|_| Arc::new(CueMirror::new()));
-        let errors = Arc::new(AtomicU64::new(0));
-        match first_open(device_query, controller, open_device) {
-            Ok(opened) => {
-                stage.set_output_rate(opened.rate);
-                println!(
-                    "{} · {} Hz · {} ch",
-                    opened.name, opened.rate, opened.channels
-                );
-                let stream = match build_stream(opened, stage, consumer, &cues, &errors) {
-                    Ok(stream) => Some(stream),
-                    Err(err) => {
-                        eprintln!("{err}. The decks keep time without sound.");
-                        return Self {
-                            stop,
-                            join: None,
-                            stream: None,
-                            cues,
-                            errors,
-                        };
-                    }
-                };
-                Self {
-                    stop,
-                    join: None,
-                    stream,
-                    cues,
-                    errors,
-                }
+        let mut output = Self::idle(stage, commands);
+        output.start(first_open(device_query, controller, open_device));
+        output
+    }
+
+    /// The rig is at home and nothing asks for buffers yet.
+    fn idle(stage: Arc<Stage>, commands: Consumer<Directed>) -> Self {
+        let home = sync_channel(1);
+        let engine = Engine::new(48_000);
+        let _ = home.0.try_send(Rig { engine, commands });
+        Self {
+            sink: Sink::Nothing,
+            stage,
+            home,
+            cues: std::array::from_fn(|_| Arc::new(CueMirror::new())),
+            errors: Arc::new(AtomicU64::new(0)),
+        }
+    }
+
+    /// Whether the sound goes to a card whose name contains `name`.
+    pub fn is_on(&self, name: &str) -> bool {
+        match &self.sink {
+            Sink::Card { name: card, .. } => {
+                card.to_lowercase().contains(&name.to_lowercase())
             }
+            _ => false,
+        }
+    }
+
+    /// Move the sound to the card whose name contains `name`. The decks keep
+    /// what they hold. The sound stops for a moment, so the caller waits for
+    /// the decks to stop. A card that is not there leaves everything as it
+    /// is, and one that does not open leaves the default output.
+    pub fn move_to(&mut self, name: &str) -> Result<(), HostError> {
+        let opened = open_device(Some(name))?;
+        self.sink = Sink::Nothing;
+        match self.play_on(opened) {
+            Ok(()) => Ok(()),
             Err(err) => {
-                eprintln!("{err}. The decks keep time without sound.");
-                clocked(stage, consumer, stop, cues, errors)
+                self.start(open_device(None));
+                Err(err)
             }
         }
+    }
+
+    /// Whether the card has stopped asking for buffers, as one that is
+    /// unplugged does. Its callback is gone then, and the rig is back.
+    pub fn card_died(&self) -> bool {
+        if !matches!(self.sink, Sink::Card { .. }) {
+            return false;
+        }
+        let Ok(rig) = self.home.1.try_recv() else {
+            return false;
+        };
+        let _ = self.home.0.try_send(rig);
+        true
+    }
+
+    pub fn on_clock(&self) -> bool {
+        matches!(self.sink, Sink::Clock { .. })
+    }
+
+    /// Go on with the system's default output, from where the decks are. The
+    /// clock takes over while there is none, and a later call tries again.
+    pub fn fall_back(&mut self) {
+        let opened = open_device(None);
+        if opened.is_err() && self.on_clock() {
+            return;
+        }
+        self.sink = Sink::Nothing;
+        self.start(opened);
+    }
+
+    fn start(&mut self, opened: Result<Opened, HostError>) {
+        if let Err(err) = opened.and_then(|opened| self.play_on(opened)) {
+            eprintln!("{err}. The decks keep time without sound.");
+            self.play_on_clock();
+        }
+    }
+
+    /// The rig, once the last sink has let go of it, ready for `rate`.
+    fn lend(&self, rate: u32) -> Option<Lent> {
+        let mut rig = self.home.1.recv_timeout(Duration::from_secs(2)).ok()?;
+        rig.engine.set_output_rate(rate);
+        self.stage.set_output_rate(rate);
+        Some(Lent {
+            rig: Some(rig),
+            home: self.home.0.clone(),
+        })
+    }
+
+    fn play_on(&mut self, opened: Opened) -> Result<(), HostError> {
+        let mut lent = self
+            .lend(opened.rate)
+            .ok_or_else(|| HostError::Stream("the last sound card did not close".into()))?;
+        let channels = opened.channels;
+        let stage = Arc::clone(&self.stage);
+        let cues = self.cues.clone();
+        let errors = Arc::clone(&self.errors);
+        let stream = opened
+            .device
+            .build_output_stream(
+                &opened.config,
+                move |data: &mut [f32], _: &cpal::OutputCallbackInfo| {
+                    lent.service(&stage, &cues, data, channels);
+                },
+                move |_err| {
+                    errors.fetch_add(1, Ordering::Relaxed);
+                },
+                None,
+            )
+            .map_err(|err| HostError::Stream(err.to_string()))?;
+        stream
+            .play()
+            .map_err(|err| HostError::Stream(err.to_string()))?;
+        println!("{} · {} Hz · {channels} ch", opened.name, opened.rate);
+        self.sink = Sink::Card {
+            name: opened.name,
+            _stream: stream,
+        };
+        Ok(())
+    }
+
+    fn play_on_clock(&mut self) {
+        let Some(mut lent) = self.lend(48_000) else {
+            return;
+        };
+        let stage = Arc::clone(&self.stage);
+        let cues = self.cues.clone();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopped = Arc::clone(&stop);
+        let join = std::thread::spawn(move || {
+            let mut data = vec![0.0f32; 256 * 2];
+            while !stopped.load(Ordering::Acquire) {
+                lent.service(&stage, &cues, &mut data, 2);
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        });
+        self.sink = Sink::Clock {
+            stop,
+            join: Some(join),
+        };
     }
 
     pub fn cues(&self) -> &[Arc<CueMirror>; DECKS] {
@@ -531,16 +700,6 @@ impl Output {
 
     pub fn errors(&self) -> u64 {
         self.errors.load(Ordering::Relaxed)
-    }
-}
-
-impl Drop for Output {
-    fn drop(&mut self) {
-        self.stop.store(true, Ordering::Release);
-        drop(self.stream.take());
-        if let Some(join) = self.join.take() {
-            let _ = join.join();
-        }
     }
 }
 
@@ -570,6 +729,11 @@ fn first_open<T>(
     }
 }
 
+/// Whether an output whose name contains `name` is plugged in now.
+pub(crate) fn card_present(name: &str) -> bool {
+    find_device(&cpal::default_host(), Some(name)).is_ok()
+}
+
 fn open_device(query: Option<&str>) -> Result<Opened, HostError> {
     let host = cpal::default_host();
     let device = find_device(&host, query)?;
@@ -584,73 +748,6 @@ fn open_device(query: Option<&str>) -> Result<Opened, HostError> {
         rate,
         name,
     })
-}
-
-fn build_stream(
-    opened: Opened,
-    stage: Arc<Stage>,
-    mut consumer: Consumer<Directed>,
-    cues: &[Arc<CueMirror>; DECKS],
-    errors: &Arc<AtomicU64>,
-) -> Result<cpal::Stream, HostError> {
-    let mut engine = Engine::new(opened.rate);
-    let channels = opened.channels;
-    let cues = cues.clone();
-    let errors_cb = Arc::clone(errors);
-    let stream = opened
-        .device
-        .build_output_stream(
-            &opened.config,
-            move |data: &mut [f32], _: &cpal::OutputCallbackInfo| {
-                service(&mut engine, &stage, &mut consumer, data, channels);
-                for (index, mirror) in cues.iter().enumerate() {
-                    if let Some(deck) = engine.deck(index) {
-                        mirror.publish(deck);
-                    }
-                }
-            },
-            move |_err| {
-                errors_cb.fetch_add(1, Ordering::Relaxed);
-            },
-            None,
-        )
-        .map_err(|err| HostError::Stream(err.to_string()))?;
-    stream
-        .play()
-        .map_err(|err| HostError::Stream(err.to_string()))?;
-    Ok(stream)
-}
-
-fn clocked(
-    stage: Arc<Stage>,
-    mut consumer: Consumer<Directed>,
-    stop: Arc<std::sync::atomic::AtomicBool>,
-    cues: [Arc<CueMirror>; DECKS],
-    errors: Arc<AtomicU64>,
-) -> Output {
-    stage.set_output_rate(48_000);
-    let mut engine = Engine::new(48_000);
-    let running = Arc::clone(&stop);
-    let published = cues.clone();
-    let join = std::thread::spawn(move || {
-        let mut data = vec![0.0f32; 256 * 2];
-        while !running.load(Ordering::Acquire) {
-            service(&mut engine, &stage, &mut consumer, &mut data, 2);
-            for (index, mirror) in published.iter().enumerate() {
-                if let Some(deck) = engine.deck(index) {
-                    mirror.publish(deck);
-                }
-            }
-            std::thread::sleep(Duration::from_millis(5));
-        }
-    });
-    Output {
-        stop,
-        join: Some(join),
-        stream: None,
-        cues,
-        errors,
-    }
 }
 
 #[cfg(test)]
@@ -682,6 +779,45 @@ mod tests {
         assert_eq!(open(Some("Speakers"), true).as_deref(), Some("Speakers"));
         assert_eq!(open(Some("gone"), true), None, "a name is not replaced");
         assert_eq!(first_open(None, None, plugged(true)).unwrap(), "default");
+    }
+
+    #[test]
+    fn a_loaded_deck_and_the_queue_survive_a_move_to_another_output() {
+        let stage = Stage::new();
+        let (mut producer, commands) = RingBuffer::<Directed>::new(16);
+        let mut output = Output::idle(Arc::clone(&stage), commands);
+        let audio = Audio::from_frames(44_100, vec![[0.5, 0.5]; 44_100]);
+        stage.offer(0, Prepared { audio, ..silent(7, current_ticket()) });
+        let mut data = vec![0.0f32; 512];
+        let mut lent = output.lend(48_000).unwrap();
+        lent.service(&stage, &output.cues, &mut data, 2);
+        assert_eq!(stage.track(0), 7);
+        assert!(!output.is_on("FLX4"));
+
+        // Pressed while neither card asks for buffers.
+        drop(lent);
+        assert!(!output.card_died(), "there was no card to lose");
+        let play = Command::Play;
+        producer.push(Directed { deck: 0, command: play }).unwrap();
+
+        let mut lent = output.lend(44_100).expect("the rig came home");
+        lent.service(&stage, &output.cues, &mut data, 2);
+        assert!(stage.playing(0));
+        let shot = stage.snapshot();
+        assert_eq!(shot.decks[0].track_id, Some(7));
+        assert!((shot.decks[0].position - 256.0).abs() < 1e-6, "one frame each");
+        assert!((shot.decks[0].speed - 44_100.0).abs() < 1.0);
+        drop(lent);
+
+        output.play_on_clock();
+        let before = stage.snapshot().decks[0].position;
+        let patience = std::time::Instant::now() + Duration::from_secs(5);
+        while stage.snapshot().decks[0].position <= before {
+            assert!(std::time::Instant::now() < patience, "the clock runs");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        output.sink = Sink::Nothing;
+        assert!(output.lend(48_000).is_some(), "the clock gives it back too");
     }
 
     #[test]

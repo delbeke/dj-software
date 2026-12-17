@@ -14,6 +14,7 @@ mod output;
 mod pane;
 mod panel;
 mod played;
+mod plug;
 mod screen;
 mod ws;
 
@@ -65,9 +66,10 @@ is dj-library.sqlite in the working directory when --db is left off.
 screen serves that catalogue at http://127.0.0.1:47321, opens the decks, and
 lets the window load a track onto one. The same queue runs in the background,
 off the audio callback, and a deck still starts from the first decoded chunk.
-The playhead follows the deck. MIDI uses mappings/ddj-flx4.toml when that
-controller is present, and the sound goes to its sound card. --device names
-another one. Without the controller it is the default output.";
+The playhead follows the deck. MIDI uses mappings/ddj-flx4.toml. That
+controller can be plugged in before or after the start, and the sound goes to
+its sound card. --device names another one. Without the controller it is the
+default output.";
 
 pub fn version_line() -> String {
     format!(

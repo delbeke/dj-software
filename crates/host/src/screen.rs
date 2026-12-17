@@ -32,6 +32,7 @@ use crate::desk::{Desk, OnDeck};
 use crate::library::{database_path, engine_grid, memory_frames, Pad};
 use crate::output::Directed;
 use crate::played::{crossfader_gain, DeckSample, PlayWatch};
+use crate::plug::Plug;
 use crate::ws::{accept_key, Client};
 use crate::HostError;
 
@@ -86,17 +87,23 @@ pub fn serve(options: &ScreenOptions) -> Result<(), HostError> {
     });
     let stop = Arc::new(AtomicBool::new(false));
     let map = controller_map();
-    let decks = DeckOutput::open(
+    let mut decks = DeckOutput::open(
         options.device.as_deref(),
         map.as_ref().map(|map| map.port.as_str()),
         Arc::clone(&stage),
         consumer,
-        Arc::clone(&stop),
     );
     let producer = Arc::new(Mutex::new(producer));
-    let midi = map
-        .filter(|_| options.midi)
-        .and_then(|map| attach_midi(map, Arc::clone(&producer), Arc::clone(&stage)));
+    let mut plug = map.filter(|_| options.midi).map(|map| {
+        let with_sound = options.device.is_none() || decks.is_on(&map.port);
+        Plug::new(map, Arc::clone(&producer), Arc::clone(&stage), with_sound)
+    });
+    if let Some(plug) = plug.as_mut() {
+        plug.look(&mut decks);
+        if !plug.is_connected() {
+            println!("{} is not connected. It can be plugged in later.", plug.port());
+        }
+    }
     let clients = Arc::new(Mutex::new(Vec::new()));
     let desk = Arc::new(Desk::new(
         Arc::clone(&stage),
@@ -124,6 +131,9 @@ pub fn serve(options: &ScreenOptions) -> Result<(), HostError> {
     let flag = Arc::clone(&stop);
     let _ = ctrlc::set_handler(move || flag.store(true, Ordering::Release));
     while !stop.load(Ordering::Acquire) {
+        if let Some(plug) = plug.as_mut() {
+            plug.look(&mut decks);
+        }
         match listener.accept() {
             Ok((stream, _)) => {
                 let library = Arc::clone(&library);
@@ -147,7 +157,7 @@ pub fn serve(options: &ScreenOptions) -> Result<(), HostError> {
         }
     }
     stop.store(true, Ordering::Release);
-    drop(midi);
+    drop(plug);
     let mirrors = decks.cues().clone();
     let xruns = decks.errors();
     drop(decks);
@@ -790,24 +800,6 @@ fn controller_map() -> Option<dj_controllers::Map> {
         Ok(map) => Some(map),
         Err(err) => {
             eprintln!("{}: {err}", path.display());
-            None
-        }
-    }
-}
-
-fn attach_midi(
-    map: dj_controllers::Map,
-    producer: Arc<Mutex<rtrb::Producer<Directed>>>,
-    stage: Arc<Stage>,
-) -> Option<crate::controller::Controller> {
-    let query = map.port.clone();
-    match crate::controller::attach(map, &query, producer, stage.panel()) {
-        Ok(controller) => {
-            println!("{query}");
-            Some(controller)
-        }
-        Err(err) => {
-            eprintln!("{err}");
             None
         }
     }

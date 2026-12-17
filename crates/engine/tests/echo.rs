@@ -234,6 +234,30 @@ fn a_longer_length_after_the_switch_does_not_bring_the_music_back() {
 }
 
 #[test]
+fn another_output_rate_keeps_the_settings_and_the_beat() {
+    let mut engine = playing(burst(1_000.0, 4, 480));
+    echo(&mut engine, FxTarget::Deck(0), 0.8, 2.0);
+    engine.set_crossfader(0.2);
+    engine.set_output_rate(44_100);
+    assert!(engine.fx());
+    assert_eq!(engine.fx_beats(), 2.0);
+    assert_eq!(engine.fx_depth(), 0.8);
+    assert_eq!(engine.fx_target(), FxTarget::Deck(0));
+    assert_eq!(engine.crossfader(), 0.2);
+    let deck = engine.deck(0).unwrap();
+    assert!(deck.is_playing());
+    let seconds = |engine: &Engine| engine.deck(0).unwrap().position_frames() / 48_000.0;
+    let before = seconds(&engine);
+    let out = run(&mut engine, 44_100 * 2);
+    assert!((seconds(&engine) - before - 2.0).abs() < 0.01, "the pitch stays");
+    let first = out.iter().position(|sample| sample.abs() > 0.01).unwrap();
+    let quiet = first + 4_410;
+    let repeat = quiet + out[quiet..].iter().position(|s| s.abs() > 0.01).unwrap();
+    let beats = 2.0 * 60.0 / engine.heard_bpm(0).unwrap() * 44_100.0;
+    assert!(((repeat - first) as f64 - beats).abs() < 50.0, "{}", repeat - first);
+}
+
+#[test]
 fn the_length_steps_along_the_row_and_stops_at_its_ends() {
     let mut engine = Engine::new(RATE);
     assert_eq!(engine.fx_beats(), 1.0);
