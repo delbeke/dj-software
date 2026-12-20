@@ -346,5 +346,7 @@ Last. The show side listens. It cannot start a deck, move a fader, or write a cu
 - MIDI clock out
 - More decks than two
 - Phrase detection, so phrase quantize is longer than one bar
+- Beat or off-beat when every measure is close. The energy step and the attacks disagree on Freedom (Alle Farben) and five tracks in DAGDISCO and ALIX, and no single ratio separates them from tracks that are right. It needs several measures together, and more labelled tracks than these
+- Bar 1 from the music. The first beat with a run of attacks is bar 1, which is right on 108 of 141 playlist tracks whose beats are right. Chord changes alone get 100, the first sound 101, kick and loudness about 55, and chord changes overruling the first beat fix as many as they break. Many misses are radio edits that start mid-bar. It needs a downbeat model trained on labelled tracks. The settings strip already moves the grid by a beat and puts beat 1 at the playhead
 - AAC in an MP4 container (`.m4a`). Symphonia's AAC reader is MPL-2.0. A quarter of the ALIX set is `.m4a`
 - The deck follows a flexible grid: quantize, loops, and sync read the beat under the playhead, not one tempo and a first beat
