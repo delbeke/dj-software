@@ -7,3 +7,4 @@ publish.workspace = true
 description = "Beat grid, key, and loudness from the audio itself. No engine, no database."
 
 [dependencies]
+dj-protocol.workspace = true

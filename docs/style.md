@@ -85,6 +85,21 @@ What it is for is in [direction.md](direction.md#settings-strip). It is drawn by
 
 The waveform and a track's own colour are data and keep their colours. The teal belongs to boxes, not to the whole window.
 
+## Waveform
+
+The wave is three bands, split where the deck EQ splits them, so a colour is the band a knob turns down. Lows are at the back, mids in front of them, highs in front of both. A band shows where it is louder than the ones in front of it: a kick is a violet spike, a breakdown loses its violet, a hi-hat is a white core.
+
+| Band | Colour |
+|---|---|
+| Low, below 250 Hz | `#5c40cc` |
+| Mid | `#ad8ffa` |
+| High, above 2.5 kHz | `#edebff` |
+| Peak, behind the bands in the zoomed wave | `#3d385c` |
+
+- The bands stay in violet and white. Orange and red are states, blue is a hot cue, pink is a memory cue, green is a loop, and teal is the grid and the boxes.
+- The overview draws no peak. A column there covers hundreds of slices, and its loudest sample would be a solid bar.
+- A picture analysed before the bands is drawn in the old grey-blue until the analyser measures it again.
+
 ## Rules for the deck boxes
 
 | Box | `good` | `warn` | `alarm` |

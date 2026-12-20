@@ -1,5 +1,5 @@
 import type { CueMark, DeckLive, LoopMark } from "./api";
-import { FLAG_FONT, glsl, layered, layoutTags, MARK, paintTags, tagAt } from "./marks.ts";
+import { FLAG_FONT, glsl, layered, layoutTags, MARK, paintTags, type Rgb, tagAt } from "./marks.ts";
 
 export type Wave = {
   peaks: Uint8Array;
@@ -45,6 +45,20 @@ export function loopKey(loop: LiveLoop): string {
 const MAX_CUES = 24;
 const MAX_LOOPS = 4;
 
+/** The colours of the bands, back to front, and of the peak behind them. */
+export const BAND = {
+  peak: [0.24, 0.22, 0.36],
+  low: [0.36, 0.25, 0.8],
+  mid: [0.68, 0.56, 0.98],
+  high: [0.93, 0.92, 1.0],
+} as const satisfies Record<string, Rgb>;
+
+/** Each band is drawn at its RMS amplitude times this. A mastered track's
+ * mids and highs sit well under its lows, so without a trim the front two
+ * shapes would be slivers. With it, the lows of a four-to-the-floor track
+ * show around the mids, and the highs are a core inside them. */
+export const BAND_GAIN = { low: 2.2, mid: 2.0, high: 1.4 } as const;
+
 const VERT = `#version 300 es
 layout(location = 0) in vec2 position;
 out vec2 uv;
@@ -80,15 +94,16 @@ uniform float firing;
 uniform float sampleAt;
 uniform float sampleSpan;
 uniform float detailView;
+uniform float banded;
 
 void main() {
   // Outside the track (before the start, after the end) is empty. Clamping
   // would smear the first or last slice across that gap.
   float heard = sampleAt + uv.x * sampleSpan;
   float onTrack = step(0.0, heard) * step(heard, 1.0);
-  vec2 level = texture(wave, vec2(clamp(heard, 0.0, 1.0), 0.5)).rg * onTrack;
-  float body = level.r;
-  float peak = max(level.g, body);
+  // Banded: low, mid, high, peak. An older picture: body, unused, unused, peak.
+  vec4 level = texture(wave, vec2(clamp(heard, 0.0, 1.0), 0.5)) * onTrack;
+  float peak = max(level.a, max(level.r, max(level.g, level.b)));
   // Full scale stops short of the top and bottom. The band that is left is
   // where the beat marks stay visible, because a loud peak cannot cover them.
   const float margin = 0.14;
@@ -98,12 +113,23 @@ void main() {
   float inMargin = smoothstep(halfBand - 0.004, halfBand + 0.004, fromCentre);
   float aa = max(fwidth(dist), 0.004);
   vec3 bg = vec3(0.071, 0.078, 0.102);
-  vec3 peakColor = vec3(0.80, 0.86, 0.92);
-  vec3 bodyColor = vec3(0.38, 0.52, 0.66);
   float peakAmt = smoothstep(peak + aa, peak - aa, dist) * onTrack;
-  float bodyAmt = smoothstep(body + aa, body - aa, dist) * onTrack;
-  vec3 shade = mix(bg, peakColor, peakAmt);
-  shade = mix(shade, bodyColor, bodyAmt);
+  vec3 shade;
+  if (banded > 0.5) {
+    // Lows at the back, highs in front, so each band shows where it is
+    // louder than the ones in front of it. The peak is a dim fringe in the
+    // zoomed wave. The overview leaves it out: there a column holds hundreds
+    // of slices, its loudest sample is near full scale, and the fringe would
+    // be a solid bar.
+    shade = mix(bg, ${glsl(BAND.peak)}, peakAmt * detailView);
+    shade = mix(shade, ${glsl(BAND.low)}, smoothstep(level.r + aa, level.r - aa, dist) * onTrack);
+    shade = mix(shade, ${glsl(BAND.mid)}, smoothstep(level.g + aa, level.g - aa, dist) * onTrack);
+    shade = mix(shade, ${glsl(BAND.high)}, smoothstep(level.b + aa, level.b - aa, dist) * onTrack);
+  } else {
+    float bodyAmt = smoothstep(level.r + aa, level.r - aa, dist) * onTrack;
+    shade = mix(bg, vec3(0.80, 0.86, 0.92), peakAmt);
+    shade = mix(shade, vec3(0.38, 0.52, 0.66), bodyAmt);
+  }
   float px = max(fwidth(uv.x), 1.0e-5);
   for (int i = 0; i < 4; i++) {
     if (i >= loopCount) break;
@@ -272,10 +298,7 @@ export function attachWaveform(
   // The zoom of an open grid keeps the tempo it opened with. Otherwise an
   // edit of the BPM would also zoom.
   let zoomBpm: number | null = null;
-  let parsed: ReturnType<typeof readWaveform> = {
-    peak: new Uint8Array(),
-    body: new Uint8Array(),
-  };
+  let parsed: Picture = { peak: new Uint8Array(), body: new Uint8Array(), bands: null };
   let deckLoop: LiveLoop = NO_LOOP;
   let current: Wave = {
     peaks: new Uint8Array(),
@@ -311,11 +334,11 @@ export function attachWaveform(
       gl.texImage2D(
         gl.TEXTURE_2D,
         0,
-        gl.RG8,
+        gl.RGBA8,
         width,
         1,
         0,
-        gl.RG,
+        gl.RGBA,
         gl.UNSIGNED_BYTE,
         projected.bytes,
       );
@@ -331,6 +354,7 @@ export function attachWaveform(
     gl.uniform1f(gl.getUniformLocation(program, "beatOrigin"), intoView(origin));
     gl.uniform1f(gl.getUniformLocation(program, "beatEvery"), beatEvery / viewSpan);
     gl.uniform1f(gl.getUniformLocation(program, "detailView"), detail ? 1 : 0);
+    gl.uniform1f(gl.getUniformLocation(program, "banded"), parsed.bands ? 1 : 0);
     const cueAt = new Float32Array(MAX_CUES);
     const cueKind = new Float32Array(MAX_CUES);
     const cueEnd = new Float32Array(MAX_CUES);
@@ -446,7 +470,7 @@ export function attachWaveform(
     // The detail needle stays at the centre. Before the start, and after
     // the end, that leaves an empty side instead of sliding the needle.
     const origin = detail ? fraction - span / 2 : 0;
-    return projectWindow(parsed.peak, parsed.body, width, origin, span);
+    return projectWindow(parsed, width, origin, span);
   }
 
   function intoView(fraction: number): number {
@@ -608,15 +632,16 @@ function visibleSpan(wave: Wave, beats: number, zoomBpm: number | null): number 
   return Math.min(1, (seconds * rate) / duration);
 }
 
-function projectWindow(
-  peak: Uint8Array,
-  body: Uint8Array,
-  width: number,
-  origin: number,
-  span: number,
-): Projected {
-  const columns = new Uint8Array(Math.max(1, width) * 2);
-  const count = peak.length;
+/** The stored picture. `bands` is null for a picture from before the bands. */
+export type Picture = {
+  peak: Uint8Array;
+  body: Uint8Array;
+  bands: { low: Uint8Array; mid: Uint8Array; high: Uint8Array } | null;
+};
+
+function projectWindow(picture: Picture, width: number, origin: number, span: number): Projected {
+  const columns = new Uint8Array(Math.max(1, width) * 4);
+  const count = picture.peak.length;
   if (count === 0 || width === 0) {
     return { bytes: columns, origin: 0, span: 1, start: 0, end: 0, sampleAt: 0, sampleSpan: 1 };
   }
@@ -637,19 +662,8 @@ function projectWindow(
   }
   for (let x = 0; x < width; x++) {
     const from = start + Math.floor((x * used) / width);
-    const to = Math.max(from + 1, start + Math.floor(((x + 1) * used) / width));
-    let maxPeak = 0;
-    let power = 0;
-    let seen = 0;
-    for (let index = from; index < to && index < count; index++) {
-      maxPeak = Math.max(maxPeak, peak[index]);
-      const level = body[index] / 255;
-      power += level * level;
-      seen += 1;
-    }
-    const rms = seen > 0 ? Math.sqrt(power / seen) : 0;
-    columns[x * 2] = Math.round(rms * 255);
-    columns[x * 2 + 1] = maxPeak;
+    const to = Math.min(count, Math.max(from + 1, start + Math.floor(((x + 1) * used) / width)));
+    columns.set(column(picture, from, to), x * 4);
   }
   return {
     bytes: columns,
@@ -662,28 +676,56 @@ function projectWindow(
   };
 }
 
-function readWaveform(bytes: Uint8Array): { peak: Uint8Array; body: Uint8Array } {
-  const magic =
-    bytes.length >= 12 &&
-    bytes[0] === 0x44 &&
-    bytes[1] === 0x4a &&
-    bytes[2] === 0x57 &&
-    bytes[3] === 0x31;
-  if (!magic) {
-    return { peak: bytes, body: new Uint8Array(bytes.length) };
+/** One texel for slices `from` up to `to`: the RMS of each band with its
+ * trim, or of the body for an older picture, and the loudest peak. */
+export function column(picture: Picture, from: number, to: number): [number, number, number, number] {
+  let maxPeak = 0;
+  for (let index = from; index < to; index++) maxPeak = Math.max(maxPeak, picture.peak[index]);
+  const bands = picture.bands;
+  if (!bands) {
+    return [byte(rms(picture.body, from, to, (stored) => stored / 255)), 0, 0, maxPeak];
   }
-  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  const count = view.getUint32(8, true);
-  if (12 + count * 2 !== bytes.length) {
-    return { peak: bytes, body: new Uint8Array(bytes.length) };
-  }
-  const peak = new Uint8Array(count);
-  const body = new Uint8Array(count);
-  for (let index = 0; index < count; index++) {
-    peak[index] = bytes[12 + index * 2];
-    body[index] = bytes[12 + index * 2 + 1];
-  }
-  return { peak, body };
+  // A band is stored as the square root of its amplitude.
+  const amplitude = (stored: number) => (stored / 255) ** 2;
+  return [
+    byte(rms(bands.low, from, to, amplitude) * BAND_GAIN.low),
+    byte(rms(bands.mid, from, to, amplitude) * BAND_GAIN.mid),
+    byte(rms(bands.high, from, to, amplitude) * BAND_GAIN.high),
+    maxPeak,
+  ];
+}
+
+function rms(values: Uint8Array, from: number, to: number, level: (stored: number) => number): number {
+  let power = 0;
+  for (let index = from; index < to; index++) power += level(values[index]) ** 2;
+  return to > from ? Math.sqrt(power / (to - from)) : 0;
+}
+
+function byte(unit: number): number {
+  return Math.round(Math.min(1, Math.max(0, unit)) * 255);
+}
+
+const HEADER = 12;
+
+/** Read a stored picture: `DJW2` has five bytes a slice (peak, body, low,
+ * mid, high), `DJW1` two (peak, body). Anything else is drawn as peaks. */
+export function readWaveform(bytes: Uint8Array): Picture {
+  const plain: Picture = { peak: bytes, body: new Uint8Array(bytes.length), bands: null };
+  if (bytes.length < HEADER || bytes[0] !== 0x44 || bytes[1] !== 0x4a || bytes[2] !== 0x57) return plain;
+  const stride = bytes[3] === 0x32 ? 5 : bytes[3] === 0x31 ? 2 : 0;
+  if (stride === 0) return plain;
+  const count = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint32(8, true);
+  if (HEADER + count * stride !== bytes.length) return plain;
+  const take = (at: number) => {
+    const out = new Uint8Array(count);
+    for (let index = 0; index < count; index++) out[index] = bytes[HEADER + index * stride + at];
+    return out;
+  };
+  return {
+    peak: take(0),
+    body: take(1),
+    bands: stride === 5 ? { low: take(2), mid: take(3), high: take(4) } : null,
+  };
 }
 
 function programOf(gl: WebGL2RenderingContext, vert: string, frag: string) {

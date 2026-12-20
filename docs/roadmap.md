@@ -291,7 +291,7 @@ The screen loads a track over localhost and listens for position and speed. This
 
 ## 20. Waveform look
 
-- [ ] Three frequency bands in colour, from the same crossover as the EQ
+- [x] Three frequency bands in colour, from the same crossover as the EQ
 - [ ] Real samples at high zoom
 - [ ] Playhead latency compensation from the sound card's delay
 - [x] Make the movement look smooth
