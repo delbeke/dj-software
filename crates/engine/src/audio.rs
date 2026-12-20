@@ -8,7 +8,7 @@
 //! a finish, or an install from the older decode does not land after it.
 
 use std::fmt;
-use std::io::Cursor;
+use std::io::{Cursor, SeekFrom};
 use std::sync::atomic::{AtomicPtr, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
@@ -835,10 +835,33 @@ struct Session {
     track_id: u32,
     sample_rate: u32,
     n_frames: Option<u64>,
+    /// Packets decoded, and packets that failed and became silence.
+    decoded: u32,
+    concealed: u32,
+}
+
+/// Failed packets after which a stream that mostly fails is refused. A real
+/// MP3 lead-in fails for up to about 90 packets in a row.
+const REFUSE_AFTER: u32 = 300;
+
+/// Whether the source is an MP4 container (`.m4a`, `.mp4`), which this build
+/// has no reader for. Symphonia's probe would otherwise scan its AAC data for
+/// an MP3 sync word and find false frames. The source is left at the start.
+fn is_mp4(source: &mut dyn MediaSource) -> bool {
+    if !source.is_seekable() {
+        return false;
+    }
+    let mut head = [0u8; 8];
+    let read = source.read_exact(&mut head).is_ok();
+    let _ = source.seek(SeekFrom::Start(0));
+    read && &head[4..8] == b"ftyp"
 }
 
 impl Session {
-    fn open(source: Box<dyn MediaSource>) -> Result<Self, DecodeError> {
+    fn open(mut source: Box<dyn MediaSource>) -> Result<Self, DecodeError> {
+        if is_mp4(source.as_mut()) {
+            return Err(DecodeError::Unrecognised);
+        }
         let stream = MediaSourceStream::new(source, Default::default());
         let probed = symphonia::default::get_probe()
             .format(
@@ -868,10 +891,20 @@ impl Session {
             track_id,
             sample_rate,
             n_frames,
+            decoded: 0,
+            concealed: 0,
         })
     }
 
     /// Append the next packet's stereo frames. `false` means the file ended.
+    ///
+    /// A packet the codec cannot decode is silence of its own length. Some
+    /// MP3 encoders write silent frames at the start and end whose bit
+    /// reservoir points before the stream, which symphonia rejects. Skipping
+    /// them moved everything after them earlier: a lead-in of a few hundred
+    /// milliseconds put every beat, cue, and grid from another program early
+    /// by that much. A stream where failures pile up and almost nothing
+    /// decodes is not this codec at all, and is refused.
     fn pull(&mut self, into: &mut Vec<[f32; 2]>) -> Result<bool, DecodeError> {
         into.clear();
         loop {
@@ -893,13 +926,27 @@ impl Session {
             }
             match self.decoder.decode(&packet) {
                 Ok(decoded) => {
+                    self.decoded += 1;
                     append_stereo(decoded, into);
                     if into.is_empty() {
                         continue;
                     }
                     return Ok(true);
                 }
-                Err(SymphoniaError::DecodeError(_)) => continue,
+                Err(SymphoniaError::DecodeError(_)) => {
+                    self.concealed += 1;
+                    if self.concealed >= REFUSE_AFTER && self.decoded * 4 < self.concealed {
+                        return Err(DecodeError::Failed("most packets do not decode".into()));
+                    }
+                    // No codec here has packets longer than a second, so a
+                    // longer stated length is held to one.
+                    let frames = packet.dur.min(u64::from(self.sample_rate)) as usize;
+                    if frames == 0 {
+                        continue;
+                    }
+                    into.resize(frames, [0.0; 2]);
+                    return Ok(true);
+                }
                 Err(err) => return Err(DecodeError::Failed(err.to_string())),
             }
         }
@@ -2100,6 +2147,56 @@ mod tests {
         fn drop(&mut self) {
             self.0.release_one();
         }
+    }
+
+    /// Silent mono MPEG-1 Layer III frames at 128 kb/s and 44.1 kHz, 1152
+    /// samples each. The frames in `broken` point their bit reservoir 511
+    /// bytes back, which at the start of the stream is before the file.
+    fn silent_mp3(count: usize, broken: &[usize]) -> Vec<u8> {
+        const FRAME_BYTES: usize = 417;
+        let mut bytes = Vec::with_capacity(count * FRAME_BYTES);
+        for index in 0..count {
+            let mut frame = vec![0u8; FRAME_BYTES];
+            frame[..4].copy_from_slice(&[0xFF, 0xFB, 0x90, 0xC0]);
+            if broken.contains(&index) {
+                // Granule 0 claims 4095 bits of main data, past the 396
+                // bytes the frame holds, so granule 1 starts outside it.
+                frame[6] = 0x3F;
+                frame[7] = 0xFC;
+            }
+            bytes.extend_from_slice(&frame);
+        }
+        bytes
+    }
+
+    #[test]
+    fn an_mp3_frame_that_cannot_be_decoded_keeps_its_length_as_silence() {
+        let whole = decode(&silent_mp3(40, &[])).expect("mp3");
+        assert_eq!(whole.sample_rate, 44_100);
+        assert_eq!(whole.frames.len(), 40 * 1_152);
+
+        let broken = decode(&silent_mp3(40, &[0])).expect("mp3 with a broken lead-in");
+        assert_eq!(broken.frames.len(), whole.frames.len(), "the timeline moved");
+        assert!(broken.frames.iter().all(|frame| *frame == [0.0, 0.0]));
+
+        // A lead-in longer than any real one seen still keeps its length.
+        let lead_in: Vec<usize> = (0..120).collect();
+        let long = decode(&silent_mp3(400, &lead_in)).expect("mp3 with a long lead-in");
+        assert_eq!(long.frames.len(), 400 * 1_152);
+    }
+
+    #[test]
+    fn a_stream_that_mostly_fails_is_refused() {
+        let all: Vec<usize> = (0..400).filter(|index| index % 10 != 0).collect();
+        assert!(decode(&silent_mp3(400, &all)).is_err());
+    }
+
+    #[test]
+    fn an_mp4_container_is_refused_before_it_is_scanned_for_mp3_frames() {
+        let mut bytes = vec![0, 0, 0, 0x18];
+        bytes.extend_from_slice(b"ftypM4A \0\0\0\0isomiso2");
+        bytes.extend_from_slice(&silent_mp3(40, &[]));
+        assert!(matches!(decode(&bytes), Err(DecodeError::Unrecognised)));
     }
 
     /// A WAV whose header states `claimed` frames and whose bytes stop sooner,
