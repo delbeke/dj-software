@@ -4,6 +4,7 @@ Usage, from the repository root:
 
     experiments/.venv/Scripts/python experiments/bench.py ballroom
     experiments/.venv/Scripts/python experiments/bench.py library C:/Users/Pieter/Music/Beatport
+    experiments/.venv/Scripts/python experiments/bench.py rekordbox --playlist DAGDISCO
     ... --method librosa      (the reference, instead of ours)
 
 `ours` runs the shipped analyser through `cargo run --release --example
@@ -14,6 +15,9 @@ ballroom: 698 thirty-second excerpts with hand-labelled beats (Gouyon et al.
 2006, beats by Krebs, Böck and Widmer 2013). Scores where the beats fall.
 library: a music folder whose files carry TBPM and TKEY tags. Scores tempo
 and key only; the tags say nothing about where the beat is.
+rekordbox: the tracks of one playlist in a rekordbox XML export, scored
+against the grids prepared there. Scores whether our beats fall on theirs,
+half a beat away, or elsewhere, and whether bar 1 falls on their downbeat.
 
 Each run writes experiments/results/<dataset>-<method>.json for comparing
 one change against the last.
@@ -87,6 +91,67 @@ def library(folder: str) -> list[dict]:
         if bpm is None and key is None:
             continue
         items.append({"path": str(path), "group": "library", "bpm": bpm, "key": key})
+    return items
+
+
+def rekordbox(xml: Path, playlist: str) -> list[dict]:
+    """The tracks of `playlist` with the grid rekordbox keeps for each.
+
+    `playlist` is a name, or a path such as 'Imported Playlists/0_START/DAGDISCO'.
+    When more than one playlist has that name, the one nearest the root wins.
+    Each TEMPO entry starts a stretch of the grid at `Inizio` seconds, with
+    `Battito` the place of that beat in the bar, and runs until the next one.
+    """
+    import xml.etree.ElementTree as ET
+    from urllib.parse import unquote
+
+    root = ET.parse(xml).getroot()
+    wanted = [part for part in playlist.split("/") if part]
+    found = []
+
+    def walk(node, path):
+        for child in node.findall("NODE"):
+            here = path + [child.get("Name")]
+            if here[-len(wanted):] == wanted and child.get("Type") == "1":
+                found.append((len(here), here, child))
+            walk(child, here)
+
+    walk(root.find("PLAYLISTS"), [])
+    if not found:
+        sys.exit(f"no playlist {playlist!r} in {xml}")
+    found.sort(key=lambda entry: entry[0])
+    if len(found) > 1:
+        names = ", ".join(" / ".join(entry[1]) for entry in found)
+        print(f"{len(found)} playlists match ({names}); using {' / '.join(found[0][1])}")
+    tracks = {track.get("TrackID"): track for track in root.find("COLLECTION")}
+
+    items = []
+    for key in found[0][2].findall("TRACK"):
+        track = tracks.get(key.get("Key"))
+        if track is None:
+            continue
+        location = unquote(track.get("Location", "")).removeprefix("file://localhost/")
+        tempos = [(float(t.get("Inizio")), float(t.get("Bpm")), int(t.get("Battito", "1")))
+                  for t in track.findall("TEMPO")]
+        if not tempos or not Path(location).exists():
+            print(f"skipped, {'no grid' if not tempos else 'missing file'}: {location}")
+            continue
+        end = float(track.get("TotalTime", "0")) + 1.0
+        beats, places = [], []
+        for index, (start, bpm, place) in enumerate(tempos):
+            stop = tempos[index + 1][0] if index + 1 < len(tempos) else end
+            # A hair under the next entry, so its own first beat is not doubled.
+            times = np.arange(start, stop - 0.01, 60.0 / bpm)
+            beats.extend(times)
+            places.extend((place - 1 + n) % 4 for n in range(len(times)))
+        items.append({
+            "path": location,
+            "group": Path(location).suffix.lower().lstrip("."),
+            "grid": np.array(beats),
+            "bar_place": np.array(places),
+            "bpm": tempos[0][1],
+            "stretches": len(tempos),
+        })
     return items
 
 
@@ -273,6 +338,102 @@ def score(items: list[dict], results: dict[str, dict], dataset: str) -> dict:
     return report
 
 
+def compare_grid(item: dict, result: dict, window=0.07) -> dict:
+    """How our beats sit on a prepared grid.
+
+    Each of our beats is measured from the nearest of theirs, in parts of
+    their beat. Within `window` of their beat is on the beat, within `window`
+    of the point halfway between two of theirs is half a beat off. The bar is
+    compared on the beats that are on: how many beats our bar 1 sits after
+    their downbeat, 0 when the bars agree.
+    """
+    reference, places = item["grid"], item["bar_place"]
+    estimated = grid_beats(result)
+    estimated = estimated[(estimated >= reference[0] - 0.25) & (estimated <= reference[-1] + 0.25)]
+    row = {"bpm": result.get("bpm"), "verdict": "none", "on": 0.0, "half": 0.0,
+           "offset_ms": None, "bar_shift": None}
+    if len(estimated) == 0 or len(reference) < 2:
+        return row
+    at = np.clip(np.searchsorted(reference, estimated), 1, len(reference) - 1)
+    nearest = np.where(estimated - reference[at - 1] < reference[at] - estimated, at - 1, at)
+    period = np.diff(reference)[np.clip(nearest, 0, len(reference) - 2)]
+    off = estimated - reference[nearest]
+    on = np.abs(off) <= window
+    half = np.abs(np.abs(off) - period / 2) <= window
+    row["on"], row["half"] = float(on.mean()), float(half.mean())
+    row["verdict"] = "on" if row["on"] >= 0.5 else "half" if row["half"] >= 0.5 else "other"
+    if on.any():
+        row["offset_ms"] = float(np.median(off[on])) * 1000
+        first = result.get("first")
+        if first is not None and result.get("bpm"):
+            ours = np.round((estimated[on] - first) * result["bpm"] / 60.0).astype(int) % 4
+            shifts = np.bincount((ours - places[nearest[on]]) % 4, minlength=4)
+            row["bar_shift"] = int(np.argmax(shifts)) if row["verdict"] == "on" else None
+    return row
+
+
+def score_grids(items: list[dict], results: dict[str, dict]) -> dict:
+    rows = []
+    for item in items:
+        result = results.get(item["path"])
+        if result is None:
+            rows.append({"path": item["path"], "group": item["group"], "verdict": "undecoded"})
+            continue
+        row = compare_grid(item, result)
+        row.update(path=item["path"], group=item["group"], reference_bpm=item["bpm"],
+                   stretches=item["stretches"])
+        rows.append(row)
+
+    def summary(group: list[dict]) -> dict:
+        scored = [row for row in group if row["verdict"] != "undecoded"]
+        on = [row for row in scored if row["verdict"] == "on"]
+        share = lambda xs: round(len(xs) / len(scored), 3) if scored else None
+        offsets = [row["offset_ms"] for row in on if row["offset_ms"] is not None]
+        tempo = [tempo_scores(row["bpm"], row["reference_bpm"])[0] for row in scored]
+        return {
+            "files": len(scored),
+            "undecoded": len(group) - len(scored),
+            "on_beat": share(on),
+            "half_beat": share([row for row in scored if row["verdict"] == "half"]),
+            "other": share([row for row in scored if row["verdict"] == "other"]),
+            "no_grid": share([row for row in scored if row["verdict"] == "none"]),
+            "bar_1_agrees": round(sum(row["bar_shift"] == 0 for row in on) / len(on), 3) if on else None,
+            "median_offset_ms": round(float(np.median(offsets)), 1) if offsets else None,
+            "tempo_acc1": round(float(np.mean(tempo)), 3) if tempo else None,
+        }
+
+    groups: dict[str, list[dict]] = {}
+    for row in rows:
+        groups.setdefault(row["group"], []).append(row)
+    report = {"all": summary(rows)}
+    if len(groups) > 1:
+        report.update({name: summary(group) for name, group in sorted(groups.items())})
+    return {"summary": report, "files": rows}
+
+
+def show_grids(report: dict, title: str) -> None:
+    print(f"\n{title}")
+    print(f"{'file':44s}{'theirs':>8s}{'ours':>9s}  {'verdict':9s}{'on':>6s}{'half':>6s}"
+          f"{'off ms':>8s}{'bar':>5s}{'parts':>6s}")
+    for row in report["files"]:
+        name = Path(row["path"]).name[:43]
+        if row["verdict"] == "undecoded":
+            print(f"{name:44s}{'':17s}  undecoded")
+            continue
+        ours = "-" if row["bpm"] is None else f"{row['bpm']:.2f}"
+        offset = "-" if row["offset_ms"] is None else f"{row['offset_ms']:+.0f}"
+        bar = "-" if row["bar_shift"] is None else f"+{row['bar_shift']}"
+        print(f"{name:44s}{row['reference_bpm']:8.2f}{ours:>9s}  {row['verdict']:9s}"
+              f"{row['on']:6.2f}{row['half']:6.2f}{offset:>8s}{bar:>5s}{row['stretches']:6d}")
+    columns = ["files", "undecoded", "on_beat", "half_beat", "other", "no_grid", "bar_1_agrees",
+               "median_offset_ms", "tempo_acc1"]
+    labels = ["files", "undecoded", "on beat", "half", "other", "no grid", "bar 1 =", "offset ms", "acc1"]
+    print(f"\n{'':10s}" + "".join(f"{label:>11s}" for label in labels))
+    for name, summary in report["summary"].items():
+        print(f"{name[:10]:10s}" + "".join(
+            f"{'-' if summary[k] is None else summary[k]:>11}" for k in columns))
+
+
 def show(report: dict, title: str) -> None:
     columns = [("files", "files"), ("beat_f", "beat F"), ("median_offset_ms", "offset ms"),
                ("first_beat_within_70ms", "1st<70ms"), ("first_beat_median_ms", "1st ms"),
@@ -287,10 +448,25 @@ def show(report: dict, title: str) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    parser.add_argument("dataset", choices=["ballroom", "library"])
-    parser.add_argument("folder", nargs="?", help="music folder for the library dataset")
+    parser.add_argument("dataset", choices=["ballroom", "library", "rekordbox"])
+    parser.add_argument("folder", nargs="?",
+                        help="music folder for library; XML export for rekordbox "
+                             "(experiments/data/rekordbox.xml when left off)")
+    parser.add_argument("--playlist", help="rekordbox playlist, a name or a path of names")
     parser.add_argument("--method", choices=["ours", "librosa"], default="ours")
     args = parser.parse_args()
+
+    if args.dataset == "rekordbox":
+        if not args.playlist:
+            sys.exit("rekordbox needs --playlist")
+        items = rekordbox(Path(args.folder) if args.folder else DATA / "rekordbox.xml", args.playlist)
+        results = run_ours(items) if args.method == "ours" else run_librosa(items)
+        report = score_grids(items, results)
+        show_grids(report, f"rekordbox {args.playlist}, {args.method}, {len(items)} files")
+        RESULTS.mkdir(parents=True, exist_ok=True)
+        name = "".join(c if c.isalnum() else "-" for c in args.playlist.split("/")[-1].lower())
+        (RESULTS / f"rekordbox-{name}-{args.method}.json").write_text(json.dumps(report, indent=2))
+        return
 
     if args.dataset == "ballroom":
         items = ballroom()

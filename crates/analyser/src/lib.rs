@@ -8,9 +8,10 @@
 //!
 //! The envelope is the whole file, so a downbeat or a tempo that shows up
 //! late still decides the grid. A long file sums that envelope a hop at a
-//! time on more than one worker. The tempo is the strongest beat frequency
-//! of that envelope, so a period that is not a whole number of hops is not
-//! split between its two neighbours.
+//! time on more than one worker. The tempo is the beat frequency of that
+//! envelope that is strongest together with its multiples, so a period that
+//! is not a whole number of hops is not split between its two neighbours,
+//! and a pattern that repeats every bar is not read at 3/4 or 5/4 of it.
 
 mod fft;
 mod key;
@@ -30,7 +31,9 @@ pub use waveform::{
 /// 2 refines the tempo against the whole file and fits the beat phase.
 /// 3 puts the beat on the start of its attack, and lets a quiet intro's
 /// beats start the grid.
-pub const GRID_VERSION: i64 = 3;
+/// 4 scores a tempo with its multiples, so a bar pattern is not read at 3/4
+/// or 5/4 of the tempo.
+pub const GRID_VERSION: i64 = 4;
 
 /// A fixed grid. `origin_frame` is the first beat that has an attack under
 /// it, on the phase that fits the onsets of the whole track.
@@ -340,15 +343,26 @@ fn tapered_blocks(flux: &[f64]) -> Vec<f64> {
         .collect()
 }
 
-/// The period, in hops, whose beat frequency is strongest in the whole
-/// envelope, between `shortest` and `longest`. Nothing when the envelope
-/// has no such component.
+/// Multiples of a candidate beat frequency that count towards it.
+const HARMONICS: usize = 4;
+
+/// The period, in hops, whose beat frequency and its multiples are
+/// strongest in the whole envelope, between `shortest` and `longest`.
+/// Nothing when the envelope has no such component.
 ///
 /// A walk over whole-hop lags splits a period like 98.4 hops between lags
 /// 98 and 99, and an unrelated lag can then score higher than either. The
 /// spectrum of the envelope has one peak for that period wherever it falls.
 /// It is padded so a bin is a small part of the peak, and [`refine_period`]
 /// pins it from there.
+///
+/// A pattern that repeats every bar puts peaks at every quarter of the beat
+/// frequency. In a 3-3-2 kick or a hip-hop beat the third or fifth of them
+/// can be louder than the beat, which read as 3/4 or 5/4 of the tempo. A
+/// beat also has peaks at twice, three and four times its frequency, and
+/// those bar peaks do not, so each candidate is scored with its first
+/// [`HARMONICS`] multiples. The score adds magnitudes, not power, so one
+/// loud peak does not outvote the rest of the row.
 fn strongest_period(flux: &[f64], shortest: f64, longest: f64) -> Option<f64> {
     let blocks = tapered_blocks(flux);
     let size = (blocks.len() * 4).next_power_of_two().max(1_024);
@@ -364,10 +378,28 @@ fn strongest_period(flux: &[f64], shortest: f64, longest: f64) -> Option<f64> {
         return None;
     }
     let power = |bin: usize| re[bin] * re[bin] + im[bin] * im[bin];
+    // Multiple `h` of bin `k` lies within h/2 bins of h·k, because `k`
+    // itself is only known to half a bin.
+    let score = |bin: usize| {
+        let mut sum = power(bin).sqrt();
+        for multiple in 2..=HARMONICS {
+            let centre = (multiple * bin) as f64;
+            let from = (centre - multiple as f64 / 2.0).round() as usize;
+            let to = ((centre + multiple as f64 / 2.0).round() as usize).min(size / 2 - 1);
+            if from > to {
+                break;
+            }
+            sum += (from..=to).map(power).fold(0.0, f64::max).sqrt();
+        }
+        sum
+    };
     let mut best = low;
-    for bin in low..=high {
-        if power(bin) > power(best) {
+    let mut best_score = score(low);
+    for bin in low + 1..=high {
+        let value = score(bin);
+        if value > best_score {
             best = bin;
+            best_score = value;
         }
     }
     if power(best) <= 1e-24 {
@@ -734,6 +766,42 @@ mod tests {
             beat += period;
         }
         (samples, beats)
+    }
+
+    /// One bar of kicks repeated for `seconds` on a quiet noise bed. A hit is
+    /// its place in the bar in 16th notes and its level.
+    fn bar_pattern(rate: u32, bpm: f64, hits: &[(f64, f32)], seconds: f64) -> Vec<f32> {
+        let (mut samples, _) = bursts(rate, bpm, seconds, seconds);
+        let sixteenth = 15.0 * rate as f64 / bpm;
+        let mut bar = 0.0;
+        while bar < samples.len() as f64 {
+            for (place, amp) in hits {
+                add_kick(&mut samples, rate, bar + place * sixteenth, *amp);
+            }
+            bar += 16.0 * sixteenth;
+        }
+        samples
+    }
+
+    #[test]
+    fn a_three_three_two_kick_is_not_read_at_three_quarters() {
+        // Kicks on 1, the and of 2, and 4, with a lighter hit on 2. The bar's
+        // third harmonic, 90 BPM, is louder than the beat itself.
+        let rate = 48_000;
+        let samples = bar_pattern(rate, 120.0, &[(0.0, 0.8), (4.0, 0.4), (6.0, 0.8), (12.0, 0.8)], 60.0);
+        let grid = estimate_grid(&samples, rate).unwrap();
+        assert!((grid.bpm - 120.0).abs() < 0.2, "bpm {}", grid.bpm);
+    }
+
+    #[test]
+    fn a_hip_hop_bar_is_not_read_at_five_quarters() {
+        // A kick on 1, two late kicks, and lighter hits on 2 and 4. The bar's
+        // fifth harmonic, 125 BPM, is louder than the beat itself.
+        let rate = 44_100;
+        let hits = [(0.0, 0.8), (4.0, 0.5), (7.0, 0.65), (10.0, 0.7), (12.0, 0.5)];
+        let samples = bar_pattern(rate, 100.0, &hits, 60.0);
+        let grid = estimate_grid(&samples, rate).unwrap();
+        assert!((grid.bpm - 100.0).abs() < 0.2, "bpm {}", grid.bpm);
     }
 
     fn offset_ms(grid: EstimatedGrid, beat: f64, rate: u32) -> f64 {
