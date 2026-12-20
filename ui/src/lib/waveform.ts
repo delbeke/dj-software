@@ -53,6 +53,10 @@ export const BAND = {
   high: [0.62, 0.88, 1.0],
 } as const satisfies Record<string, Rgb>;
 
+/** How much of a band covers the layers behind it. The lows are at the back
+ * and cover only the ground. */
+export const BAND_OPACITY = { mid: 0.75, high: 0.7 } as const;
+
 /** Each band is drawn at its RMS amplitude times this. A mastered track's
  * mids and highs sit well under its lows, so without a trim the front two
  * shapes would be slivers. With it, the lows of a four-to-the-floor track
@@ -123,8 +127,10 @@ void main() {
     // be a solid bar.
     shade = mix(bg, ${glsl(BAND.peak)}, peakAmt * detailView);
     shade = mix(shade, ${glsl(BAND.low)}, smoothstep(level.r + aa, level.r - aa, dist) * onTrack);
-    shade = mix(shade, ${glsl(BAND.mid)}, smoothstep(level.g + aa, level.g - aa, dist) * onTrack);
-    shade = mix(shade, ${glsl(BAND.high)}, smoothstep(level.b + aa, level.b - aa, dist) * onTrack);
+    // The front two are partly see-through, so a band keeps showing where
+    // another lies over it.
+    shade = mix(shade, ${glsl(BAND.mid)}, smoothstep(level.g + aa, level.g - aa, dist) * onTrack * ${BAND_OPACITY.mid.toFixed(2)});
+    shade = mix(shade, ${glsl(BAND.high)}, smoothstep(level.b + aa, level.b - aa, dist) * onTrack * ${BAND_OPACITY.high.toFixed(2)});
   } else {
     float bodyAmt = smoothstep(level.r + aa, level.r - aa, dist) * onTrack;
     shade = mix(bg, vec3(0.80, 0.86, 0.92), peakAmt);
