@@ -237,6 +237,8 @@ Decode on a worker. The callback reads published chunks. Analysis stays off that
 - [x] Loudness (EBU R128) and peak, stored for replay gain
 - [ ] A partial waveform while a track is still being read
 - [ ] The analyser can store a flexible grid
+- [ ] A recording whose tempo changes, such as a live-drummed track, gets a flexible grid that follows it. `experiments/bench.py rekordbox` scores it against the grid sections prepared in rekordbox
+- [ ] The tempo is the beat and not a harmonic of the bar: a pop or hip-hop pattern is not read at 3/4, 5/4, or 3/2 of its tempo
 - [x] A grid edit writes back. The deck still holds one tempo and a first beat, so a flexible grid is not edited
 
 ## 17. The rest of the controller
@@ -343,3 +345,4 @@ Last. The show side listens. It cannot start a deck, move a fader, or write a cu
 - MIDI clock out
 - More decks than two
 - Phrase detection, so phrase quantize is longer than one bar
+- The deck follows a flexible grid: quantize, loops, and sync read the beat under the playhead, not one tempo and a first beat
