@@ -254,7 +254,7 @@ function wave(canvas, d, detail, seed) {
   const pos = d.t.dur - d.left, beat = 60 / (d.t.bpm || 120), step = 3;
   // Lows at the back, then mids, then highs, the colours of ui/src/lib/waveform.ts.
   const band = (x, a, colour) => { g.fillStyle = colour; g.fillRect(x, h / 2 - a * h * .36, 2, a * h * .72); };
-  const bar = (x, a) => { band(x, a, "#5c40cc"); band(x, a * .62, "#ad8ffa"); band(x, a * .3, "#edebff"); };
+  const bar = (x, a) => { band(x, a, "#d13d33"); band(x, a * .62, "#f5bd75"); band(x, a * .3, "#9ee0ff"); };
   if (detail) {
     const pps = 90, first = Math.floor((pos - w / 2 / pps) * pps / step);
     for (let n = first; n < first + w / step + 1; n++) { const t = n * step / pps; if (t < 0 || t > d.t.dur) continue;

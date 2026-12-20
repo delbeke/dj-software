@@ -47,10 +47,10 @@ const MAX_LOOPS = 4;
 
 /** The colours of the bands, back to front, and of the peak behind them. */
 export const BAND = {
-  peak: [0.24, 0.22, 0.36],
-  low: [0.36, 0.25, 0.8],
-  mid: [0.68, 0.56, 0.98],
-  high: [0.93, 0.92, 1.0],
+  peak: [0.28, 0.22, 0.24],
+  low: [0.82, 0.24, 0.2],
+  mid: [0.96, 0.74, 0.46],
+  high: [0.62, 0.88, 1.0],
 } as const satisfies Record<string, Rgb>;
 
 /** Each band is drawn at its RMS amplitude times this. A mastered track's
