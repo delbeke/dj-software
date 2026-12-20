@@ -19,6 +19,8 @@ Ballroom, the beat-labelled set: unpack the audio (`data1.tar.gz`, 1.4 GB, from 
 git clone --depth 1 https://github.com/CPJKU/BallroomAnnotations experiments/data/ballroom-annotations
 ```
 
+rekordbox, prepared grids: in rekordbox, File → Export Collection in xml format, saved as `experiments/data/rekordbox.xml`. Only the playlist named with `--playlist` is scored, so pick one whose grids were checked by ear.
+
 `experiments/data`, `experiments/results`, and the venv are gitignored.
 
 ## Running
@@ -27,6 +29,7 @@ git clone --depth 1 https://github.com/CPJKU/BallroomAnnotations experiments/dat
 experiments/.venv/Scripts/python experiments/bench.py ballroom
 experiments/.venv/Scripts/python experiments/bench.py library C:/Users/Pieter/Music/Beatport
 experiments/.venv/Scripts/python experiments/bench.py ballroom --method librosa
+experiments/.venv/Scripts/python experiments/bench.py rekordbox --playlist DAGDISCO
 ```
 
 `ours` builds `crates/host/examples/bench.rs` and runs the working tree's analyser through the deck's decoder. Each run writes `experiments/results/<dataset>-<method>.json`.
@@ -41,5 +44,18 @@ experiments/.venv/Scripts/python experiments/bench.py ballroom --method librosa
 | 1st ms | Median of first beat minus first labelled beat |
 | acc1 / acc2 | Tempo within 4%; acc2 also accepts 1/3, 1/2, 2 and 3 times |
 | key w / key = | mir_eval weighted key score (fifth 0.5, relative 0.3, parallel 0.2) and exact matches |
+
+The rekordbox dataset prints a row per file and then these columns:
+
+| Column | Meaning |
+|---|---|
+| on beat | Share of files where most of our beats are within 70 ms of a rekordbox beat |
+| half | Share of files where most of our beats are within 70 ms of halfway between two of theirs: the grid is on the off-beat |
+| other | Neither: a tempo at a wrong ratio, a tempo that drifts off their grid, or a phase a fraction of a beat away |
+| no grid | Decoded, but the analyser returned no grid |
+| bar 1 = | Of the files on the beat, the share whose bar 1 falls on a rekordbox downbeat. The per-file `bar` column is how many beats ours sits after theirs |
+| offset ms | Median of our beat minus theirs on the files on the beat. It shows a decoder offset between the two programs |
+
+A `.m4a` file is listed as undecoded, because the deck's decoder has no AAC.
 
 Ballroom has beat labels and no key. The library has TBPM and TKEY tags and no beat positions, so it scores tempo and key only.
