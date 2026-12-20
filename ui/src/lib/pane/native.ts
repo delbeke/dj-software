@@ -9,7 +9,7 @@ export function inWindow(): boolean {
 }
 
 /** What the decoder reads. */
-export const AUDIO_EXTENSIONS = ["mp3", "wav", "flac", "ogg"];
+export const AUDIO_EXTENSIONS = ["mp3", "wav", "flac", "ogg", "m4a"];
 
 export async function pickAudioFiles(): Promise<string[] | null> {
   if (!inWindow()) return null;

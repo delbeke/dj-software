@@ -230,7 +230,8 @@ Decode on a worker. The callback reads published chunks. Analysis stays off that
 - [x] Decode on a worker and publish chunks, so a deck starts before the whole file is read
 - [x] A newer load on the same deck wins over a load still decoding
 - [x] A decoded chunk that is not ready yet plays as silence with a fade
-- [x] An MP3 frame that fails to decode plays as silence of its own length, so the file keeps its timeline. An MP4 container, and a stream where almost nothing decodes, are refused
+- [x] An MP3 frame that fails to decode plays as silence of its own length, so the file keeps its timeline. A stream where almost nothing decodes is refused
+- [x] AAC in an MP4 container (`.m4a`) plays and is analysed. Its hash covers the codec, channels, rate, and `mdat`, so a tag editor that rewrites the rest keeps the track
 - [x] Speed up the beat-grid estimate enough for a full library
 - [x] The loaded track is analysed before the batch queue
 - [ ] Batch analysis yields to a playing deck
@@ -348,5 +349,4 @@ Last. The show side listens. It cannot start a deck, move a fader, or write a cu
 - Phrase detection, so phrase quantize is longer than one bar
 - Beat or off-beat when every measure is close. The energy step and the attacks disagree on Freedom (Alle Farben) and five tracks in DAGDISCO and ALIX, and no single ratio separates them from tracks that are right. It needs several measures together, and more labelled tracks than these
 - Bar 1 from the music. The first beat with a run of attacks is bar 1, which is right on 108 of 141 playlist tracks whose beats are right. Chord changes alone get 100, the first sound 101, kick and loudness about 55, and chord changes overruling the first beat fix as many as they break. Many misses are radio edits that start mid-bar. It needs a downbeat model trained on labelled tracks. The settings strip already moves the grid by a beat and puts beat 1 at the playhead
-- AAC in an MP4 container (`.m4a`). Symphonia's AAC reader is MPL-2.0. A quarter of the ALIX set is `.m4a`
 - The deck follows a flexible grid: quantize, loops, and sync read the beat under the playhead, not one tempo and a first beat
