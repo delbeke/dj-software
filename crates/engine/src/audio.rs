@@ -8,7 +8,7 @@
 //! a finish, or an install from the older decode does not land after it.
 
 use std::fmt;
-use std::io::{Cursor, SeekFrom};
+use std::io::Cursor;
 use std::sync::atomic::{AtomicPtr, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
@@ -844,24 +844,8 @@ struct Session {
 /// MP3 lead-in fails for up to about 90 packets in a row.
 const REFUSE_AFTER: u32 = 300;
 
-/// Whether the source is an MP4 container (`.m4a`, `.mp4`), which this build
-/// has no reader for. Symphonia's probe would otherwise scan its AAC data for
-/// an MP3 sync word and find false frames. The source is left at the start.
-fn is_mp4(source: &mut dyn MediaSource) -> bool {
-    if !source.is_seekable() {
-        return false;
-    }
-    let mut head = [0u8; 8];
-    let read = source.read_exact(&mut head).is_ok();
-    let _ = source.seek(SeekFrom::Start(0));
-    read && &head[4..8] == b"ftyp"
-}
-
 impl Session {
-    fn open(mut source: Box<dyn MediaSource>) -> Result<Self, DecodeError> {
-        if is_mp4(source.as_mut()) {
-            return Err(DecodeError::Unrecognised);
-        }
+    fn open(source: Box<dyn MediaSource>) -> Result<Self, DecodeError> {
         let stream = MediaSourceStream::new(source, Default::default());
         let probed = symphonia::default::get_probe()
             .format(
@@ -2185,18 +2169,32 @@ mod tests {
         assert_eq!(long.frames.len(), 400 * 1_152);
     }
 
+    /// One second of a 440 Hz sine at 44.1 kHz, AAC in an MP4 container,
+    /// made with `ffmpeg -f lavfi -i sine=frequency=440:duration=1 -ac 2 -c:a aac`.
+    const SINE_M4A: &[u8] = include_bytes!("testdata/sine-440.m4a");
+
+    #[test]
+    fn an_aac_file_in_an_mp4_container_decodes_at_its_pitch() {
+        let audio = decode(SINE_M4A).expect("m4a");
+        assert_eq!(audio.sample_rate, 44_100);
+        // The encoder adds up to three 1024-sample blocks of priming and padding.
+        let length = audio.frames.len();
+        assert!((44_100..44_100 + 3 * 1_024).contains(&length), "{length} frames");
+        let middle = &audio.frames[11_025..33_075];
+        let crossings = middle
+            .windows(2)
+            .filter(|pair| pair[0][0] < 0.0 && pair[1][0] >= 0.0)
+            .count();
+        let hz = crossings as f64 / (middle.len() as f64 / 44_100.0);
+        assert!((hz - 440.0).abs() < 3.0, "{hz} Hz");
+        let peak = middle.iter().map(|frame| frame[0].abs()).fold(0.0, f32::max);
+        assert!(peak > 0.05, "peak {peak}");
+    }
+
     #[test]
     fn a_stream_that_mostly_fails_is_refused() {
         let all: Vec<usize> = (0..400).filter(|index| index % 10 != 0).collect();
         assert!(decode(&silent_mp3(400, &all)).is_err());
-    }
-
-    #[test]
-    fn an_mp4_container_is_refused_before_it_is_scanned_for_mp3_frames() {
-        let mut bytes = vec![0, 0, 0, 0x18];
-        bytes.extend_from_slice(b"ftypM4A \0\0\0\0isomiso2");
-        bytes.extend_from_slice(&silent_mp3(40, &[]));
-        assert!(matches!(decode(&bytes), Err(DecodeError::Unrecognised)));
     }
 
     /// A WAV whose header states `claimed` frames and whose bytes stop sooner,

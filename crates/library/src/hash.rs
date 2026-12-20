@@ -8,6 +8,8 @@
 //! WAV contributes `fmt ` and `data`. FLAC contributes the stream info and the
 //! frames. MP3 contributes the frames between the ID3 and APE tags. Ogg
 //! contributes every packet except a Vorbis comment or an `OpusTags` packet.
+//! MP4 (`.m4a`) contributes the codec, channels, and rate of each sample
+//! description, and the `mdat` payload.
 
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
@@ -23,6 +25,8 @@ pub fn audio_hash(path: &Path) -> Result<[u8; 32]> {
 fn hash_reader(file: &mut (impl Read + Seek)) -> Result<[u8; 32]> {
     let mut magic = [0u8; 4];
     read_header(file, &mut magic)?;
+    let mut kind = [0u8; 4];
+    let mp4 = file.read_exact(&mut kind).is_ok() && &kind == b"ftyp";
     file.seek(SeekFrom::Start(0))?;
     let mut hasher = blake3::Hasher::new();
     hasher.update(b"dj-audio-v1\0");
@@ -32,6 +36,8 @@ fn hash_reader(file: &mut (impl Read + Seek)) -> Result<[u8; 32]> {
         hash_flac(file, &mut hasher)?;
     } else if &magic == b"OggS" {
         hash_ogg(file, &mut hasher)?;
+    } else if mp4 {
+        hash_mp4(file, &mut hasher)?;
     } else {
         hash_mp3(file, &mut hasher)?;
     }
@@ -167,6 +173,89 @@ fn hash_mp3(file: &mut (impl Read + Seek), hasher: &mut blake3::Hasher) -> Resul
 
 /// APE footer size excludes itself. The tag sits just before ID3v1, or at the
 /// end when there is no ID3v1.
+/// MP4 boxes on the path from the top of the file to the sample descriptions.
+const MP4_PATH: [&[u8; 4]; 5] = [b"moov", b"trak", b"mdia", b"minf", b"stbl"];
+
+/// The codec, channel count, and sample rate of each `stsd` box, then every
+/// `mdat` payload in file order. Tags live in `moov/udta`, the sample tables
+/// hold file offsets that move when the tags grow, and a tag editor may
+/// rewrite the rest of a sample description, so all of those are left out.
+/// The descriptions are hashed first, so moving `moov` before `mdat` keeps
+/// the hash.
+fn hash_mp4(file: &mut (impl Read + Seek), hasher: &mut blake3::Hasher) -> Result<()> {
+    let len = file.seek(SeekFrom::End(0))?;
+    let mut descriptions = Vec::new();
+    let mut payloads = Vec::new();
+    mp4_boxes(file, 0, len, 0, &mut descriptions, &mut payloads)?;
+    if descriptions.is_empty() {
+        return Err(Error::NotAudio);
+    }
+    if payloads.iter().all(|(_, size)| *size == 0) {
+        return Err(Error::EmptyAudio);
+    }
+    hasher.update(b"mp4\0");
+    for (start, size) in descriptions {
+        // Version and flags, the entry count, then the first entry: its size
+        // and codec, 16 reserved bytes, channels, sample size, 4 more bytes,
+        // and the rate in 16.16.
+        if size < 44 {
+            return Err(Error::NotAudio);
+        }
+        file.seek(SeekFrom::Start(start))?;
+        let mut entry = [0u8; 44];
+        read_header(file, &mut entry)?;
+        hasher.update(&entry[12..16]);
+        hasher.update(&entry[32..34]);
+        hasher.update(&entry[40..44]);
+    }
+    for (start, size) in payloads {
+        file.seek(SeekFrom::Start(start))?;
+        copy_exact(file, hasher, size)?;
+    }
+    Ok(())
+}
+
+/// Walk the boxes between `from` and `to`, `depth` steps down [`MP4_PATH`],
+/// noting where each `stsd` and `mdat` payload starts and how long it is.
+fn mp4_boxes(
+    file: &mut (impl Read + Seek),
+    from: u64,
+    to: u64,
+    depth: usize,
+    descriptions: &mut Vec<(u64, u64)>,
+    payloads: &mut Vec<(u64, u64)>,
+) -> Result<()> {
+    let mut at = from;
+    while at + 8 <= to {
+        file.seek(SeekFrom::Start(at))?;
+        let mut header = [0u8; 8];
+        read_header(file, &mut header)?;
+        let kind = [header[4], header[5], header[6], header[7]];
+        let (size, body) = match u32::from_be_bytes([header[0], header[1], header[2], header[3]]) {
+            0 => (to - at, 8),
+            1 => {
+                let mut large = [0u8; 8];
+                read_header(file, &mut large)?;
+                (u64::from_be_bytes(large), 16)
+            }
+            size => (u64::from(size), 8),
+        };
+        if size < body || at + size > to {
+            return Err(Error::NotAudio);
+        }
+        let (start, end) = (at + body, at + size);
+        if depth == 0 && &kind == b"mdat" {
+            payloads.push((start, end - start));
+        } else if depth == MP4_PATH.len() && &kind == b"stsd" {
+            descriptions.push((start, end - start));
+        } else if depth < MP4_PATH.len() && &kind == MP4_PATH[depth] {
+            mp4_boxes(file, start, end, depth + 1, descriptions, payloads)?;
+        }
+        at = end;
+    }
+    Ok(())
+}
+
 fn ape_start(file: &mut (impl Read + Seek), end: u64) -> Result<u64> {
     if end < 32 {
         return Ok(end);
@@ -388,6 +477,69 @@ mod tests {
 
     fn hash_bytes(bytes: &[u8]) -> Result<[u8; 32]> {
         hash_reader(&mut Cursor::new(bytes.to_vec()))
+    }
+
+    fn mp4_box(kind: &[u8; 4], payload: &[u8]) -> Vec<u8> {
+        let mut out = ((payload.len() + 8) as u32).to_be_bytes().to_vec();
+        out.extend(kind);
+        out.extend(payload);
+        out
+    }
+
+    /// A sample description with one entry of `codec` at `rate` Hz, stereo,
+    /// followed by `extra` bytes that a tag editor may rewrite.
+    fn stsd(codec: &[u8; 4], rate: u16, extra: &[u8]) -> Vec<u8> {
+        let mut entry = vec![0u8; 28];
+        entry[16..18].copy_from_slice(&2u16.to_be_bytes());
+        entry[18..20].copy_from_slice(&16u16.to_be_bytes());
+        entry[24..26].copy_from_slice(&rate.to_be_bytes());
+        entry.extend(extra);
+        [vec![0, 0, 0, 0, 0, 0, 0, 1], mp4_box(codec, &entry)].concat()
+    }
+
+    /// An `.m4a` with one track: `codec` as its sample description, `artist`
+    /// in its tags, `audio` in `mdat`, and `moov` before or after `mdat`.
+    fn m4a(codec: &[u8], artist: &[u8], audio: &[u8], moov_first: bool) -> Vec<u8> {
+        let stbl = [mp4_box(b"stsd", codec), mp4_box(b"stco", &[0, 0, 0, 1, 0, 0, 0, 40])].concat();
+        let trak = mp4_box(b"trak", &mp4_box(b"mdia", &mp4_box(b"minf", &mp4_box(b"stbl", &stbl))));
+        let moov = mp4_box(b"moov", &[trak, mp4_box(b"udta", artist)].concat());
+        let mdat = mp4_box(b"mdat", audio);
+        let mut file = mp4_box(b"ftyp", b"M4A \0\0\0\0isom");
+        if moov_first {
+            file.extend(moov);
+            file.extend(mdat);
+        } else {
+            file.extend(mdat);
+            file.extend(moov);
+        }
+        file
+    }
+
+    #[test]
+    fn an_m4a_keeps_its_hash_when_the_tags_change_or_move() {
+        let aac = stsd(b"mp4a", 44_100, b"esds and an iTunes extension");
+        let base = hash_bytes(&m4a(&aac, b"Alle Farben", b"frames", true)).unwrap();
+        // A tag editor that moves `moov` and rewrites the sample entry's
+        // extension boxes keeps the track.
+        let rewritten = stsd(b"mp4a", 44_100, b"esds");
+        let retagged = hash_bytes(&m4a(&rewritten, b"Alle Farben feat. Someone", b"frames", false)).unwrap();
+        assert_eq!(base, retagged);
+        let reencoded = hash_bytes(&m4a(&aac, b"Alle Farben", b"other frames", true)).unwrap();
+        assert_ne!(base, reencoded);
+        let other_rate = hash_bytes(&m4a(&stsd(b"mp4a", 48_000, b"esds"), b"Alle Farben", b"frames", true)).unwrap();
+        assert_ne!(base, other_rate);
+        let other_codec = hash_bytes(&m4a(&stsd(b"alac", 44_100, b"esds"), b"Alle Farben", b"frames", true)).unwrap();
+        assert_ne!(base, other_codec);
+    }
+
+    #[test]
+    fn an_m4a_without_audio_is_not_a_track() {
+        assert!(matches!(
+            hash_bytes(&m4a(&stsd(b"mp4a", 44_100, b""), b"", b"", true)),
+            Err(Error::EmptyAudio)
+        ));
+        let no_track = [mp4_box(b"ftyp", b"M4A \0\0\0\0"), mp4_box(b"mdat", b"frames")].concat();
+        assert!(matches!(hash_bytes(&no_track), Err(Error::NotAudio)));
     }
 
     fn flac(info_byte: u8, comment: &[u8], frames: &[u8]) -> Vec<u8> {
