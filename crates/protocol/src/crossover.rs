@@ -2,7 +2,7 @@
 //!
 //! One pair. The deck EQ cuts these bands, and the coloured waveform measures
 //! the same bands, so a colour on screen is the band the knob turns down.
-//! The waveform does not measure them yet. The pair is a decade apart.
+//! The pair is a decade apart.
 
 /// Below this is the low band. Between this and [`HIGH_HZ`] is the mid band.
 pub const LOW_HZ: f32 = 250.0;

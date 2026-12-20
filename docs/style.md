@@ -27,7 +27,7 @@ Names and prose are not boxed: titles, artists, menus, dialogs, messages. They s
 | `alarm` | Wrong, or about to go wrong | `#ff3a26` | `#1d0200` |
 | `none` | No data: not analysed, or no track | `#143540` hatching, 2 px in every 7 | `#2d6270` |
 
-- Orange and red mean a state and nothing else. Do not use them for decoration, hover, selection, or a brand accent.
+- Orange and red mean a state and nothing else. Do not use them for decoration, hover, selection, or a brand accent. The waveform's lows are the one exception, under [Waveform](#waveform).
 - Colour is never the only signal. The label or the note changes too: `Key` becomes `Near` or `Clash`, and `Pitch %` becomes `Far %`.
 - A problem between two decks is shown once, on the incoming deck. The leading deck stays `idle`. With one deck playing, that one leads. With both playing, the one that ends first leads. With neither playing, deck 1 leads.
 - No data is never shown as `good` or `warn`.
@@ -84,6 +84,22 @@ What it is for is in [direction.md](direction.md#settings-strip). It is drawn by
 | Quiet text | `#8b909a` |
 
 The waveform and a track's own colour are data and keep their colours. The teal belongs to boxes, not to the whole window.
+
+## Waveform
+
+The wave is three bands, split where the deck EQ splits them, so a colour is the band a knob turns down. The colours run warm to cold with the pitch: lows are red, mids amber, highs icy blue. Lows are at the back, mids in front of them, highs in front of both. A band shows where it is louder than the ones in front of it: a kick is a red spike, a breakdown loses its red, a hi-hat is a blue core.
+
+| Band | Colour |
+|---|---|
+| Low, below 250 Hz | `#d13d33` |
+| Mid | `#f5bd75` |
+| High, above 2.5 kHz | `#9ee0ff` |
+| Peak, behind the bands in the zoomed wave | `#47383d` |
+
+- The wave is data, and it is the one place red and orange do not mean a state: a red wave is a track with lows, not a warning. Everywhere else, the state rule holds.
+- The mids cover 75% of what is behind them and the highs 70%, so a band keeps showing where another lies over it.
+- The overview draws no peak. A column there covers hundreds of slices, and its loudest sample would be a solid bar.
+- A picture analysed before the bands is drawn in the old grey-blue until the analyser measures it again.
 
 ## Rules for the deck boxes
 
