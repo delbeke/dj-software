@@ -218,7 +218,8 @@ The catalogue and the waveform already know a memory cue and a saved loop. The d
 - [x] Edit a playlist's name, notes, and colour, and lock it
 - [x] Smart playlists: a saved search by words, genre, key, tempo, and played state
 - [x] Add files with the system picker or a drop from the file manager. A file outside every library folder proposes a new folder, which can be changed before it is added
-- [x] Badges for played, on deck, next in the set, missing file, and analysis waiting; totals and time left under the list
+- [x] Badges for played, on deck, missing file, and analysis waiting; totals and time left under the list
+- [x] Loading the cursor's row moves the cursor to the next track that is not played, missing, or on a deck, so LOAD can be pressed again for the next one. It replaces the green "next in the set" mark
 - [x] Undo for list and tree edits, columns to choose and resize, and export to M3U
 - [x] Pinned playlists: a right-click pins or unpins a playlist, and the pinned ones sit in a flat list above the tree in the order they were pinned, and a drag reorders them. A press of the browse knob switches it between the open list's tracks and the pinned playlists, and a turn on the pinned side opens the next one, going round at either end
 - [ ] The browse knob press checked on a plugged-in FLX4

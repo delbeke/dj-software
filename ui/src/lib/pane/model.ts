@@ -367,17 +367,15 @@ export function nextSort(current: Sort, column: ColumnId): Sort {
 // --- Sets -----------------------------------------------------------------
 
 /**
- * The next track to play in a set, as a row index in `rows`. After the last
- * row that is on a deck, the first one that is neither played nor missing.
- * With nothing from the list on a deck, the first such row.
+ * Where the cursor goes after its row is loaded, as a row index in `rows`:
+ * the first row below it that is not played, not missing, and not on a deck.
+ * `null` when there is none, and the cursor stays.
  */
-export function nextUp(rows: Row[], onDecks: (number | null)[]): number | null {
+export function nextAfter(rows: Row[], key: string, onDecks: (number | null)[]): number | null {
   const loaded = new Set(onDecks.filter((id): id is number => id != null));
-  let after = -1;
-  rows.forEach((row, index) => {
-    if (loaded.has(row.id)) after = index;
-  });
-  for (let index = after + 1; index < rows.length; index += 1) {
+  const at = rows.findIndex((row) => rowKey(row) === key);
+  if (at < 0) return null;
+  for (let index = at + 1; index < rows.length; index += 1) {
     const row = rows[index];
     if (!row.played && !row.missing && !loaded.has(row.id)) return index;
   }

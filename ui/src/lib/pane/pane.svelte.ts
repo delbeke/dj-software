@@ -9,7 +9,7 @@ import { readRows, readTree } from "./client";
 import type { MenuItem } from "./ContextMenu.svelte";
 import {
   DEFAULT_VISIBLE,
-  nextUp,
+  nextAfter,
   pinnedNodes,
   playlistTargets,
   stepPinned,
@@ -138,10 +138,6 @@ export class Pane {
   readonly openPlaylist = $derived(this.openNode?.kind === "playlist" ? this.openNode : null);
   readonly canMove = $derived(!!this.openPlaylist && !this.openPlaylist.locked);
   readonly canReorder = $derived(this.canMove && this.sort == null);
-  readonly nextKey = $derived.by(() => {
-    const index = this.source.kind === "node" && this.sort == null ? nextUp(this.shown, this.host.onDecks()) : null;
-    return index != null ? rowKey(this.shown[index]) : null;
-  });
   readonly sum = $derived(totals(this.shown));
   readonly chosen = $derived(this.shown.filter((row) => this.selected.has(rowKey(row))));
   readonly chosenSum = $derived(totals(this.chosen));
@@ -317,6 +313,25 @@ export class Pane {
   selection(row?: Row | null): Row[] {
     if (row && !this.selected.has(rowKey(row))) return [row];
     return this.chosen.length ? this.chosen : row ? [row] : [];
+  }
+
+  /**
+   * Put `row` on `deck`. When it is the cursor's row, the cursor moves on to
+   * the next track to play, so the LOAD button can be pressed again for it.
+   */
+  load(deck: number, row: Row) {
+    if (row.missing) return;
+    this.host.load(deck, row);
+    const key = rowKey(row);
+    const current = this.cursorRow();
+    if (!current || rowKey(current) !== key) return;
+    const onDecks = this.host.onDecks().map((id, at) => (at === deck ? row.id : id));
+    const index = nextAfter(this.shown, key, onDecks);
+    if (index == null) return;
+    const next = rowKey(this.shown[index]);
+    this.selected = new Set([next]);
+    this.cursor = next;
+    this.table?.reveal(next);
   }
 
   cursorRow(): Row | null {

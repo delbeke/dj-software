@@ -852,14 +852,6 @@ button.status-box.open,
   background: var(--track-colour);
 }
 
-.trow.next {
-  background: #15221b;
-}
-
-.trow.next.selected {
-  background: #1c2433;
-}
-
 .trow.drop-before {
   border-top-color: #5b8def;
 }
@@ -893,11 +885,6 @@ button.status-box.open,
   background: #3c4f70;
   color: #fff;
   font-weight: 600;
-}
-
-.badge.next {
-  color: #5bc48d;
-  font-size: 9px;
 }
 
 .badge.missing {

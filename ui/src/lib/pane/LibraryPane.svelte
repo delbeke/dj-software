@@ -48,7 +48,7 @@
   /** A controller LOAD button: the cursor's row goes onto that deck, as Ctrl+1 and Ctrl+2. */
   export function loadCursor(deck: number) {
     const row = pane.cursorRow();
-    if (row && !row.missing) onload(deck, row);
+    if (row) pane.load(deck, row);
   }
 
   onMount(() => {
