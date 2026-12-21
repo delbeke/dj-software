@@ -355,8 +355,9 @@ export class Pane {
   }
 
   /**
-   * Put `row` on `deck`. When it is the cursor's row, the cursor moves on to
-   * the next track to play, so the LOAD button can be pressed again for it.
+   * Put `row` on `deck`. When it is the cursor's row in the open list, the
+   * cursor moves on to the next track to play in that list, so the LOAD
+   * button can be pressed again for it.
    */
   load(deck: number, row: Row) {
     if (row.missing) return;
@@ -365,9 +366,11 @@ export class Pane {
     const current = this.cursorRow();
     if (!current || rowKey(current) !== key) return;
     const onDecks = this.host.onDecks().map((id, at) => (at === deck ? row.id : id));
-    const index = nextAfter(this.listed, key, onDecks);
+    // Only through the open list: a track the search found in the rest of
+    // the collection is not part of the set, so LOAD never steps into it.
+    const index = nextAfter(this.shown, key, onDecks);
     if (index == null) return;
-    const next = rowKey(this.listed[index]);
+    const next = rowKey(this.shown[index]);
     this.selected = new Set([next]);
     this.cursor = next;
     this.table?.reveal(next);
