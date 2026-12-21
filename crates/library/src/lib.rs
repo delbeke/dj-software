@@ -341,7 +341,6 @@ impl Library {
         if !(1..=schema::VERSION).contains(&version) {
             return Err(Error::Schema(version));
         }
-        let moves_pictures = version < 8;
         while version < schema::VERSION {
             let tx = self.conn.unchecked_transaction()?;
             match version {
@@ -358,13 +357,49 @@ impl Library {
             tx.execute("UPDATE schema_version SET version = ?1", [version])?;
             tx.commit()?;
         }
-        if moves_pictures {
-            // Give back the space the pictures left behind in `tracks`. In
-            // write-ahead mode the copy goes through the log, so empty that
-            // too, or a log as large as the catalogue stays beside it.
-            self.conn.execute_batch("VACUUM; PRAGMA wal_checkpoint(TRUNCATE);")?;
-        }
+        self.compact_if_due();
         Ok(())
+    }
+
+    /// Give back the space the pictures left behind in `tracks`, once.
+    /// [`schema::TO_8`] marks the file with [`schema::COMPACT_DUE`], and the
+    /// mark stays until a `VACUUM` succeeds, so a file that was busy or short
+    /// of disk space is compacted on a later open instead. A failure does not
+    /// stop the catalogue from opening. In write-ahead mode the copy goes
+    /// through the log, so that is emptied too.
+    fn compact_if_due(&self) {
+        let due = self
+            .conn
+            .query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))
+            .is_ok_and(|mark| mark == schema::COMPACT_DUE);
+        if due && self.conn.execute_batch("VACUUM").is_ok() {
+            let _ = self.conn.execute_batch(
+                "PRAGMA user_version = 0; PRAGMA wal_checkpoint(TRUNCATE);",
+            );
+        }
+    }
+
+    /// The schema version of the catalogue at `path`, read without changing
+    /// it, or `None` when there is no catalogue there yet. A caller can say
+    /// that an upgrade is coming before [`Library::open`] runs it.
+    pub fn stored_version(path: impl AsRef<Path>) -> Result<Option<i64>> {
+        let path = path.as_ref();
+        if !path.exists() {
+            return Ok(None);
+        }
+        let conn = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        conn.busy_timeout(std::time::Duration::from_secs(5))?;
+        let exists: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'schema_version')",
+            [],
+            |row| row.get(0),
+        )?;
+        if !exists {
+            return Ok(None);
+        }
+        Ok(conn
+            .query_row("SELECT version FROM schema_version LIMIT 1", [], |row| row.get(0))
+            .optional()?)
     }
 
     /// Remember a music folder. The same folder returns the same id.
@@ -1887,6 +1922,40 @@ mod tests {
             .query_row("SELECT COUNT(*) FROM waveforms", [], |row| row.get(0))
             .unwrap();
         assert_eq!(left, 1, "a removed track takes its picture along");
+        assert_eq!(user_version(&library), 0, "the move was compacted");
+    }
+
+    fn user_version(library: &Library) -> i64 {
+        library
+            .conn
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap()
+    }
+
+    #[test]
+    fn a_compaction_that_fails_waits_for_the_next_open() {
+        let conn = Connection::open_in_memory().unwrap();
+        fold::register(&conn).unwrap();
+        conn.execute_batch(&schema::create()).unwrap();
+        conn.execute("INSERT INTO schema_version (version) VALUES (?1)", [schema::VERSION])
+            .unwrap();
+        conn.execute_batch("PRAGMA user_version = 1; BEGIN;").unwrap();
+        // VACUUM cannot run inside a transaction, so this open cannot compact.
+        let library = Library::from_connection(conn).unwrap();
+        assert_eq!(user_version(&library), schema::COMPACT_DUE, "still due");
+        library.conn.execute_batch("COMMIT").unwrap();
+        library.compact_if_due();
+        assert_eq!(user_version(&library), 0);
+    }
+
+    #[test]
+    fn a_new_catalogue_has_nothing_to_compact_and_a_version_to_report() {
+        let music = Music::new();
+        let db = music.dir.join("new.sqlite");
+        assert_eq!(Library::stored_version(&db).unwrap(), None);
+        let library = Library::open(&db).unwrap();
+        assert_eq!(user_version(&library), 0);
+        assert_eq!(Library::stored_version(&db).unwrap(), Some(SCHEMA_VERSION));
     }
 
     #[test]

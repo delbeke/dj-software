@@ -88,9 +88,9 @@ const AUTO_CUE_SECONDS: u64 = 60;
 pub fn serve(options: &ScreenOptions) -> Result<(), HostError> {
     let config = Config::load(&options.config)?;
     let bind = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), options.port);
-    let library = Arc::new(Mutex::new(
-        Library::open(&options.db).map_err(library_error)?,
-    ));
+    // The writer opens first: it upgrades an older file before the reader
+    // opens it.
+    let library = Arc::new(Mutex::new(crate::library::open_catalogue(&options.db)?));
     let reader = Arc::new(Mutex::new(
         Library::open(&options.db).map_err(library_error)?,
     ));

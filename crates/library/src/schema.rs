@@ -159,7 +159,8 @@ CREATE INDEX plays_by_track ON plays(track_id, played_ms);
 /// column or a table and what keeps it, so a new catalogue takes the same steps and the
 /// older shapes stay as they were.
 pub fn create() -> String {
-    format!("{CREATE}{PANE}{INDEXES}{TO_4}{TO_5}{TO_6}{}{TO_8}", to_7())
+    // A new file has nothing to compact.
+    format!("{CREATE}{PANE}{INDEXES}{TO_4}{TO_5}{TO_6}{}{TO_8}PRAGMA user_version = 0;", to_7())
 }
 
 /// From version 1. The columns are added last, which is where `CREATE` puts
@@ -281,8 +282,9 @@ END;
 
 /// From version 7. The pictures are copied first, then the column goes,
 /// which rewrites `tracks` without them. That leaves the file about twice its
-/// size with half of it free, so the step from 7 is followed by a `VACUUM`,
-/// which cannot run inside the migration's transaction.
+/// size with half of it free. A `VACUUM` gives that back, but it cannot run
+/// inside the migration's transaction, so the step marks the file with
+/// [`COMPACT_DUE`] and the open that follows compacts it.
 pub const TO_8: &str = "
 CREATE TABLE waveforms (
     track_id INTEGER PRIMARY KEY REFERENCES tracks(id) ON DELETE CASCADE,
@@ -292,7 +294,12 @@ CREATE TABLE waveforms (
 INSERT INTO waveforms (track_id, head, peaks)
 SELECT id, substr(waveform, 1, 8), waveform FROM tracks WHERE waveform IS NOT NULL;
 ALTER TABLE tracks DROP COLUMN waveform;
+PRAGMA user_version = 1;
 ";
+
+/// The `user_version` of a file that still has to be compacted after
+/// [`TO_8`]. Nothing else in the catalogue uses `user_version`.
+pub const COMPACT_DUE: i64 = 1;
 
 /// How many bytes of a picture `waveforms.head` keeps.
 pub const HEAD_BYTES: usize = 8;

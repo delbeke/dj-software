@@ -14,8 +14,32 @@ pub use crate::analysis::analyse;
 
 use crate::HostError;
 
+/// Open the catalogue, and say so first when opening it will upgrade an
+/// older file. Moving the waveform pictures to their own table rewrites most
+/// of the file, so on a large library that step takes minutes and needs free
+/// space beside the file.
+pub fn open_catalogue(db: &Path) -> Result<Library, HostError> {
+    if let Ok(Some(version)) = Library::stored_version(db) {
+        if version < dj_library::SCHEMA_VERSION {
+            println!(
+                "Upgrading the catalogue from version {version} to {}.",
+                dj_library::SCHEMA_VERSION
+            );
+            if version < 8 {
+                let size = std::fs::metadata(db).map(|meta| meta.len()).unwrap_or(0);
+                println!(
+                    "The waveform pictures move to their own table. On a large library this \
+                     takes a few minutes and needs about {} MB of free disk space.",
+                    size.saturating_mul(2) / 1_000_000
+                );
+            }
+        }
+    }
+    Library::open(db).map_err(library_error)
+}
+
 pub fn scan(db: &Path, folder: &Path) -> Result<dj_library::Scan, HostError> {
-    let mut library = Library::open(db).map_err(library_error)?;
+    let mut library = open_catalogue(db)?;
     let root = library.add_root(folder).map_err(library_error)?;
     let report = library.scan(root).map_err(library_error)?;
     println!(
@@ -26,7 +50,7 @@ pub fn scan(db: &Path, folder: &Path) -> Result<dj_library::Scan, HostError> {
 }
 
 pub fn list(db: &Path) -> Result<(), HostError> {
-    let library = Library::open(db).map_err(library_error)?;
+    let library = open_catalogue(db)?;
     let tracks = library.search(&Query::default()).map_err(library_error)?;
     for track in tracks {
         let name = if track.artist.is_empty() {
