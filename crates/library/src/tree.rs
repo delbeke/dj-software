@@ -24,7 +24,7 @@ use rusqlite::{params, OptionalExtension, Transaction};
 
 use crate::{
     query_genre, query_key, query_pattern, read_hit_at, read_track, BrowseHit, Error, Library,
-    Playlist, Query, Result, Track, HIT, MATCH,
+    Playlist, Query, Result, Track, HIT, MATCH, TRACK,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -430,12 +430,12 @@ impl Library {
     /// The playlist's tracks in its order, with the waveform.
     pub fn playlist(&self, playlist_id: i64) -> Result<Vec<Track>> {
         require_playlist(&self.conn, playlist_id)?;
-        let mut statement = self.conn.prepare(
-            "SELECT tracks.* FROM playlist_tracks
+        let mut statement = self.conn.prepare(&format!(
+            "SELECT {TRACK} FROM playlist_tracks
              JOIN tracks ON tracks.id = playlist_tracks.track_id
              WHERE playlist_id = ?1
-             ORDER BY position, playlist_tracks.id",
-        )?;
+             ORDER BY position, playlist_tracks.id"
+        ))?;
         let tracks = statement
             .query_map([playlist_id], read_track)?
             .collect::<rusqlite::Result<Vec<_>>>()?;
