@@ -80,8 +80,8 @@ async function rowItems(pane: Pane, list: Row[]): Promise<MenuItem[]> {
   const items: MenuItem[] = [];
   if (single) {
     items.push(
-      { label: "Load on deck 1", hint: "Ctrl+1", disabled: single.missing, action: () => pane.host.load(0, single) },
-      { label: "Load on deck 2", hint: "Ctrl+2", disabled: single.missing, action: () => pane.host.load(1, single) },
+      { label: "Load on deck 1", hint: "Ctrl+1", disabled: single.missing, action: () => pane.load(0, single) },
+      { label: "Load on deck 2", hint: "Ctrl+2", disabled: single.missing, action: () => pane.load(1, single) },
       { separator: true },
     );
   }

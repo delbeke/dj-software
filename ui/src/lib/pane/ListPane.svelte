@@ -46,7 +46,6 @@
     selected={pane.selected}
     cursor={pane.cursor}
     onDecks={pane.host.onDecks()}
-    nextKey={pane.nextKey}
     source={pane.source}
     canMove={pane.canMove}
     status={pane.status}
@@ -59,7 +58,7 @@
     onresize={(column, width) => (pane.widths = { ...pane.widths, [column]: width })}
     onheadermenu={(event) => openHeaderMenu(pane, event)}
     oncontext={(event, row) => void openTrackMenu(pane, event, row)}
-    onload={(row) => !row.missing && pane.host.load(0, row)}
+    onload={(row) => pane.load(0, row)}
     onrate={(row, rating) => void rate(pane, [row], rating)}
     onkey={(event) => tableKey(pane, event)}
   />

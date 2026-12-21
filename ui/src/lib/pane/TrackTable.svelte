@@ -20,7 +20,6 @@
     selected,
     cursor,
     onDecks,
-    nextKey,
     source,
     canMove,
     status,
@@ -41,7 +40,6 @@
     selected: Set<string>;
     cursor: string | null;
     onDecks: (number | null)[];
-    nextKey: string | null;
     source: Source;
     canMove: boolean;
     status: string;
@@ -288,7 +286,6 @@
             class:cursor={cursor === key}
             class:played={row.played}
             class:missing={row.missing}
-            class:next={nextKey === key}
             class:coloured={!!row.colour}
             style:--track-colour={row.colour ?? undefined}
             class:drop-before={dropIndex === index}
@@ -319,7 +316,6 @@
                 <span class="numeric dim">{(row.position ?? index) + 1}</span>
               {:else if column.id === "state"}
                 <span class="state">
-                  {#if nextKey === key}<span class="badge next" title="Next in the set">▶</span>{/if}
                   {#if deck}<span class="badge on-deck" title="On deck {deck}">{deck}</span>{/if}
                   {#if row.missing}
                     <span class="badge missing" title="The file is missing">!</span>

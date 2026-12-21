@@ -3,7 +3,7 @@ import {
   folderHolds,
   moveKeys,
   nextSort,
-  nextUp,
+  nextAfter,
   pinnedNodes,
   sortRows,
   stepPinned,
@@ -113,12 +113,13 @@ same(nextSort({ column: "bpm", descending: false }, "bpm"), { column: "bpm", des
 same(nextSort({ column: "bpm", descending: true }, "bpm"), null);
 ok((camelotOrder("2A") as number) < (camelotOrder("10A") as number));
 
-// The next track comes after what is on a deck and skips what was played.
+// After a load the cursor skips what was played, is missing, or is on a deck.
 const set = [row(1, { played: true }), row(2), row(3, { played: true }), row(4), row(5, { missing: true }), row(6)];
-same(nextUp(set, [null, null]), 1);
-same(nextUp(set, [2, null]), 3);
-same(nextUp(set, [4, 2]), 5);
-same(nextUp(set, [6, null]), null);
+same(nextAfter(set, "t2", [2, null]), 3);
+same(nextAfter(set, "t1", [null, null]), 1);
+same(nextAfter(set, "t2", [2, 4]), 5, "the other deck's track is skipped");
+same(nextAfter(set, "t6", [6, null]), null, "the last row stays");
+same(nextAfter(set, "t9", [null, null]), null);
 
 const sum = totals([row(1, { played: true }), row(2), row(3, { durationSeconds: null })]);
 same(sum, { count: 3, seconds: 120, left: 2, leftSeconds: 60 });

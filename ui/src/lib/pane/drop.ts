@@ -75,7 +75,7 @@ function resolveRows(
 
 async function dropRows(pane: Pane, payload: RowsPayload, target: DropTarget, copy: boolean) {
   if (target.kind === "deck") {
-    pane.host.load(target.deck, payload.rows[0]);
+    pane.load(target.deck, payload.rows[0]);
   } else if (target.kind === "node") {
     const to = pane.nodes.find((node) => node.id === target.id);
     if (!to) return;

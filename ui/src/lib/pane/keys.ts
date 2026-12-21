@@ -80,7 +80,7 @@ export function windowKey(pane: Pane, event: KeyboardEvent) {
     const row = pane.cursorRow();
     if (row && !row.missing) {
       event.preventDefault();
-      pane.host.load(deck, row);
+      pane.load(deck, row);
     }
   }
 }
