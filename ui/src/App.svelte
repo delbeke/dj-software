@@ -18,12 +18,20 @@
   const shown: (number | null)[] = [null, null];
   let live = $state<(DeckLive & { receivedAt: number })[]>([blank(), blank()]);
   let pane = $state<ReturnType<typeof LibraryPane> | null>(null);
-  // The controller's browse and load counts as last seen. They are totals, so
-  // the screen acts on the change; a new connection starts from what it reads.
+  // The controller's browse, press, and load counts as last seen. They are
+  // totals, so the screen acts on the change; a new connection starts from
+  // what it reads.
   let seenBrowse: number | null = null;
+  let seenPresses: number | null = null;
   let seenLoads: number[] | null = null;
 
-  function followController(browse: number | undefined, loads: number[] | undefined) {
+  function followController(message: LiveMessage) {
+    const { browse, browsePresses: presses, loads } = message;
+    // A press first, so a turn in the same message steps the side it chose.
+    if (presses != null) {
+      if (seenPresses != null && presses > seenPresses) pane?.browsePress(presses - seenPresses);
+      seenPresses = presses;
+    }
     if (browse != null) {
       if (seenBrowse != null) pane?.browse(browse - seenBrowse);
       seenBrowse = browse;
@@ -162,7 +170,7 @@
     const feed = watchDecks(
       (message) => {
         if (message.catalogue != null) catalogue = message.catalogue;
-        followController(message.browse, message.loads);
+        followController(message);
         if (message.revision < revision) return;
         revision = message.revision;
         const now = performance.now();
@@ -179,6 +187,7 @@
         }
         revision = 0;
         seenBrowse = null;
+        seenPresses = null;
         seenLoads = null;
         if (hostDown) acceptEmpty = true;
         hostDown = false;

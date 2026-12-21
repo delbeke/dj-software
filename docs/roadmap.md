@@ -220,6 +220,8 @@ The catalogue and the waveform already know a memory cue and a saved loop. The d
 - [x] Add files with the system picker or a drop from the file manager. A file outside every library folder proposes a new folder, which can be changed before it is added
 - [x] Badges for played, on deck, next in the set, missing file, and analysis waiting; totals and time left under the list
 - [x] Undo for list and tree edits, columns to choose and resize, and export to M3U
+- [x] Pinned playlists: a right-click pins or unpins a playlist, and the pinned ones sit in a flat list above the tree in the order they were pinned, and a drag reorders them. A press of the browse knob switches it between the open list's tracks and the pinned playlists, and a turn on the pinned side opens the next one, going round at either end
+- [ ] The browse knob press checked on a plugged-in FLX4
 - [ ] Check in the window, with the FLX4, that a track heard past the threshold is marked played and lands in History
 - [ ] Check in the Tauri window that the file picker and a drop from Explorer add tracks
 

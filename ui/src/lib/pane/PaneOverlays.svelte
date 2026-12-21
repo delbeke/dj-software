@@ -15,7 +15,7 @@
   const dragLabel = $derived.by(() => {
     const payload = drag.payload;
     if (!payload) return "";
-    if (payload.kind === "node") return payload.node.name;
+    if (payload.kind === "node" || payload.kind === "pin") return payload.node.name;
     return payload.rows.length === 1 ? payload.rows[0].title || "Untitled" : `${payload.rows.length} tracks`;
   });
 
@@ -23,6 +23,7 @@
     const { target, payload } = drag;
     if (!payload || !target) return "";
     if (target.kind === "deck") return `Load on deck ${target.deck + 1}`;
+    if (payload.kind === "pin") return "Move";
     if (payload.kind === "rows" && (payload.source.kind !== "node" || !payload.canMove)) return "Add";
     return drag.copy ? "Copy" : "Move";
   });

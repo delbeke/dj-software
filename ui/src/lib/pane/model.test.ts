@@ -4,7 +4,9 @@ import {
   moveKeys,
   nextSort,
   nextUp,
+  pinnedNodes,
   sortRows,
+  stepPinned,
   totals,
   visibleTree,
   type NodeView,
@@ -30,6 +32,7 @@ function node(id: number, parentId: number | null, name: string, kind: NodeView[
     notes: "",
     colour: null,
     locked: false,
+    pinned: null,
     query: null,
     tracks: 0,
     seconds: 0,
@@ -126,5 +129,23 @@ same(moveKeys(["a", "b", "c"], ["c"], 0), ["c", "a", "b"]);
 
 ok(folderHolds("C:\\Music\\New", "c:/music/new/a/b.mp3"));
 ok(!folderHolds("C:\\Music\\New", "C:\\Music\\Newer\\b.mp3"));
+
+// Pinned playlists come in the order they were pinned, and the knob goes round.
+const pins = pinnedNodes([
+  { ...node(1, null, "Warm"), pinned: 4 },
+  node(2, null, "Not pinned"),
+  { ...node(3, null, "Peak"), pinned: 1 },
+  { ...node(4, null, "Crate", "folder"), pinned: 0 },
+  { ...node(5, null, "Fresh", "smart"), pinned: 7 },
+]);
+same(pins.map((item) => item.id), [3, 1, 5]);
+same(stepPinned(pins, 3, 1)?.id, 1);
+same(stepPinned(pins, 5, 1)?.id, 3, "past the last");
+same(stepPinned(pins, 3, -1)?.id, 5, "before the first");
+same(stepPinned(pins, 1, 5)?.id, 3, "a fast turn");
+same(stepPinned(pins, 2, 1)?.id, 3, "from outside, forward");
+same(stepPinned(pins, null, -1)?.id, 5, "from outside, back");
+same(stepPinned(pins, 2, 0), null);
+same(stepPinned([], 3, 1), null);
 
 console.log("model ok");

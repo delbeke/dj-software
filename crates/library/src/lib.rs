@@ -61,6 +61,8 @@ pub enum Error {
     /// An entry id that is not in this playlist, or an order that is not
     /// the playlist's own entries.
     BadEntries,
+    /// An order for the pinned list that is not exactly the pinned playlists.
+    BadPins,
     UnknownSession(i64),
     /// The file is not under any library root.
     OutsideRoots,
@@ -90,6 +92,7 @@ impl std::fmt::Display for Error {
             Error::Cycle => write!(f, "a folder cannot move inside itself"),
             Error::Locked(id) => write!(f, "playlist {id} is locked"),
             Error::BadEntries => write!(f, "those entries are not this playlist's"),
+            Error::BadPins => write!(f, "those are not the pinned playlists"),
             Error::UnknownSession(id) => write!(f, "no session {id}"),
             Error::OutsideRoots => write!(f, "the file is not under a library root"),
         }
@@ -327,6 +330,7 @@ impl Library {
                 2 => tx.execute_batch(&schema::to_3())?,
                 3 => tx.execute_batch(schema::TO_4)?,
                 4 => tx.execute_batch(schema::TO_5)?,
+                5 => tx.execute_batch(schema::TO_6)?,
                 other => return Err(Error::Schema(other)),
             }
             version += 1;
@@ -2324,6 +2328,57 @@ mod tests {
             )
             .unwrap();
         assert_eq!(library.node(two).unwrap().name, "Three");
+    }
+
+    #[test]
+    fn pinned_playlists_keep_the_order_they_were_pinned_in() {
+        let mut library = Library::memory().unwrap();
+        let folder = library.create_node(None, NodeKind::Folder, "Sets").unwrap();
+        let one = library.create_node(Some(folder), NodeKind::Playlist, "One").unwrap();
+        let two = library.create_playlist("Two").unwrap();
+        let smart = library.create_node(None, NodeKind::Smart, "Fresh").unwrap();
+        let pin = |library: &mut Library, id: i64, pinned: bool| {
+            library.edit_node(id, &NodeEdit { pinned: Some(pinned), ..NodeEdit::default() })
+        };
+        let pinned = |library: &Library| {
+            let mut nodes: Vec<(i64, i64)> = library
+                .nodes()
+                .unwrap()
+                .into_iter()
+                .filter_map(|node| node.pinned.map(|place| (place, node.id)))
+                .collect();
+            nodes.sort();
+            nodes.into_iter().map(|(_, id)| id).collect::<Vec<_>>()
+        };
+        assert!(pinned(&library).is_empty(), "nothing is pinned at first");
+
+        pin(&mut library, two, true).unwrap();
+        pin(&mut library, smart, true).unwrap();
+        pin(&mut library, one, true).unwrap();
+        assert_eq!(pinned(&library), vec![two, smart, one]);
+        pin(&mut library, two, true).unwrap();
+        assert_eq!(pinned(&library), vec![two, smart, one], "pinning again keeps the place");
+
+        pin(&mut library, smart, false).unwrap();
+        pin(&mut library, smart, true).unwrap();
+        assert_eq!(pinned(&library), vec![two, one, smart], "a pin goes to the end");
+
+        assert!(matches!(pin(&mut library, folder, true), Err(Error::NotAPlaylist(_))));
+        library.edit_node(one, &NodeEdit { locked: Some(true), ..NodeEdit::default() }).unwrap();
+        pin(&mut library, one, false).unwrap();
+        assert_eq!(pinned(&library), vec![two, smart], "a lock does not hold the pin");
+        library.order_pins(&[smart, two]).unwrap();
+        assert_eq!(pinned(&library), vec![smart, two]);
+        assert!(matches!(library.order_pins(&[smart]), Err(Error::BadPins)));
+        assert!(matches!(library.order_pins(&[smart, two, one]), Err(Error::BadPins)));
+        assert!(matches!(library.order_pins(&[smart, smart]), Err(Error::BadPins)));
+        assert_eq!(pinned(&library), vec![smart, two], "a refused order changes nothing");
+        library.order_pins(&[two, smart]).unwrap();
+
+        let copy = library.duplicate_node(two).unwrap();
+        assert_eq!(library.node(copy).unwrap().pinned, None, "a copy is not pinned");
+        library.delete_node(two).unwrap();
+        assert_eq!(pinned(&library), vec![smart]);
     }
 
     #[test]

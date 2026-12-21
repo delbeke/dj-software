@@ -305,6 +305,7 @@ impl Stage {
             revision: self.revision(),
             decks,
             browse: self.panel.browsed(),
+            browse_presses: self.panel.browse_presses(),
             loads: self.panel.loads(),
             master: Some(self.master.load(Ordering::Relaxed)).filter(|deck| *deck != NO_MASTER),
             sync: match State::sync(&*self.panel) {

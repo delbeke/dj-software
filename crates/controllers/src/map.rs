@@ -37,6 +37,8 @@ pub enum Output {
     /// The browse knob turned this many clicks. Positive is clockwise, which
     /// moves down the library list. The engine never sees it.
     Browse(i32),
+    /// The browse knob was pressed. The screen decides what that means.
+    BrowsePress,
     /// Load the library's current row onto this deck, from 0.
     Load(u8),
     /// The controller switched this deck's pads to `mode`, numbered as in
@@ -159,6 +161,7 @@ enum Action {
     LoopHalve,
     LoopDouble,
     Browse,
+    BrowsePress,
     Load,
     /// A pad-mode button. The controller changes what its pads send; this
     /// only remembers the mode so its button can be lit.
@@ -354,6 +357,7 @@ impl FileBind {
             Action::Crossfader
                 | Action::CueMix
                 | Action::Browse
+                | Action::BrowsePress
                 | Action::Fx
                 | Action::FxDepth
                 | Action::FxBeats
@@ -526,6 +530,7 @@ impl Action {
             "loop-halve" => Self::LoopHalve,
             "loop-double" => Self::LoopDouble,
             "browse" => Self::Browse,
+            "browse-press" => Self::BrowsePress,
             "load" => Self::Load,
             "pad-mode" => Self::PadMode,
             other => return Err(format!("unknown action \"{other}\"")),
@@ -700,6 +705,7 @@ impl Session {
             Action::LoopHalve => Command::LoopHalve,
             Action::LoopDouble => Command::LoopDouble,
             Action::Load => return Some(Output::Load(deck)),
+            Action::BrowsePress => return Some(Output::BrowsePress),
             Action::PadMode => {
                 return Some(Output::PadMode {
                     deck,
@@ -2098,6 +2104,11 @@ range = 0.08
             vec![Output::Load(1)]
         );
         assert!(session.handle(note(6, 71, 0), &state).is_empty());
+        assert_eq!(
+            session.handle(note(6, 65, 127), &state),
+            vec![Output::BrowsePress]
+        );
+        assert!(session.handle(note(6, 65, 0), &state).is_empty());
     }
 
     #[test]

@@ -176,6 +176,7 @@ fn failure(err: LibraryError) -> Reply {
         | LibraryError::NotAFolder(_)
         | LibraryError::Cycle
         | LibraryError::BadEntries
+        | LibraryError::BadPins
         | LibraryError::BadPath
         | LibraryError::BadRoot
         | LibraryError::OutsideRoots => Reply::text(400, "Bad Request", &err.to_string()),
@@ -208,6 +209,8 @@ struct NodeView {
     notes: String,
     colour: Option<String>,
     locked: bool,
+    /// The place in the pinned list, lowest first. `null` is not pinned.
+    pinned: Option<i64>,
     query: Option<QueryView>,
     tracks: i64,
     seconds: f64,
@@ -353,6 +356,7 @@ fn tree(library: &Library) -> Reply {
             notes: node.notes,
             colour: node.colour,
             locked: node.locked,
+            pinned: node.pinned,
             query: node.query.as_ref().map(QueryView::from_query),
             tracks: node.tracks,
             seconds: node.seconds,
@@ -398,6 +402,11 @@ struct CreateNode {
 }
 
 /// A JSON field that can be missing (leave it), `null` (clear it), or a value.
+#[derive(Deserialize)]
+struct Pins {
+    ids: Vec<i64>,
+}
+
 #[derive(Deserialize, Default)]
 #[serde(rename_all = "camelCase", default)]
 struct EditNode {
@@ -407,6 +416,7 @@ struct EditNode {
     colour: Option<Option<String>>,
     locked: Option<bool>,
     query: Option<QueryView>,
+    pinned: Option<bool>,
 }
 
 fn present<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
@@ -543,7 +553,8 @@ macro_rules! lock {
 /// | Request | Body | Effect |
 /// |---|---|---|
 /// | `POST /api/nodes` | `parentId, kind, name` | New folder, playlist, or smart playlist |
-/// | `PATCH /api/nodes/{id}` | `name, notes, colour, locked, query` | Change what is sent |
+/// | `PATCH /api/nodes/{id}` | `name, notes, colour, locked, query, pinned` | Change what is sent |
+/// | `POST /api/pins/order` | `ids` | Every pinned playlist, in its new order |
 /// | `POST /api/nodes/{id}/move` | `parentId, index` | Into a folder, at a place |
 /// | `POST /api/nodes/{id}/duplicate` | | A copy next to it |
 /// | `DELETE /api/nodes/{id}` | | With everything inside |
@@ -592,6 +603,7 @@ pub(crate) fn write(
                 colour: asked.colour,
                 locked: asked.locked,
                 query: asked.query.as_ref().map(QueryView::to_query),
+                pinned: asked.pinned,
             };
             let mut library = lock!(library);
             Some(match library.edit_node(node, &edit) {
@@ -666,6 +678,14 @@ pub(crate) fn write(
             let mut library = lock!(library);
             Some(match library.remove_entries(playlist, &asked.entry_ids) {
                 Ok(()) => done(json!({ "removed": asked.entry_ids.len() })),
+                Err(err) => failure(err),
+            })
+        }
+        ("POST", ["api", "pins", "order"]) => {
+            let asked: Pins = body!(body);
+            let mut library = lock!(library);
+            Some(match library.order_pins(&asked.ids) {
+                Ok(()) => done(json!({ "ids": asked.ids })),
                 Err(err) => failure(err),
             })
         }
@@ -1177,6 +1197,25 @@ mod tests {
         call(&library, "PATCH", &format!("/api/nodes/{playlist}"), json!({ "locked": true, "colour": "#e0a040" }));
         let refused = write(&library, None, "POST", &format!("/api/playlists/{playlist}/remove"), json!({ "entryIds": [entries[1]] }).to_string().as_bytes()).unwrap();
         assert_eq!(refused.status, 409);
+
+        call(&library, "PATCH", &format!("/api/nodes/{playlist}"), json!({ "pinned": true }));
+        let pinned = |library: &Mutex<Library>| {
+            get(library, "/api/tree")["nodes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|node| node["id"].as_i64() == Some(playlist))
+                .unwrap()["pinned"]
+                .clone()
+        };
+        assert_eq!(pinned(&library), json!(0), "a locked playlist can be pinned");
+        let folder_pin = write(&library, None, "PATCH", &format!("/api/nodes/{sets}"), json!({ "pinned": true }).to_string().as_bytes()).unwrap();
+        assert_ne!(folder_pin.status, 200, "a folder is not pinned");
+        call(&library, "POST", "/api/pins/order", json!({ "ids": [playlist] }));
+        let wrong = write(&library, None, "POST", "/api/pins/order", json!({ "ids": [sets] }).to_string().as_bytes()).unwrap();
+        assert_eq!(wrong.status, 400, "an order has to name the pinned playlists");
+        call(&library, "PATCH", &format!("/api/nodes/{playlist}"), json!({ "pinned": false }));
+        assert_eq!(pinned(&library), Value::Null);
         let _ = std::fs::remove_dir_all(&base);
     }
 

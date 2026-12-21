@@ -51,6 +51,8 @@ export type NodeView = {
   notes: string;
   colour: string | null;
   locked: boolean;
+  /** The place in the pinned list, lowest first. `null` is not pinned. */
+  pinned: number | null;
   query: SmartQuery | null;
   tracks: number;
   seconds: number;
@@ -183,6 +185,29 @@ export function playlistTargets(nodes: NodeView[]): { node: NodeView; path: stri
       const names = ancestorsOf(nodes, node.id).map((id) => byId.get(id)?.name ?? "");
       return { node, path: [...names, node.name].join(" / ") };
     });
+}
+
+// --- Pinned playlists ------------------------------------------------------
+
+/** The pinned playlists, in the order they were pinned. A folder is never one. */
+export function pinnedNodes(nodes: NodeView[]): NodeView[] {
+  return nodes
+    .filter((node) => node.pinned != null && node.kind !== "folder")
+    .sort((a, b) => (a.pinned ?? 0) - (b.pinned ?? 0) || a.id - b.id);
+}
+
+/**
+ * The pinned playlist `step` places on from `from`, going round at either end,
+ * as the browse knob turns. From one that is not pinned, a step forward lands
+ * on the first and a step back on the last.
+ */
+export function stepPinned(pinned: NodeView[], from: number | null, step: number): NodeView | null {
+  const count = pinned.length;
+  if (count === 0) return null;
+  const at = pinned.findIndex((node) => node.id === from);
+  if (step === 0) return at >= 0 ? pinned[at] : null;
+  const start = at >= 0 ? at : step > 0 ? -1 : count;
+  return pinned[(((start + step) % count) + count) % count];
 }
 
 // --- Columns and sorting --------------------------------------------------
