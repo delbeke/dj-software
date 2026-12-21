@@ -11,7 +11,7 @@
 //! | Path | Rows |
 //! |---|---|
 //! | `GET /api/tree` | Folders and playlists, and history sessions |
-//! | `GET /api/tracks?…` | The whole catalogue |
+//! | `GET /api/tracks?…` | The whole catalogue, or its first `limit=` rows |
 //! | `GET /api/playlists/{id}?…` | A playlist's entries, or a smart playlist's matches |
 //! | `GET /api/history?session=…&…` | Plays, a session's in order, or all, newest first |
 //! | `GET /api/tracks/{id}/details` | Files, edited fields, and the playlists that hold the track |
@@ -278,7 +278,12 @@ pub(crate) fn read(
         return Some(tree(library));
     }
     if path == "/api/tracks" {
-        return Some(match library.browse(query) {
+        // The search below a playlist asks for the first rows only.
+        let limit = raw_query
+            .split('&')
+            .find_map(|pair| pair.strip_prefix("limit="))
+            .and_then(|limit| limit.parse().ok());
+        return Some(match library.browse_first(query, limit) {
             Ok(hits) => rows_reply(
                 &hits
                     .into_iter()
@@ -1159,6 +1164,7 @@ mod tests {
         assert_eq!(tracks.len(), 3);
         assert_eq!(tracks[0], tracks[2], "the same file is one track");
         assert_eq!(get(&library, "/api/tracks").as_array().unwrap().len(), 2);
+        assert_eq!(get(&library, "/api/tracks?limit=1").as_array().unwrap().len(), 1);
 
         let rows = get(&library, &format!("/api/playlists/{playlist}"));
         let entries: Vec<i64> = rows.as_array().unwrap().iter().map(|row| row["entryId"].as_i64().unwrap()).collect();

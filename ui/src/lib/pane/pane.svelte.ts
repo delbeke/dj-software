@@ -5,9 +5,11 @@
 
 import { tick } from "svelte";
 import { CatalogueError, type CatalogueQuery } from "../api";
-import { readRows, readTree } from "./client";
+import { readCollection, readRows, readTree } from "./client";
 import type { MenuItem } from "./ContextMenu.svelte";
 import {
+  alsoFound,
+  alsoLimit,
   DEFAULT_VISIBLE,
   nextAfter,
   pinnedNodes,
@@ -90,6 +92,8 @@ export class Pane {
   sessions = $state<SessionView[]>([]);
   source = $state<Source>(stored("dj.pane.source", { kind: "collection" }));
   rows = $state<Row[]>([]);
+  /** What the search finds in the whole collection, below an open list. */
+  found = $state<Row[]>([]);
   status = $state("Opening the catalogue…");
   selected = $state(new Set<string>());
   cursor = $state<string | null>(null);
@@ -131,6 +135,15 @@ export class Pane {
   readonly filtered = $derived(Object.values(this.query).some((field) => field.trim() !== ""));
   readonly sort = $derived(this.sorts[sourceKey(this.source)] ?? null);
   readonly shown = $derived(sortRows(this.rows, this.sort));
+  /** A playlist or the history is open and there are words to look for. */
+  readonly split = $derived(this.source.kind !== "collection" && this.query.text.trim() !== "");
+  readonly also = $derived(
+    this.split ? alsoFound(this.found, this.rows) : { rows: [] as Row[], more: false },
+  );
+  /** The collection part, sorted the same way as the list above it. */
+  readonly alsoShown = $derived(sortRows(this.also.rows, this.sort));
+  /** Both parts, in the order the cursor and the browse knob step through them. */
+  readonly listed = $derived([...this.shown, ...this.alsoShown]);
   readonly openNode = $derived.by(() => {
     const current = this.source;
     return current.kind === "node" ? (this.nodes.find((node) => node.id === current.id) ?? null) : null;
@@ -139,7 +152,7 @@ export class Pane {
   readonly canMove = $derived(!!this.openPlaylist && !this.openPlaylist.locked);
   readonly canReorder = $derived(this.canMove && this.sort == null);
   readonly sum = $derived(totals(this.shown));
-  readonly chosen = $derived(this.shown.filter((row) => this.selected.has(rowKey(row))));
+  readonly chosen = $derived(this.listed.filter((row) => this.selected.has(rowKey(row))));
   readonly chosenSum = $derived(totals(this.chosen));
   readonly genres = $derived([...new Set(this.rows.map((row) => row.genre).filter(Boolean))].sort());
   readonly targets = $derived(playlistTargets(this.nodes));
@@ -157,6 +170,7 @@ export class Pane {
   });
 
   private token = 0;
+  private alsoToken = 0;
   private down = false;
   private lastCatalogue = -1;
   private readonly undos: Undo[] = [];
@@ -212,8 +226,12 @@ export class Pane {
       this.nodes = tree.nodes;
       this.sessions = tree.sessions;
       this.rows = found;
-      this.keepSelection(found);
+      const split = this.split;
+      if (!split) this.found = [];
+      const top = sortRows(found, this.sort);
+      this.keepSelection([...top, ...(split ? this.alsoShown : [])]);
       this.status = found.length ? "" : this.emptyStatus(asked);
+      if (split) void this.readAlso(found);
       if (this.down) {
         this.down = false;
         this.host.connection(true);
@@ -234,19 +252,39 @@ export class Pane {
     }
   }
 
-  /** Drop what is gone from the selection. With nothing left, take the first row. */
+  /**
+   * The search across the whole collection, after the open list has shown.
+   * It is a second request so a slow one never holds up the list.
+   */
+  private async readAlso(listed: Row[]) {
+    const mine = ++this.alsoToken;
+    try {
+      const found = await readCollection($state.snapshot(this.query), alsoLimit(listed));
+      if (mine !== this.alsoToken || !this.split) return;
+      this.found = found;
+      this.keepSelection(this.listed);
+    } catch {
+      // The list above still stands. The next search or edit reads again.
+    }
+  }
+
+  /**
+   * Drop what is gone from the selection. With nothing left, take the first
+   * row. `found` is in the order the list shows it.
+   */
   private keepSelection(found: Row[]) {
     const present = new Set(found.map(rowKey));
     const kept = new Set([...this.selected].filter((key) => present.has(key)));
     if (kept.size !== this.selected.size) this.selected = kept;
     if (this.cursor != null && !present.has(this.cursor)) this.cursor = null;
     if (this.cursor == null && found.length > 0 && this.selected.size === 0) {
-      this.cursor = rowKey(sortRows(found, this.sort)[0]);
+      this.cursor = rowKey(found[0]);
       this.selected = new Set([this.cursor]);
     }
   }
 
   private emptyStatus(asked: Source): string {
+    if (this.split) return "Nothing matches in this list.";
     if (this.filtered) return "Nothing matches.";
     if (asked.kind === "node") return "This playlist is empty. Drag tracks here, or right-click to add files.";
     if (asked.kind === "history") return "Nothing played yet. A track counts after it is heard on the main output.";
@@ -257,6 +295,7 @@ export class Pane {
     if (sameSource(next, this.source)) return;
     this.source = next;
     this.rows = [];
+    this.found = [];
     this.selected = new Set();
     this.cursor = null;
     this.status = "";
@@ -316,8 +355,9 @@ export class Pane {
   }
 
   /**
-   * Put `row` on `deck`. When it is the cursor's row, the cursor moves on to
-   * the next track to play, so the LOAD button can be pressed again for it.
+   * Put `row` on `deck`. When it is the cursor's row in the open list, the
+   * cursor moves on to the next track to play in that list, so the LOAD
+   * button can be pressed again for it.
    */
   load(deck: number, row: Row) {
     if (row.missing) return;
@@ -326,6 +366,8 @@ export class Pane {
     const current = this.cursorRow();
     if (!current || rowKey(current) !== key) return;
     const onDecks = this.host.onDecks().map((id, at) => (at === deck ? row.id : id));
+    // Only through the open list: a track the search found in the rest of
+    // the collection is not part of the set, so LOAD never steps into it.
     const index = nextAfter(this.shown, key, onDecks);
     if (index == null) return;
     const next = rowKey(this.shown[index]);
@@ -335,7 +377,7 @@ export class Pane {
   }
 
   cursorRow(): Row | null {
-    return this.shown.find((row) => rowKey(row) === this.cursor) ?? this.chosen[0] ?? null;
+    return this.listed.find((row) => rowKey(row) === this.cursor) ?? this.chosen[0] ?? null;
   }
 
   // --- Notices and undo ----------------------------------------------------

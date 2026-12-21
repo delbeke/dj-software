@@ -222,6 +222,9 @@ The catalogue and the waveform already know a memory cue and a saved loop. The d
 - [x] Loading the cursor's row moves the cursor to the next track that is not played, missing, or on a deck, so LOAD can be pressed again for the next one. It replaces the green "next in the set" mark
 - [x] Undo for list and tree edits, columns to choose and resize, and export to M3U
 - [x] Pinned playlists: a right-click pins or unpins a playlist, and the pinned ones sit in a flat list above the tree in the order they were pinned, and a drag reorders them. A press of the browse knob switches it between the open list's tracks and the pinned playlists, and a turn on the pinned side opens the next one, going round at either end
+- [x] Search ignores accents and marks and takes its words in any order: `celine` finds `Céline`, `ac dc` and `acdc` find `AC/DC`. The folded words sit in their own table, kept by triggers
+- [x] A search with a playlist or the history open also shows the collection's other matches below it, under their own heading, the first 200. The cursor and the browse knob go on into them, and a drag puts one into the open playlist
+- [x] The screen's reads use their own connection to the catalogue, in write-ahead mode, so a long search never makes a LOAD wait
 - [ ] The browse knob press checked on a plugged-in FLX4
 - [ ] Check in the window, with the FLX4, that a track heard past the threshold is marked played and lands in History
 - [ ] Check in the Tauri window that the file picker and a drop from Explorer add tracks
@@ -245,6 +248,7 @@ Decode on a worker. The callback reads published chunks. Analysis stays off that
 - [ ] A recording whose tempo changes, such as a live-drummed track, gets a flexible grid that follows it. `experiments/bench.py rekordbox` scores it against the grid sections prepared in rekordbox
 - [ ] The tempo is the beat and not a harmonic of the bar: a pop or hip-hop pattern is not read at 3/4, 5/4, or 3/2 of its tempo
 - [x] A grid edit writes back. The deck still holds one tempo and a first beat, so a flexible grid is not edited
+- [ ] A search that matches most of the catalogue reads every row's waveform blob, because the columns a row shows are stored after it. Move the waveform to its own table
 
 ## 17. The rest of the controller
 

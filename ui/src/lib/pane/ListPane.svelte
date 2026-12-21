@@ -40,6 +40,9 @@
   <TrackTable
     bind:this={pane.table}
     rows={pane.shown}
+    also={pane.alsoShown}
+    alsoMore={pane.also.more}
+    split={pane.split}
     columns={pane.visibleColumns}
     widths={pane.widths}
     sort={pane.sort}

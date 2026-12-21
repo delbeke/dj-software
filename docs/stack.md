@@ -83,6 +83,7 @@ Rust has no garbage collector, so nothing pauses the audio callback, and ownersh
 | Wait-free queues between callback and workers | `rtrb` | MIT / Apache-2.0 |
 | Time stretch for key lock, sample-rate conversion | Our own, on `rustfft` | MIT / Apache-2.0 |
 | Library database | `rusqlite` (bundled SQLite) | MIT |
+| Search that ignores accents: letters written as plain ASCII | `deunicode` | BSD-3-Clause |
 | MIDI | `midir` | MIT |
 | OSC show stream | `rosc` | MIT / Apache-2.0 |
 | Control API | `tokio`, `axum` (WebSocket and HTTP) | MIT |

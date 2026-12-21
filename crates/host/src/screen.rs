@@ -60,6 +60,27 @@ struct Gate {
     cue_snap: f64,
 }
 
+/// Two connections to the same file. Edits, loads, and the analyser use the
+/// writer. The screen's reads use the reader, so a long search never makes a
+/// LOAD wait for the catalogue lock.
+#[derive(Clone)]
+struct Catalogue {
+    writer: Arc<Mutex<Library>>,
+    reader: Arc<Mutex<Library>>,
+}
+
+impl Catalogue {
+    /// One connection for both, for a database that only one connection can
+    /// see, such as one in memory.
+    #[cfg(test)]
+    fn one(library: Arc<Mutex<Library>>) -> Self {
+        Self {
+            reader: Arc::clone(&library),
+            writer: library,
+        }
+    }
+}
+
 /// How far into a track auto cue looks for the first sound. A quieter intro
 /// than that waits at the start.
 const AUTO_CUE_SECONDS: u64 = 60;
@@ -68,6 +89,9 @@ pub fn serve(options: &ScreenOptions) -> Result<(), HostError> {
     let config = Config::load(&options.config)?;
     let bind = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), options.port);
     let library = Arc::new(Mutex::new(
+        Library::open(&options.db).map_err(library_error)?,
+    ));
+    let reader = Arc::new(Mutex::new(
         Library::open(&options.db).map_err(library_error)?,
     ));
     let stage = Stage::new();
@@ -136,7 +160,10 @@ pub fn serve(options: &ScreenOptions) -> Result<(), HostError> {
         }
         match listener.accept() {
             Ok((stream, _)) => {
-                let library = Arc::clone(&library);
+                let catalogue = Catalogue {
+                    writer: Arc::clone(&library),
+                    reader: Arc::clone(&reader),
+                };
                 let gate = Gate {
                     stage: Arc::clone(&stage),
                     clients: Arc::clone(&clients),
@@ -145,7 +172,7 @@ pub fn serve(options: &ScreenOptions) -> Result<(), HostError> {
                     auto_cue: config.deck.auto_cue_level(),
                     cue_snap: config.deck.cue_snap_seconds(),
                 };
-                thread::spawn(move || session(stream, library, Some(gate)));
+                thread::spawn(move || session(stream, catalogue, Some(gate)));
             }
             Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
                 thread::sleep(Duration::from_millis(20));
@@ -164,6 +191,13 @@ pub fn serve(options: &ScreenOptions) -> Result<(), HostError> {
     let _ = publishing.join();
     batch.shutdown();
     remember(&mirrors, &desk.loaded, &options.db);
+    // Leave the catalogue whole in its file, so copying the file alone is a
+    // complete backup once the host has stopped.
+    if let Ok(library) = library.lock() {
+        if let Err(err) = library.checkpoint() {
+            eprintln!("the catalogue log was not written back: {err}");
+        }
+    }
     if xruns > 0 {
         eprintln!("{xruns} audio callback error(s)");
     }
@@ -217,7 +251,7 @@ fn library_error(err: dj_library::Error) -> HostError {
     HostError::Library(err.to_string())
 }
 
-fn session(mut stream: TcpStream, library: Arc<Mutex<Library>>, gate: Option<Gate>) {
+fn session(mut stream: TcpStream, catalogue: Catalogue, gate: Option<Gate>) {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
     let Some((request, body)) = read_message(&mut stream) else {
@@ -231,14 +265,14 @@ fn session(mut stream: TcpStream, library: Arc<Mutex<Library>>, gate: Option<Gat
     }
     let reply = match request_method(&request) {
         Some("POST") | Some("DELETE") | Some("PATCH") => {
-            write_catalogue(&library, gate.as_ref(), &request, &body)
+            write_catalogue(&catalogue.writer, gate.as_ref(), &request, &body)
         }
         _ => {
             let analysis = gate
                 .as_ref()
                 .map(|gate| gate.batch.view())
                 .unwrap_or_default();
-            match library.lock() {
+            match catalogue.reader.lock() {
                 Ok(library) => respond_with(&library, &analysis, &request),
                 Err(_) => Reply::text(500, "Internal Server Error", "catalogue lock"),
             }
@@ -1647,7 +1681,7 @@ mod tests {
         let held = Arc::new(Mutex::new(library));
         thread::spawn(move || {
             let (stream, _) = listener.accept().unwrap();
-            session(stream, held, None);
+            session(stream, Catalogue::one(held), None);
         });
         let mut client = TcpStream::connect(address).unwrap();
         client
@@ -1888,7 +1922,7 @@ mod tests {
         thread::spawn(move || {
             for _ in 0..3 {
                 let (stream, _) = listener.accept().unwrap();
-                session(stream, Arc::clone(&held), None);
+                session(stream, Catalogue::one(Arc::clone(&held)), None);
             }
         });
         let options = exchange(
@@ -2165,9 +2199,9 @@ mod tests {
                 while !stop.load(Ordering::Acquire) {
                     match listener.accept() {
                         Ok((stream, _)) => {
-                            let library = Arc::clone(&library);
+                            let catalogue = Catalogue::one(Arc::clone(&library));
                             let gate = gate.clone();
-                            thread::spawn(move || session(stream, library, Some(gate)));
+                            thread::spawn(move || session(stream, catalogue, Some(gate)));
                         }
                         Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
                             thread::sleep(Duration::from_millis(5));

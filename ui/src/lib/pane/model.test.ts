@@ -1,4 +1,6 @@
 import {
+  alsoFound,
+  alsoLimit,
   camelotOrder,
   folderHolds,
   moveKeys,
@@ -148,5 +150,13 @@ same(stepPinned(pins, 2, 1)?.id, 3, "from outside, forward");
 same(stepPinned(pins, null, -1)?.id, 5, "from outside, back");
 same(stepPinned(pins, 2, 0), null);
 same(stepPinned([], 3, 1), null);
+
+// The collection part leaves out what the open list already shows.
+const inList = [row(2), row(2, { entryId: 9 }), row(5)];
+same(alsoLimit(inList, 3), 6, "two distinct tracks, the cap, and one to see more");
+const also = alsoFound([row(1), row(2), row(3), row(4), row(5), row(6)], inList, 3);
+same(also.rows.map((item) => item.id), [1, 3, 4]);
+same(also.more, true);
+same(alsoFound([row(1), row(2)], inList, 3), { rows: [row(1)], more: false });
 
 console.log("model ok");

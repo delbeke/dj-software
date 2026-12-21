@@ -852,6 +852,30 @@ button.status-box.open,
   background: var(--track-colour);
 }
 
+/* The heading between an open list and what the search found in the whole
+   collection. Plain text on the ground, with a divider above it. */
+.table-body .section {
+  position: absolute;
+  left: 0;
+  display: flex;
+  align-items: flex-end;
+  gap: 12px;
+  height: 30px;
+  min-width: 100%;
+  padding: 0 6px 5px;
+  box-sizing: border-box;
+  border-top: 1px solid var(--divider);
+  color: var(--text-quiet);
+  font-size: 13px;
+  white-space: nowrap;
+}
+
+.table-body .section.note {
+  align-items: center;
+  padding-bottom: 0;
+  border-top: none;
+}
+
 .trow.drop-before {
   border-top-color: #5b8def;
 }

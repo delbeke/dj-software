@@ -8,6 +8,7 @@
 //! should jump to.
 
 mod edit;
+mod fold;
 mod hash;
 mod history;
 mod scan;
@@ -16,6 +17,7 @@ mod tags;
 mod tree;
 
 pub use edit::TrackEdit;
+pub use fold::fold;
 pub use history::{PlayHit, SessionSummary};
 pub use scan::Scan;
 pub use tags::{ExtraTags, FileFacts};
@@ -275,9 +277,24 @@ pub struct Library {
 
 impl Library {
     /// Open or create the file and bring it up to [`SCHEMA_VERSION`].
+    ///
+    /// The file is in write-ahead mode, so one connection can read while
+    /// another writes: a slow search on one does not hold up a deck load on
+    /// the other. A connection that finds the file busy waits a few seconds
+    /// before it gives up.
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
         let conn = Connection::open(path)?;
+        conn.busy_timeout(std::time::Duration::from_secs(5))?;
+        conn.pragma_update(None, "journal_mode", "WAL")?;
         Self::from_connection(conn)
+    }
+
+    /// Write everything the log holds into the file and empty the log, so a
+    /// copy of the file alone is the whole catalogue. The host calls it when
+    /// it stops.
+    pub fn checkpoint(&self) -> Result<()> {
+        self.conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?;
+        Ok(())
     }
 
     /// A private database for tests and for a host that has not chosen a file.
@@ -287,6 +304,7 @@ impl Library {
 
     fn from_connection(conn: Connection) -> Result<Self> {
         conn.execute_batch("PRAGMA foreign_keys = ON;")?;
+        fold::register(&conn)?;
         let library = Self { conn };
         library.migrate()?;
         Ok(library)
@@ -331,6 +349,7 @@ impl Library {
                 3 => tx.execute_batch(schema::TO_4)?,
                 4 => tx.execute_batch(schema::TO_5)?,
                 5 => tx.execute_batch(schema::TO_6)?,
+                6 => tx.execute_batch(&schema::to_7())?,
                 other => return Err(Error::Schema(other)),
             }
             version += 1;
@@ -967,20 +986,27 @@ impl Library {
 
     /// The same filter as [`Library::search`], without the waveform blob.
     pub fn browse(&self, query: &Query) -> Result<Vec<BrowseHit>> {
+        self.browse_first(query, None)
+    }
+
+    /// [`Library::browse`], stopping after `limit` rows when there is one.
+    pub fn browse_first(&self, query: &Query, limit: Option<usize>) -> Result<Vec<BrowseHit>> {
         let pattern = query_pattern(query);
         let key = query_key(query);
         let genre = query_genre(query);
+        let limit = limit.map_or(-1, |limit| i64::try_from(limit).unwrap_or(i64::MAX));
         let sql = format!(
             "SELECT {HIT}
              FROM tracks
              LEFT JOIN grids ON grids.track_id = tracks.id
              WHERE {MATCH}
-             ORDER BY artist, title, tracks.id"
+             ORDER BY artist, title, tracks.id
+             LIMIT ?7"
         );
         let mut statement = self.conn.prepare(&sql)?;
         let rows = statement
             .query_map(
-                params![pattern, key, query.min_bpm, query.max_bpm, genre, query.played],
+                params![pattern, key, query.min_bpm, query.max_bpm, genre, query.played, limit],
                 read_hit,
             )?
             .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -1025,31 +1051,31 @@ const HIT: &str = "tracks.id, tracks.title, tracks.artist, tracks.album,
      FROM locations JOIN roots ON roots.id = locations.root_id
      WHERE locations.track_id = tracks.id ORDER BY locations.id LIMIT 1)";
 
-/// `?1` text, `?2` key, `?3` and `?4` the tempo range, `?5` genre, `?6` played.
+/// `?1` the folded words as a JSON list, `?2` key, `?3` and `?4` the tempo
+/// range, `?5` genre, `?6` played. Every word has to be somewhere in the
+/// track's folded words, in any order.
 const MATCH: &str = "
-(?1 IS NULL OR tracks.title LIKE ?1 ESCAPE '\\'
-    OR tracks.artist LIKE ?1 ESCAPE '\\'
-    OR tracks.album LIKE ?1 ESCAPE '\\'
-    OR tracks.genre LIKE ?1 ESCAPE '\\'
-    OR tracks.label LIKE ?1 ESCAPE '\\'
-    OR tracks.comment LIKE ?1 ESCAPE '\\'
-    OR EXISTS (
-        SELECT 1 FROM locations
-        WHERE locations.track_id = tracks.id
-          AND locations.relative_path LIKE ?1 ESCAPE '\\'
-    ))
+(?1 IS NULL OR tracks.id IN (
+    SELECT track_id FROM track_words WHERE NOT EXISTS (
+        SELECT 1 FROM json_each(?1) WHERE instr(track_words.words, json_each.value) = 0
+    )
+))
   AND (?2 IS NULL OR tracks.musical_key = ?2)
   AND (?3 IS NULL OR grids.bpm >= ?3)
   AND (?4 IS NULL OR grids.bpm <= ?4)
   AND (?5 IS NULL OR tracks.genre = ?5 COLLATE NOCASE)
   AND (?6 IS NULL OR tracks.played = ?6)";
 
+/// The search's folded words as a JSON list for [`MATCH`], or `None` when it
+/// has none. A folded word is only ASCII letters and digits, so it needs no
+/// escaping.
 fn query_pattern(query: &Query) -> Option<String> {
-    query
-        .text
-        .as_deref()
-        .filter(|text| !text.is_empty())
-        .map(like_pattern)
+    let words = fold::words(query.text.as_deref().unwrap_or(""));
+    if words.is_empty() {
+        return None;
+    }
+    let quoted: Vec<String> = words.iter().map(|word| format!("\"{word}\"")).collect();
+    Some(format!("[{}]", quoted.join(",")))
 }
 
 /// A blank key is no constraint. Anything else is the stored key, exactly.
@@ -1067,17 +1093,6 @@ fn query_genre(query: &Query) -> Option<&str> {
         .as_deref()
         .map(str::trim)
         .filter(|genre| !genre.is_empty())
-}
-
-fn like_pattern(text: &str) -> String {
-    let mut escaped = String::new();
-    for ch in text.chars() {
-        if ch == '%' || ch == '_' || ch == '\\' {
-            escaped.push('\\');
-        }
-        escaped.push(ch);
-    }
-    format!("%{escaped}%")
 }
 
 fn write_stamp(
@@ -1704,6 +1719,105 @@ mod tests {
             })
             .unwrap();
         assert!(literal.is_empty());
+    }
+
+    fn found(library: &Library, text: &str) -> Vec<i64> {
+        library
+            .browse(&Query {
+                text: Some(text.into()),
+                ..Query::default()
+            })
+            .unwrap()
+            .into_iter()
+            .map(|hit| hit.id)
+            .collect()
+    }
+
+    #[test]
+    fn search_ignores_accents_marks_and_word_order() {
+        let music = Music::new();
+        music.write("a.wav", &[1, 1, 1, 1], "");
+        music.write("b.wav", &[2, 2, 2, 2], "");
+        music.write("c.wav", &[3, 3, 3, 3], "");
+        music.write("d.wav", &[4, 4, 4, 4], "");
+        let mut library = Library::memory().unwrap();
+        let celine = imported(&mut library, &music, "a.wav", "Pour que tu m'aimes encore", "Céline Dion");
+        let acdc = imported(&mut library, &music, "b.wav", "Thunderstruck", "AC/DC");
+        let daft = imported(&mut library, &music, "c.wav", "Around the World", "Daft Punk");
+        let bjork = imported(&mut library, &music, "d.wav", "Jóga", "Björk");
+        assert_eq!(found(&library, "celine"), [celine]);
+        assert_eq!(found(&library, "CÉLINE"), [celine]);
+        assert_eq!(found(&library, "dion  celine"), [celine], "any order");
+        assert_eq!(found(&library, "maimes"), [celine], "a mark joins its neighbours");
+        assert_eq!(found(&library, "acdc"), [acdc]);
+        assert_eq!(found(&library, "ac dc"), [acdc]);
+        assert_eq!(found(&library, "AC/DC"), [acdc]);
+        assert_eq!(found(&library, "around daft"), [daft], "words from two fields");
+        assert_eq!(found(&library, "bjork joga"), [bjork]);
+        assert!(found(&library, "daft celine").is_empty(), "every word has to match");
+        assert_eq!(found(&library, "!!!").len(), 4, "nothing to match narrows nothing");
+        let first = library.browse_first(&Query::default(), Some(2)).unwrap();
+        assert_eq!(first.len(), 2);
+        assert_eq!(first[0].id, acdc, "in artist order");
+    }
+
+    #[test]
+    fn search_follows_edits_and_files() {
+        let music = Music::new();
+        music.write("crates/one.wav", &[1, 1, 1, 1], "");
+        music.write("Été/again.wav", &[1, 1, 1, 1], "");
+        let mut library = Library::memory().unwrap();
+        let id = imported(&mut library, &music, "crates/one.wav", "Plain", "Nobody");
+        assert_eq!(found(&library, "crates one"), [id], "folder and file stay two words");
+        library
+            .edit_tracks(
+                &[id],
+                &TrackEdit {
+                    title: Some("Señorita".into()),
+                    ..TrackEdit::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(found(&library, "senorita"), [id]);
+        assert!(found(&library, "plain").is_empty(), "the old title is gone");
+        let again = imported(&mut library, &music, "Été/again.wav", "Señorita", "Nobody");
+        assert_eq!(again, id, "the same audio is the same track");
+        assert_eq!(found(&library, "ete"), [id], "a second file is searched too");
+    }
+
+    #[test]
+    fn a_checkpoint_leaves_the_whole_catalogue_in_the_file() {
+        let music = Music::new();
+        let db = music.dir.join("catalogue.sqlite");
+        let wal = music.dir.join("catalogue.sqlite-wal");
+        let mut library = Library::open(&db).unwrap();
+        music.write("a.wav", &[1, 1, 1, 1], "");
+        imported(&mut library, &music, "a.wav", "Kept", "Ada");
+        assert!(std::fs::metadata(&wal).unwrap().len() > 0, "the edit is in the log");
+        library.checkpoint().unwrap();
+        assert_eq!(std::fs::metadata(&wal).unwrap().len(), 0);
+        let copy = music.dir.join("copy.sqlite");
+        std::fs::copy(&db, &copy).unwrap();
+        let backup = Library::open(&copy).unwrap();
+        assert_eq!(found(&backup, "kept"), [1], "a copy of the file alone has it");
+    }
+
+    #[test]
+    fn version_6_fills_the_search_words() {
+        let conn = Connection::open_in_memory().unwrap();
+        fold::register(&conn).unwrap();
+        conn.execute_batch(&schema::version_6()).unwrap();
+        conn.execute("INSERT INTO schema_version (version) VALUES (6)", []).unwrap();
+        conn.execute_batch(
+            "INSERT INTO roots (id, path) VALUES (1, 'C:/music');
+             INSERT INTO tracks (id, audio_hash, title, artist) VALUES (1, zeroblob(32), 'Jóga', 'Björk');
+             INSERT INTO locations (track_id, root_id, relative_path, size_bytes, modified_ms)
+             VALUES (1, 1, 'Électro/joga.flac', 0, 0);",
+        )
+        .unwrap();
+        let library = Library::from_connection(conn).unwrap();
+        assert_eq!(found(&library, "bjork"), [1]);
+        assert_eq!(found(&library, "electro"), [1]);
     }
 
     #[test]
