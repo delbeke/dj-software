@@ -55,7 +55,7 @@ impl Analysis {
 }
 
 pub fn analyse(db: &Path) -> Result<Analysis, HostError> {
-    let mut library = Library::open(db).map_err(library_error)?;
+    let mut library = crate::library::open_catalogue(db)?;
     let ids = library.track_ids().map_err(library_error)?;
     let mut queue = AnalysisQueue::new();
     let mut report = Analysis::default();

@@ -350,13 +350,56 @@ impl Library {
                 4 => tx.execute_batch(schema::TO_5)?,
                 5 => tx.execute_batch(schema::TO_6)?,
                 6 => tx.execute_batch(&schema::to_7())?,
+                7 => tx.execute_batch(schema::TO_8)?,
                 other => return Err(Error::Schema(other)),
             }
             version += 1;
             tx.execute("UPDATE schema_version SET version = ?1", [version])?;
             tx.commit()?;
         }
+        self.compact_if_due();
         Ok(())
+    }
+
+    /// Give back the space the pictures left behind in `tracks`, once.
+    /// [`schema::TO_8`] marks the file with [`schema::COMPACT_DUE`], and the
+    /// mark stays until a `VACUUM` succeeds, so a file that was busy or short
+    /// of disk space is compacted on a later open instead. A failure does not
+    /// stop the catalogue from opening. In write-ahead mode the copy goes
+    /// through the log, so that is emptied too.
+    fn compact_if_due(&self) {
+        let due = self
+            .conn
+            .query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))
+            .is_ok_and(|mark| mark == schema::COMPACT_DUE);
+        if due && self.conn.execute_batch("VACUUM").is_ok() {
+            let _ = self.conn.execute_batch(
+                "PRAGMA user_version = 0; PRAGMA wal_checkpoint(TRUNCATE);",
+            );
+        }
+    }
+
+    /// The schema version of the catalogue at `path`, read without changing
+    /// it, or `None` when there is no catalogue there yet. A caller can say
+    /// that an upgrade is coming before [`Library::open`] runs it.
+    pub fn stored_version(path: impl AsRef<Path>) -> Result<Option<i64>> {
+        let path = path.as_ref();
+        if !path.exists() {
+            return Ok(None);
+        }
+        let conn = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        conn.busy_timeout(std::time::Duration::from_secs(5))?;
+        let exists: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'schema_version')",
+            [],
+            |row| row.get(0),
+        )?;
+        if !exists {
+            return Ok(None);
+        }
+        Ok(conn
+            .query_row("SELECT version FROM schema_version LIMIT 1", [], |row| row.get(0))
+            .optional()?)
     }
 
     /// Remember a music folder. The same folder returns the same id.
@@ -623,7 +666,11 @@ impl Library {
 
     pub fn track(&self, id: i64) -> Result<Option<Track>> {
         self.conn
-            .query_row("SELECT * FROM tracks WHERE id = ?1", [id], read_track)
+            .query_row(
+                &format!("SELECT {TRACK} FROM tracks WHERE id = ?1"),
+                [id],
+                read_track,
+            )
             .optional()
             .map_err(Error::from)
     }
@@ -686,19 +733,21 @@ impl Library {
     pub fn set_waveform(&mut self, track_id: i64, peaks: &[u8]) -> Result<()> {
         self.require_track(track_id)?;
         self.conn.execute(
-            "UPDATE tracks SET waveform = ?2 WHERE id = ?1",
-            params![track_id, peaks],
+            "INSERT OR REPLACE INTO waveforms (track_id, head, peaks) VALUES (?1, ?2, ?3)",
+            params![track_id, &peaks[..peaks.len().min(schema::HEAD_BYTES)], peaks],
         )?;
         Ok(())
     }
 
     /// Whether the stored picture starts with `prefix`. The blob itself stays
     /// in the database, so a scan can skip a picture it already understands.
+    /// A short prefix is read from the head, without loading the picture.
     pub fn waveform_starts_with(&self, track_id: i64, prefix: &[u8]) -> Result<bool> {
+        let column = if prefix.len() <= schema::HEAD_BYTES { "head" } else { "peaks" };
         let stored: Option<Option<Vec<u8>>> = self
             .conn
             .query_row(
-                "SELECT substr(waveform, 1, ?2) FROM tracks WHERE id = ?1",
+                &format!("SELECT substr({column}, 1, ?2) FROM waveforms WHERE track_id = ?1"),
                 params![track_id, prefix.len() as i32],
                 |row| row.get(0),
             )
@@ -969,7 +1018,7 @@ impl Library {
         let key = query_key(query);
         let genre = query_genre(query);
         let sql = format!(
-            "SELECT tracks.* FROM tracks
+            "SELECT {TRACK} FROM tracks
              LEFT JOIN grids ON grids.track_id = tracks.id
              WHERE {MATCH}
              ORDER BY artist, title, tracks.id"
@@ -1037,6 +1086,12 @@ fn cue_columns(kind: CueKind) -> Result<(&'static str, Option<i64>)> {
     }
 }
 
+/// The columns [`read_track`] reads, in its order. The picture comes from
+/// `waveforms`.
+const TRACK: &str = "tracks.id, tracks.audio_hash, tracks.title, tracks.artist, tracks.album,
+    tracks.duration_frames, tracks.sample_rate, tracks.musical_key, tracks.loudness_lufs,
+    (SELECT peaks FROM waveforms WHERE waveforms.track_id = tracks.id), tracks.peak";
+
 /// The columns [`read_hit`] reads, in its order. `grids` is joined.
 const HIT: &str = "tracks.id, tracks.title, tracks.artist, tracks.album,
     tracks.musical_key, tracks.duration_frames, tracks.sample_rate, grids.bpm,
@@ -1045,7 +1100,8 @@ const HIT: &str = "tracks.id, tracks.title, tracks.artist, tracks.album,
     (SELECT COUNT(*) FROM plays WHERE plays.track_id = tracks.id),
     (SELECT MAX(played_ms) FROM plays WHERE plays.track_id = tracks.id),
     tracks.added_ms, grids.track_id IS NOT NULL, grids.analyser,
-    substr(tracks.waveform, 1, 8), tracks.musical_key IS NOT NULL,
+    (SELECT head FROM waveforms WHERE waveforms.track_id = tracks.id),
+    tracks.musical_key IS NOT NULL,
     tracks.loudness_lufs IS NOT NULL AND tracks.peak IS NOT NULL,
     (SELECT roots.path || char(0) || locations.relative_path
      FROM locations JOIN roots ON roots.id = locations.root_id
@@ -1818,6 +1874,88 @@ mod tests {
         let library = Library::from_connection(conn).unwrap();
         assert_eq!(found(&library, "bjork"), [1]);
         assert_eq!(found(&library, "electro"), [1]);
+    }
+
+    #[test]
+    fn version_7_moves_the_pictures_out_of_the_tracks() {
+        let conn = Connection::open_in_memory().unwrap();
+        fold::register(&conn).unwrap();
+        conn.execute_batch(&schema::version_7()).unwrap();
+        conn.execute("INSERT INTO schema_version (version) VALUES (7)", []).unwrap();
+        conn.execute_batch(
+            "INSERT INTO tracks (id, audio_hash, title, waveform, peak)
+             VALUES (1, zeroblob(32), 'Drawn', x'5746010203', 0.9);
+             INSERT INTO tracks (id, audio_hash, title) VALUES (2, randomblob(32), 'Bare');",
+        )
+        .unwrap();
+        let mut library = Library::from_connection(conn).unwrap();
+        let drawn = library.track(1).unwrap().unwrap();
+        assert_eq!(drawn.waveform, [0x57, 0x46, 1, 2, 3]);
+        assert_eq!(drawn.peak, Some(0.9), "the columns after the picture still line up");
+        assert!(library.track(2).unwrap().unwrap().waveform.is_empty());
+        assert!(library.waveform_starts_with(1, b"WF").unwrap());
+        let column: bool = library
+            .conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('tracks') WHERE name = 'waveform')",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(!column, "the old column is gone");
+        let hits = library.browse(&Query::default()).unwrap();
+        let head = |id: i64| hits.iter().find(|hit| hit.id == id).unwrap().stored.wave_head.clone();
+        assert_eq!(head(1), [0x57, 0x46, 1, 2, 3]);
+        assert!(head(2).is_empty());
+        library.set_waveform(2, &[7; 20]).unwrap();
+        library.set_waveform(2, &[8; 12]).unwrap();
+        assert_eq!(library.track(2).unwrap().unwrap().waveform, [8; 12], "a new picture replaces the old");
+        assert!(library.waveform_starts_with(2, &[8; 8]).unwrap(), "from the head");
+        assert!(library.waveform_starts_with(2, &[8; 12]).unwrap(), "longer than the head");
+        assert!(!library.waveform_starts_with(2, &[8; 13]).unwrap());
+        let hits = library.browse(&Query::default()).unwrap();
+        let head2 = hits.iter().find(|hit| hit.id == 2).unwrap().stored.wave_head.clone();
+        assert_eq!(head2, [8; 8], "a row reads the head only");
+        library.remove_track(1).unwrap();
+        let left: i64 = library
+            .conn
+            .query_row("SELECT COUNT(*) FROM waveforms", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(left, 1, "a removed track takes its picture along");
+        assert_eq!(user_version(&library), 0, "the move was compacted");
+    }
+
+    fn user_version(library: &Library) -> i64 {
+        library
+            .conn
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap()
+    }
+
+    #[test]
+    fn a_compaction_that_fails_waits_for_the_next_open() {
+        let conn = Connection::open_in_memory().unwrap();
+        fold::register(&conn).unwrap();
+        conn.execute_batch(&schema::create()).unwrap();
+        conn.execute("INSERT INTO schema_version (version) VALUES (?1)", [schema::VERSION])
+            .unwrap();
+        conn.execute_batch("PRAGMA user_version = 1; BEGIN;").unwrap();
+        // VACUUM cannot run inside a transaction, so this open cannot compact.
+        let library = Library::from_connection(conn).unwrap();
+        assert_eq!(user_version(&library), schema::COMPACT_DUE, "still due");
+        library.conn.execute_batch("COMMIT").unwrap();
+        library.compact_if_due();
+        assert_eq!(user_version(&library), 0);
+    }
+
+    #[test]
+    fn a_new_catalogue_has_nothing_to_compact_and_a_version_to_report() {
+        let music = Music::new();
+        let db = music.dir.join("new.sqlite");
+        assert_eq!(Library::stored_version(&db).unwrap(), None);
+        let library = Library::open(&db).unwrap();
+        assert_eq!(user_version(&library), 0);
+        assert_eq!(Library::stored_version(&db).unwrap(), Some(SCHEMA_VERSION));
     }
 
     #[test]

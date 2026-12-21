@@ -20,10 +20,14 @@
 //! `track_words`, so a search ignores accents and marks. Triggers keep it
 //! in step with the track's fields and its file paths. They call `dj_fold`,
 //! which [`crate::fold::register`] adds to every connection.
+//! Version 8 moves the waveform picture out of `tracks` into `waveforms`,
+//! with its first eight bytes beside it. A list of rows shows whether each
+//! picture is in the current format, and reading even a few bytes of a blob
+//! in SQL loads the whole picture, a few hundred kilobytes for every row.
 //!
 //! A track is an audio hash. A location is a root plus a relative path.
 
-pub const VERSION: i64 = 7;
+pub const VERSION: i64 = 8;
 
 const CREATE: &str = "
 CREATE TABLE schema_version (
@@ -155,7 +159,8 @@ CREATE INDEX plays_by_track ON plays(track_id, played_ms);
 /// column or a table and what keeps it, so a new catalogue takes the same steps and the
 /// older shapes stay as they were.
 pub fn create() -> String {
-    format!("{CREATE}{PANE}{INDEXES}{TO_4}{TO_5}{TO_6}{}", to_7())
+    // A new file has nothing to compact.
+    format!("{CREATE}{PANE}{INDEXES}{TO_4}{TO_5}{TO_6}{}{TO_8}PRAGMA user_version = 0;", to_7())
 }
 
 /// From version 1. The columns are added last, which is where `CREATE` puts
@@ -273,6 +278,36 @@ END;
 {write};
 "
     )
+}
+
+/// From version 7. The pictures are copied first, then the column goes,
+/// which rewrites `tracks` without them. That leaves the file about twice its
+/// size with half of it free. A `VACUUM` gives that back, but it cannot run
+/// inside the migration's transaction, so the step marks the file with
+/// [`COMPACT_DUE`] and the open that follows compacts it.
+pub const TO_8: &str = "
+CREATE TABLE waveforms (
+    track_id INTEGER PRIMARY KEY REFERENCES tracks(id) ON DELETE CASCADE,
+    head BLOB NOT NULL,
+    peaks BLOB NOT NULL
+);
+INSERT INTO waveforms (track_id, head, peaks)
+SELECT id, substr(waveform, 1, 8), waveform FROM tracks WHERE waveform IS NOT NULL;
+ALTER TABLE tracks DROP COLUMN waveform;
+PRAGMA user_version = 1;
+";
+
+/// The `user_version` of a file that still has to be compacted after
+/// [`TO_8`]. Nothing else in the catalogue uses `user_version`.
+pub const COMPACT_DUE: i64 = 1;
+
+/// How many bytes of a picture `waveforms.head` keeps.
+pub const HEAD_BYTES: usize = 8;
+
+/// The version 7 catalogue, for the test that moves the pictures.
+#[cfg(test)]
+pub fn version_7() -> String {
+    format!("{CREATE}{PANE}{INDEXES}{TO_4}{TO_5}{TO_6}{}", to_7())
 }
 
 /// The version 6 catalogue, for the test that fills the search words.
