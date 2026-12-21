@@ -86,7 +86,7 @@ async function rowItems(pane: Pane, list: Row[]): Promise<MenuItem[]> {
     );
   }
   items.push({ label: "Add to playlist", items: addItems(pane, list) });
-  if (playlist) {
+  if (playlist && list.some((item) => item.entryId != null)) {
     items.push({
       label: "Remove from playlist",
       hint: "Del",
@@ -95,7 +95,7 @@ async function rowItems(pane: Pane, list: Row[]): Promise<MenuItem[]> {
       action: () => void removeFromPlaylist(pane, list),
     });
   }
-  if (pane.source.kind === "history") {
+  if (pane.source.kind === "history" && list.some((item) => item.playId != null)) {
     items.push({ label: "Remove from history", hint: "Del", danger: true, action: () => removeFromHistory(pane, list) });
   }
   items.push(

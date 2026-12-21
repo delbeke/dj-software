@@ -40,6 +40,13 @@ export function readRows(source: Source, query: CatalogueQuery): Promise<Row[]> 
   return send("GET", `/api/playlists/${source.id}?${params}`);
 }
 
+/** The collection's first `limit` matches, in artist order. */
+export function readCollection(query: CatalogueQuery, limit: number): Promise<Row[]> {
+  const params = catalogueParams(query);
+  params.set("limit", String(limit));
+  return send("GET", `/api/tracks?${params}`);
+}
+
 export type TrackDetails = {
   id: number;
   files: { path: string; present: boolean }[];

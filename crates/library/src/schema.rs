@@ -16,10 +16,14 @@
 //! Version 5 marks a hot loop that turns on when the playhead reaches it.
 //! Version 6 pins playlists: a pinned one has a place in a flat list above
 //! the tree, and the browse knob steps through that list.
+//! Version 7 keeps each track's searchable words folded to plain ASCII in
+//! `track_words`, so a search ignores accents and marks. Triggers keep it
+//! in step with the track's fields and its file paths. They call `dj_fold`,
+//! which [`crate::fold::register`] adds to every connection.
 //!
 //! A track is an audio hash. A location is a root plus a relative path.
 
-pub const VERSION: i64 = 6;
+pub const VERSION: i64 = 7;
 
 const CREATE: &str = "
 CREATE TABLE schema_version (
@@ -147,11 +151,11 @@ CREATE INDEX plays_by_session ON plays(session_id, played_ms);
 CREATE INDEX plays_by_track ON plays(track_id, played_ms);
 ";
 
-/// A new catalogue at [`VERSION`]. The steps to versions 4, 5, and 6 only add
-/// a column, so a new catalogue takes the same steps and the older shapes stay
-/// as they were.
+/// A new catalogue at [`VERSION`]. The steps to versions 4 to 7 only add a
+/// column or a table and what keeps it, so a new catalogue takes the same steps and the
+/// older shapes stay as they were.
 pub fn create() -> String {
-    format!("{CREATE}{PANE}{INDEXES}{TO_4}{TO_5}{TO_6}")
+    format!("{CREATE}{PANE}{INDEXES}{TO_4}{TO_5}{TO_6}{}", to_7())
 }
 
 /// From version 1. The columns are added last, which is where `CREATE` puts
@@ -226,6 +230,56 @@ ALTER TABLE cues ADD COLUMN auto INTEGER NOT NULL DEFAULT 0;
 pub const TO_6: &str = "
 ALTER TABLE playlists ADD COLUMN pinned INTEGER;
 ";
+
+/// A track's folded words: its fields, then every path it is found at, with
+/// the path separators turned into spaces. Read in a `SELECT … FROM tracks`.
+const SEARCH: &str = "dj_fold(title || ' ' || artist || ' ' || album || ' ' || genre
+    || ' ' || label || ' ' || comment || ' ' || COALESCE(
+        (SELECT group_concat(replace(replace(relative_path, '/', ' '), '\\', ' '), ' ')
+         FROM locations WHERE locations.track_id = tracks.id), ''))";
+
+/// From version 6. The words sit in their own narrow table and not in
+/// `tracks`, whose rows carry the waveform: a search that read a column stored
+/// after that blob would walk every track's blob. The triggers fire on a new
+/// track, on an edit of a field a search reads, and on every change to where a
+/// track's files are. The last statement fills the table for the tracks
+/// already there.
+pub fn to_7() -> String {
+    let write = format!("INSERT OR REPLACE INTO track_words (track_id, words) SELECT id, {SEARCH} FROM tracks");
+    format!(
+        "
+CREATE TABLE track_words (
+    track_id INTEGER PRIMARY KEY REFERENCES tracks(id) ON DELETE CASCADE,
+    words TEXT NOT NULL
+);
+CREATE TRIGGER tracks_words_new AFTER INSERT ON tracks BEGIN
+    {write} WHERE id = NEW.id;
+END;
+CREATE TRIGGER tracks_words_edit
+AFTER UPDATE OF title, artist, album, genre, label, comment ON tracks BEGIN
+    {write} WHERE id = NEW.id;
+END;
+CREATE TRIGGER locations_words_new AFTER INSERT ON locations BEGIN
+    {write} WHERE id = NEW.track_id;
+END;
+CREATE TRIGGER locations_words_gone AFTER DELETE ON locations BEGIN
+    {write} WHERE id = OLD.track_id;
+END;
+CREATE TRIGGER locations_words_moved
+AFTER UPDATE OF track_id, relative_path ON locations BEGIN
+    {write} WHERE id = OLD.track_id;
+    {write} WHERE id = NEW.track_id;
+END;
+{write};
+"
+    )
+}
+
+/// The version 6 catalogue, for the test that fills the search words.
+#[cfg(test)]
+pub fn version_6() -> String {
+    format!("{CREATE}{PANE}{INDEXES}{TO_4}{TO_5}{TO_6}")
+}
 
 /// The version 3 catalogue, for the test that opens an old file.
 #[cfg(test)]

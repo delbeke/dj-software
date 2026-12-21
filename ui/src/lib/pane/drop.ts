@@ -5,6 +5,7 @@
 import {
   deleteNode,
   duplicateNode,
+  insertEntries,
   moveEntries,
   moveNode,
   orderEntries,
@@ -64,10 +65,22 @@ function resolveRows(
     if (from.kind === "node" && from.id === node.id && !copy) return null;
     return { kind: "node", id: node.id, place: "into" };
   }
-  if (!element?.closest("[data-drop='list']") || !pane.canReorder) return null;
+  if (!element?.closest("[data-drop='list']")) return null;
+  // A row found in the collection below the list goes into the list: where it
+  // is dropped while the list is in its own order, else at the end.
+  if (from.kind === "collection" && pane.split && pane.canMove) {
+    const end = { kind: "list" as const, index: pane.shown.length };
+    if (!pane.canReorder) return end;
+    const line = element.closest<HTMLElement>("[data-row-index]");
+    if (!line || line.dataset.also != null) return end;
+    const box = line.getBoundingClientRect();
+    const index = Number(line.dataset.rowIndex);
+    return { kind: "list", index: y > box.top + box.height / 2 ? index + 1 : index };
+  }
+  if (!pane.canReorder) return null;
   if (from.kind !== "node" || !sameSource(from, pane.source)) return null;
   const line = element.closest<HTMLElement>("[data-row-index]");
-  if (!line) return { kind: "list", index: pane.shown.length };
+  if (!line || line.dataset.also != null) return { kind: "list", index: pane.shown.length };
   const box = line.getBoundingClientRect();
   const index = Number(line.dataset.rowIndex);
   return { kind: "list", index: y > box.top + box.height / 2 ? index + 1 : index };
@@ -82,9 +95,29 @@ async function dropRows(pane: Pane, payload: RowsPayload, target: DropTarget, co
     const from = payload.source;
     if (from.kind === "node" && payload.canMove) await moveBetween(pane, payload, from.id, to, copy);
     else await addTo(pane, to, payload.rows);
+  } else if (target.kind === "list" && payload.source.kind === "collection") {
+    await insertFound(pane, payload.rows, target.index);
   } else if (target.kind === "list") {
     await reorder(pane, payload, target.index, copy);
   }
+}
+
+/** Put tracks found in the collection into the open playlist before `index`. */
+async function insertFound(pane: Pane, rows: RowsPayload["rows"], index: number) {
+  const playlist = pane.openPlaylist;
+  if (!playlist || playlist.locked) return;
+  const { shown } = pane;
+  const at = index < shown.length ? (shown[index].position ?? index) : null;
+  await pane.act(async () => {
+    const added = await insertEntries(
+      playlist.id,
+      rows.map((row) => row.id),
+      at ?? undefined,
+    );
+    pane.did(`Added ${plural(rows.length, "track")} to ${playlist.name}`, () =>
+      removeEntries(playlist.id, added.entryIds),
+    );
+  });
 }
 
 async function moveBetween(pane: Pane, payload: RowsPayload, from: number, to: NodeView, copy: boolean) {

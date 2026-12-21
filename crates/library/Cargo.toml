@@ -8,5 +8,6 @@ description = "SQLite catalogue. The engine never opens the database."
 
 [dependencies]
 rusqlite.workspace = true
+deunicode.workspace = true
 blake3.workspace = true
 symphonia.workspace = true

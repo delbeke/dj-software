@@ -364,6 +364,29 @@ export function nextSort(current: Sort, column: ColumnId): Sort {
   return null;
 }
 
+// --- The collection below a list --------------------------------------------
+
+/** How many collection matches show below an open list. */
+export const ALSO_CAP = 200;
+
+/**
+ * The rows a search finds in the whole collection, below the open list. The
+ * host returns them in artist order; this drops the tracks the list already
+ * shows and keeps the first `cap`. `more` says that the host had others.
+ * Ask the host for `cap + 1` more than the list's distinct tracks, so the
+ * tracks dropped here cannot hide that there are more.
+ */
+export function alsoFound(found: Row[], listed: Row[], cap = ALSO_CAP): { rows: Row[]; more: boolean } {
+  const there = new Set(listed.map((row) => row.id));
+  const rest = found.filter((row) => !there.has(row.id));
+  return { rows: rest.slice(0, cap), more: rest.length > cap };
+}
+
+/** The rows a search asks the host for, so that `alsoFound` can fill its cap. */
+export function alsoLimit(listed: Row[], cap = ALSO_CAP): number {
+  return new Set(listed.map((row) => row.id)).size + cap + 1;
+}
+
 // --- Sets -----------------------------------------------------------------
 
 /**

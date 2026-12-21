@@ -14,6 +14,9 @@
 
   let {
     rows,
+    also = [],
+    alsoMore = false,
+    split = false,
     columns,
     widths,
     sort,
@@ -34,6 +37,12 @@
     onkey,
   }: {
     rows: Row[];
+    /** The collection's matches, shown below `rows` under their own heading. */
+    also?: Row[];
+    /** The host found more than `also` holds. */
+    alsoMore?: boolean;
+    /** Show the collection part, even while it is still empty. */
+    split?: boolean;
     columns: ColumnId[];
     widths: Partial<Record<ColumnId, number>>;
     sort: Sort;
@@ -77,10 +86,38 @@
     shownColumns.reduce((sum, column) => sum + (widths[column.id] ?? column.width), 0) + 16,
   );
 
+  /**
+   * One line per row slot. The list's rows come first; with a split, a line
+   * that says the list has none when it is empty, then the heading, then the
+   * collection's rows. `index` counts rows only, across both parts.
+   */
+  type Line =
+    | { kind: "row"; row: Row; index: number; also: boolean }
+    | { kind: "note"; text: string }
+    | { kind: "heading" };
+  const all = $derived(split ? [...rows, ...also] : rows);
+  const lines = $derived.by<Line[]>(() => {
+    const out: Line[] = rows.map((row, index) => ({ kind: "row", row, index, also: false }));
+    if (!split) return out;
+    if (rows.length === 0) out.push({ kind: "note", text: status });
+    out.push({ kind: "heading" });
+    also.forEach((row, at) => out.push({ kind: "row", row, index: rows.length + at, also: true }));
+    return out;
+  });
+  const alsoLabel = $derived(
+    also.length === 0 ? "Nothing else in the collection" : `${also.length}${alsoMore ? "+" : ""} in the collection`,
+  );
+  const collection: Source = { kind: "collection" };
+
   const start = $derived(Math.max(0, Math.floor(scrollTop / rowHeight) - 8));
   const count = $derived(Math.ceil(height / rowHeight) + 16);
-  const visible = $derived(rows.slice(start, start + count));
-  const keys = $derived(rows.map(rowKey));
+  const visible = $derived(lines.slice(start, start + count).map((line, offset) => ({ line, slot: start + offset })));
+  const keys = $derived(all.map(rowKey));
+  /** The slot each row index sits in, for scrolling to it. */
+  function slotOf(index: number): number {
+    if (!split || index < rows.length) return index;
+    return index + 1 + (rows.length === 0 ? 1 : 0);
+  }
   const dropIndex = $derived(drag.active && drag.target?.kind === "list" ? drag.target.index : null);
 
   function select(row: Row, event: MouseEvent | KeyboardEvent | PointerEvent) {
@@ -108,7 +145,7 @@
     onselect(new Set([key]), key);
   }
 
-  function onPointerDown(event: PointerEvent, row: Row) {
+  function onPointerDown(event: PointerEvent, row: Row, fromAlso: boolean) {
     if (event.button !== 0) return;
     const key = rowKey(row);
     let chosen = selected;
@@ -118,13 +155,19 @@
       onselect(chosen, key);
     }
     scroller?.focus({ preventScroll: true });
-    const dragged = rows.filter((item) => chosen.has(rowKey(item)));
-    beginDrag(event, { kind: "rows", source, rows: dragged.length ? dragged : [row], canMove }, handlers);
+    // A drag takes the chosen rows of the part it starts in. The collection's
+    // rows are copied, never moved.
+    const part = fromAlso ? also : rows;
+    const dragged = part.filter((item) => chosen.has(rowKey(item)));
+    const payload = fromAlso
+      ? { kind: "rows" as const, source: collection, rows: dragged.length ? dragged : [row], canMove: false }
+      : { kind: "rows" as const, source, rows: dragged.length ? dragged : [row], canMove };
+    beginDrag(event, payload, handlers);
   }
 
   function scrollTo(index: number) {
     if (!scroller) return;
-    const top = index * rowHeight;
+    const top = slotOf(index) * rowHeight;
     if (top < scroller.scrollTop) scroller.scrollTop = top;
     else if (top + rowHeight > scroller.scrollTop + scroller.clientHeight) {
       scroller.scrollTop = top + rowHeight - scroller.clientHeight;
@@ -136,15 +179,15 @@
    * The controller's browse knob moves it the same way, without shift.
    */
   export function step(delta: number, event: KeyboardEvent | { shiftKey: false }) {
-    if (rows.length === 0) return;
+    if (all.length === 0) return;
     const at = cursor != null ? keys.indexOf(cursor) : -1;
     const index =
       delta === Infinity
-        ? rows.length - 1
+        ? all.length - 1
         : delta === -Infinity
           ? 0
-          : Math.max(0, Math.min(rows.length - 1, (at < 0 ? -1 : at) + delta));
-    const row = rows[index];
+          : Math.max(0, Math.min(all.length - 1, (at < 0 ? -1 : at) + delta));
+    const row = all[index];
     if (event.shiftKey) {
       if (anchor == null) anchor = cursor ?? rowKey(row);
       select(row, event);
@@ -157,7 +200,7 @@
 
   export function focus() {
     scroller?.focus();
-    if (cursor == null && rows.length > 0) onselect(new Set([rowKey(rows[0])]), rowKey(rows[0]));
+    if (cursor == null && all.length > 0) onselect(new Set([rowKey(all[0])]), rowKey(all[0]));
   }
 
   export function reveal(key: string) {
@@ -222,7 +265,7 @@
     tabindex="0"
     role="grid"
     aria-label="Tracks"
-    aria-rowcount={rows.length}
+    aria-rowcount={all.length}
     aria-multiselectable="true"
     data-drop="list"
     onkeydown={onKey}
@@ -270,12 +313,23 @@
         </button>
       {/each}
     </div>
-    {#if rows.length === 0}
+    {#if lines.length === 0}
       <p class="status">{status}</p>
     {:else}
-      <div class="table-body" style:height="{rows.length * rowHeight + rowHeight}px" style:width="{totalWidth}px">
-        {#each visible as row, offset (rowKey(row))}
-          {@const index = start + offset}
+      <div class="table-body" style:height="{lines.length * rowHeight + rowHeight}px" style:width="{totalWidth}px">
+        {#each visible as { line, slot } (line.kind === "row" ? rowKey(line.row) : line.kind)}
+          {#if line.kind === "heading"}
+            <div class="section" role="row" style:top="{slot * rowHeight}px" style:width="{totalWidth}px">
+              <span role="rowheader">{alsoLabel}</span>
+              {#if alsoMore}<span>The first {also.length}. Add a word to narrow it.</span>{/if}
+            </div>
+          {:else if line.kind === "note"}
+            <div class="section note" role="row" style:top="{slot * rowHeight}px">
+              <span role="gridcell">{line.text}</span>
+            </div>
+          {:else}
+          {@const row = line.row}
+          {@const index = line.index}
           {@const key = rowKey(row)}
           {@const deck = deckOf(row)}
           <!-- The grid takes the keys: arrows, Shift, Ctrl+A, Delete. -->
@@ -290,13 +344,15 @@
             style:--track-colour={row.colour ?? undefined}
             class:drop-before={dropIndex === index}
             class:drop-after={dropIndex === rows.length && index === rows.length - 1}
+            class:also={line.also}
             role="row"
             tabindex="-1"
             aria-selected={selected.has(key)}
             data-row-index={index}
-            style:top="{index * rowHeight}px"
+            data-also={line.also ? "" : undefined}
+            style:top="{slot * rowHeight}px"
             style:grid-template-columns={template}
-            onpointerdown={(event) => onPointerDown(event, row)}
+            onpointerdown={(event) => onPointerDown(event, row, line.also)}
             onclick={(event) => {
               if (draggedJustNow()) return;
               select(row, event);
@@ -313,7 +369,7 @@
           >
             {#each shownColumns as column (column.id)}
               {#if column.id === "order"}
-                <span class="numeric dim">{(row.position ?? index) + 1}</span>
+                <span class="numeric dim">{line.also ? "" : (row.position ?? index) + 1}</span>
               {:else if column.id === "state"}
                 <span class="state">
                   {#if deck}<span class="badge on-deck" title="On deck {deck}">{deck}</span>{/if}
@@ -377,6 +433,7 @@
               {/if}
             {/each}
           </div>
+          {/if}
         {/each}
       </div>
     {/if}

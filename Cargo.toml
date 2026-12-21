@@ -15,7 +15,8 @@ dj-engine = { path = "crates/engine" }
 dj-analyser = { path = "crates/analyser" }
 dj-controllers = { path = "crates/controllers" }
 dj-library = { path = "crates/library" }
-rusqlite = { version = "0.32", features = ["bundled"] }
+rusqlite = { version = "0.32", features = ["bundled", "functions"] }
+deunicode = "1"
 blake3 = "1"
 symphonia = { version = "0.5", default-features = false, features = ["wav", "mp3", "flac", "pcm", "ogg", "vorbis", "isomp4", "aac"] }
 cpal = "0.15"
