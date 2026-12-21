@@ -249,6 +249,7 @@ Decode on a worker. The callback reads published chunks. Analysis stays off that
 - [ ] The tempo is the beat and not a harmonic of the bar: a pop or hip-hop pattern is not read at 3/4, 5/4, or 3/2 of its tempo
 - [x] A grid edit writes back. The deck still holds one tempo and a first beat, so a flexible grid is not edited
 - [x] A list of rows no longer loads every waveform picture: the picture has its own table with its first bytes beside it, and the migration compacts the file
+- [ ] A collection of more than 10,000 tracks keeps up. Build a synthetic catalogue of that size, measure the start and any upgrade, the tree, the collection list, a search with and without an open playlist, a load, and the analysis queue, and speed up what makes the screen or a LOAD wait
 
 ## 17. The rest of the controller
 
