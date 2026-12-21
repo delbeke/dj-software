@@ -191,6 +191,13 @@ pub fn serve(options: &ScreenOptions) -> Result<(), HostError> {
     let _ = publishing.join();
     batch.shutdown();
     remember(&mirrors, &desk.loaded, &options.db);
+    // Leave the catalogue whole in its file, so copying the file alone is a
+    // complete backup once the host has stopped.
+    if let Ok(library) = library.lock() {
+        if let Err(err) = library.checkpoint() {
+            eprintln!("the catalogue log was not written back: {err}");
+        }
+    }
     if xruns > 0 {
         eprintln!("{xruns} audio callback error(s)");
     }

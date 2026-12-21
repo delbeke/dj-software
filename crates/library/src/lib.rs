@@ -289,6 +289,14 @@ impl Library {
         Self::from_connection(conn)
     }
 
+    /// Write everything the log holds into the file and empty the log, so a
+    /// copy of the file alone is the whole catalogue. The host calls it when
+    /// it stops.
+    pub fn checkpoint(&self) -> Result<()> {
+        self.conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?;
+        Ok(())
+    }
+
     /// A private database for tests and for a host that has not chosen a file.
     pub fn memory() -> Result<Self> {
         Self::from_connection(Connection::open_in_memory()?)
@@ -1775,6 +1783,23 @@ mod tests {
         let again = imported(&mut library, &music, "Été/again.wav", "Señorita", "Nobody");
         assert_eq!(again, id, "the same audio is the same track");
         assert_eq!(found(&library, "ete"), [id], "a second file is searched too");
+    }
+
+    #[test]
+    fn a_checkpoint_leaves_the_whole_catalogue_in_the_file() {
+        let music = Music::new();
+        let db = music.dir.join("catalogue.sqlite");
+        let wal = music.dir.join("catalogue.sqlite-wal");
+        let mut library = Library::open(&db).unwrap();
+        music.write("a.wav", &[1, 1, 1, 1], "");
+        imported(&mut library, &music, "a.wav", "Kept", "Ada");
+        assert!(std::fs::metadata(&wal).unwrap().len() > 0, "the edit is in the log");
+        library.checkpoint().unwrap();
+        assert_eq!(std::fs::metadata(&wal).unwrap().len(), 0);
+        let copy = music.dir.join("copy.sqlite");
+        std::fs::copy(&db, &copy).unwrap();
+        let backup = Library::open(&copy).unwrap();
+        assert_eq!(found(&backup, "kept"), [1], "a copy of the file alone has it");
     }
 
     #[test]

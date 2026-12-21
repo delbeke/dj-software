@@ -42,6 +42,8 @@ New behaviour needs an offline test: a sine for pitch and clicks, a loop that do
 
 A track is the audio hash and the metadata for those bytes. A location is a library root plus a relative path. Moving a music folder changes the root. A renamed file is found again by the hash. The hash covers the audio payload, so rewriting tags keeps the track and a re-encode starts a new one. Modification time can skip a rehash; it is not the identity.
 
+The catalogue file is in write-ahead mode: while the host runs, recent edits sit in `dj-library.sqlite-wal` beside it. The host writes them back when it stops, so copy the file for a backup with the host stopped, or copy all three files.
+
 The host runs the analyser and writes the grid back. The library crate does not decode, and the analyser does not open the database. That batch estimate is too slow for a real library. Speed it up in a later pass, and do not block the library or the screen on it. The stored picture is a peak, a body level, and three band levels for each slice, not one peak for the whole section. The bands split where the EQ splits. An old picture can be rewritten without measuring the tempo again.
 
 When a file under a library root is played, the host copies the stored grid and the main and hot cues onto the deck before the callback starts, and writes those cues back when another track replaces it and after the sound card stops. A grid or a mark edited in the settings strip is written once the edits pause, by `crates/host/src/desk.rs`. The callback does not open the database. Saved loops stay stored and are not armed on load. A flexible grid is not edited or written back from the deck: the deck only has one tempo and a first beat.
