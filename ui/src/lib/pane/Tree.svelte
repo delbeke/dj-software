@@ -22,6 +22,8 @@
 
   let {
     nodes,
+    pinned,
+    knobOnPinned,
     sessions,
     source,
     expanded,
@@ -39,6 +41,10 @@
     onkeyaction,
   }: {
     nodes: NodeView[];
+    /** The pinned playlists, in their order. */
+    pinned: NodeView[];
+    /** The controller's browse knob steps through the pinned list. */
+    knobOnPinned: boolean;
     sessions: SessionView[];
     source: Source;
     expanded: Set<number>;
@@ -181,6 +187,16 @@
     return "";
   }
 
+  function pinnedMark(node: NodeView, index: number): string {
+    const target = drag.target;
+    if (drag.active && target?.kind === "node" && target.place === "into" && target.id === node.id) return "into";
+    if (drag.active && target?.kind === "pin") {
+      if (target.index === index) return "before";
+      if (target.index === pinned.length && index === pinned.length - 1) return "after";
+    }
+    return fileTarget === node.id ? "into" : "";
+  }
+
   function focusSelf(element: HTMLInputElement) {
     element.focus();
     element.select();
@@ -188,6 +204,50 @@
 </script>
 
 <div class="tree-pane">
+  {#if pinned.length > 0}
+    <div class="pinned" role="listbox" aria-label="Pinned playlists">
+      <div class="pinned-head">
+        <span>Pinned</span>
+        {#if knobOnPinned}<span class="knob-note">Browse knob</span>{/if}
+      </div>
+      {#each pinned as node, index (node.id)}
+        {@const current = source.kind === "node" && source.id === node.id}
+        {@const mark = pinnedMark(node, index)}
+        <!-- The browse knob and a click choose here; the tree below takes the keys. -->
+        <!-- svelte-ignore a11y_click_events_have_key_events -->
+        <div
+          class="line"
+          class:current
+          class:knob={knobOnPinned && current}
+          class:drop-into={mark === "into"}
+          class:drop-before={mark === "before"}
+          class:drop-after={mark === "after"}
+          data-tree-node={node.id}
+          data-pin-index={index}
+          data-tree-kind={node.kind}
+          data-pinned="true"
+          role="option"
+          aria-selected={current}
+          tabindex="-1"
+          onclick={() => {
+            if (draggedJustNow()) return;
+            onopen({ kind: "node", id: node.id });
+          }}
+          oncontextmenu={(event) => {
+            event.preventDefault();
+            oncontext(event, { kind: "node", node });
+          }}
+          onpointerdown={(event) => beginDrag(event, { kind: "pin", node }, handlers)}
+        >
+          <span class="icon" class:smart={node.kind === "smart"}>{node.kind === "smart" ? "✦" : "≡"}</span>
+          {#if node.colour}<span class="dot" style:background={node.colour}></span>{/if}
+          <span class="name" title={node.notes || node.name}>{node.name}</span>
+          {#if node.locked}<span class="lock" title="Locked">🔒︎</span>{/if}
+          <span class="count" title="{node.tracks} tracks · {clock(node.seconds)} · {node.played} played">{node.tracks}</span>
+        </div>
+      {/each}
+    </div>
+  {/if}
   <input
     class="pane-search"
     type="search"

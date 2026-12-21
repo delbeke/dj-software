@@ -2,8 +2,9 @@
 //! takes over, and a light shows. The callback stores them after each buffer.
 //! Every field is an atomic, so the store neither locks nor allocates.
 //!
-//! The browse knob and the load buttons do not reach the engine. They count
-//! up here, and the screen moves its list or loads its row when a count moves.
+//! The browse knob, its press, and the load buttons do not reach the engine.
+//! They count up here, and the screen moves its list, switches what the knob
+//! steps through, or loads its row when a count moves.
 
 use std::sync::atomic::{AtomicI64, AtomicU16, AtomicU64, AtomicU8, Ordering};
 
@@ -43,6 +44,7 @@ pub struct Panel {
     /// The deck the effect is on. [`ON_MASTER`] is the whole mix.
     fx_target: AtomicU8,
     browse: AtomicI64,
+    browse_presses: AtomicU64,
     loads: [AtomicU64; DECKS],
     /// The map's number for each deck's pad mode. [`NO_MODE`] until known.
     pad_mode: [AtomicU8; DECKS],
@@ -100,6 +102,7 @@ impl Default for Panel {
             fx_beats: float(1.0),
             fx_target: AtomicU8::new(ON_MASTER),
             browse: AtomicI64::new(0),
+            browse_presses: AtomicU64::new(0),
             loads: std::array::from_fn(|_| AtomicU64::new(0)),
             pad_mode: std::array::from_fn(|_| AtomicU8::new(NO_MODE)),
         }
@@ -198,6 +201,11 @@ impl Panel {
         self.browse.fetch_add(i64::from(clicks), Ordering::Relaxed);
     }
 
+    /// The browse knob was pressed.
+    pub fn browse_press(&self) {
+        self.browse_presses.fetch_add(1, Ordering::Relaxed);
+    }
+
     /// A load button was pressed.
     pub fn load(&self, deck: u8) {
         if let Some(count) = self.loads.get(deck as usize) {
@@ -250,6 +258,11 @@ impl Panel {
     /// Every browse click since the host started.
     pub fn browsed(&self) -> i64 {
         self.browse.load(Ordering::Relaxed)
+    }
+
+    /// Browse knob presses since the host started.
+    pub fn browse_presses(&self) -> u64 {
+        self.browse_presses.load(Ordering::Relaxed)
     }
 
     /// Load presses per deck since the host started.
@@ -472,10 +485,12 @@ mod tests {
         let panel = Panel::default();
         panel.browse(3);
         panel.browse(-1);
+        panel.browse_press();
         panel.load(1);
         panel.load(1);
         panel.load(7);
         assert_eq!(panel.browsed(), 2);
+        assert_eq!(panel.browse_presses(), 1);
         assert_eq!(panel.loads(), vec![0, 2]);
     }
 

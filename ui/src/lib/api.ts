@@ -210,6 +210,8 @@ export type LiveMessage = {
   catalogue?: number;
   /** Every browse-knob click since the host started, clockwise positive. */
   browse?: number;
+  /** Every browse-knob press since the host started. */
+  browsePresses?: number;
   /** LOAD button presses per deck since the host started. */
   loads?: number[];
   /** The deck that leads the mix. */

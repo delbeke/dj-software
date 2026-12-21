@@ -89,6 +89,15 @@ export async function toggleLock(pane: Pane, node: NodeView) {
   });
 }
 
+/** Pin to the end of the pinned list, or take it out. */
+export async function togglePin(pane: Pane, node: NodeView) {
+  const pinned = node.pinned != null;
+  await pane.act(async () => {
+    await editNode(node.id, { pinned: !pinned });
+    pane.did(`${pinned ? "Unpinned" : "Pinned"} ${node.name}`, () => editNode(node.id, { pinned }));
+  });
+}
+
 export function remove(pane: Pane, node: NodeView) {
   const inside = node.kind === "folder" ? descendantsOf(pane.nodes, node.id).size - 1 : 0;
   pane.confirm = {

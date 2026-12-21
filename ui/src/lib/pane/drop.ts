@@ -2,9 +2,18 @@
 // inside the window, and files from the file manager. drag.svelte.ts follows
 // the pointer.
 
-import { deleteNode, duplicateNode, moveEntries, moveNode, orderEntries, readRows, removeEntries } from "./client";
+import {
+  deleteNode,
+  duplicateNode,
+  moveEntries,
+  moveNode,
+  orderEntries,
+  orderPins,
+  readRows,
+  removeEntries,
+} from "./client";
 import type { DragHandlers, DragPayload, DropTarget } from "./drag.svelte";
-import { descendantsOf, sameSource, type NodeView } from "./model";
+import { descendantsOf, moveKeys, sameSource, type NodeView } from "./model";
 import { EVERYTHING, plural, type Pane } from "./pane.svelte";
 import { addTo, placed, putBack, startImport } from "./trackActions";
 
@@ -14,11 +23,15 @@ type NodeDrop = Extract<DropTarget, { kind: "node" }>;
 
 export function dragHandlers(pane: Pane): DragHandlers {
   return {
-    resolve: (payload, element, _x, y, copy) =>
-      payload.kind === "rows" ? resolveRows(pane, payload, element, y, copy) : resolveNode(pane, payload, element, y),
+    resolve: (payload, element, _x, y, copy) => {
+      if (payload.kind === "rows") return resolveRows(pane, payload, element, y, copy);
+      if (payload.kind === "pin") return resolvePin(element, y);
+      return resolveNode(pane, payload, element, y);
+    },
     drop: (payload, target, copy) => {
       if (payload.kind === "rows") void dropRows(pane, payload, target, copy);
-      else if (target.kind === "node") void dropNode(pane, payload.node, target, copy);
+      else if (payload.kind === "pin" && target.kind === "pin") void dropPin(pane, payload.node, target.index);
+      else if (payload.kind === "node" && target.kind === "node") void dropNode(pane, payload.node, target, copy);
     },
   };
 }
@@ -121,6 +134,8 @@ function resolveNode(pane: Pane, payload: NodePayload, element: Element | null, 
   const over = nodeFrom(pane, element);
   if (!over) return element?.closest(".tree") ? { kind: "node", id: 0, place: "into" } : null;
   const { line, node } = over;
+  // The pinned list is a shortcut, not a place in the tree.
+  if (line.dataset.pinned) return null;
   if (descendantsOf(pane.nodes, payload.node.id).has(node.id)) return null;
   const box = line.getBoundingClientRect();
   const part = (y - box.top) / box.height;
@@ -155,6 +170,29 @@ async function dropNode(pane: Pane, node: NodeView, target: NodeDrop, copy: bool
       pane.did(`Moved ${node.name}`, () => moveNode(node.id, oldParent, oldIndex));
     }
   }, "A folder already holds something with that name.");
+}
+
+// --- The pinned list ----------------------------------------------------------
+
+/** A pinned line lands between two others, and only in the pinned list. */
+function resolvePin(element: Element | null, y: number): DropTarget | null {
+  const list = element?.closest<HTMLElement>(".pinned");
+  if (!list) return null;
+  const line = element?.closest<HTMLElement>("[data-pin-index]");
+  if (!line) return { kind: "pin", index: list.querySelectorAll("[data-pin-index]").length };
+  const box = line.getBoundingClientRect();
+  const index = Number(line.dataset.pinIndex);
+  return { kind: "pin", index: y > box.top + box.height / 2 ? index + 1 : index };
+}
+
+async function dropPin(pane: Pane, node: NodeView, index: number) {
+  const before = pane.pinned.map((item) => item.id);
+  const after = moveKeys(before, [node.id], index);
+  if (after.every((id, at) => id === before[at])) return;
+  await pane.act(async () => {
+    await orderPins(after);
+    pane.did(`Moved ${node.name}`, () => orderPins(before));
+  });
 }
 
 // --- Files from the file manager --------------------------------------------

@@ -61,10 +61,15 @@ export type NodeChange = {
   colour?: string | null;
   locked?: boolean;
   query?: SmartQuery;
+  pinned?: boolean;
 };
 
 export function editNode(id: number, change: NodeChange): Promise<unknown> {
   return send("PATCH", `/api/nodes/${id}`, change);
+}
+
+export function orderPins(ids: number[]): Promise<unknown> {
+  return send("POST", "/api/pins/order", { ids });
 }
 
 export function moveNode(id: number, parentId: number | null, index: number): Promise<unknown> {

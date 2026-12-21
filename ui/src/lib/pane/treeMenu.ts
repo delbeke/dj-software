@@ -13,6 +13,7 @@ import {
   removeSession,
   resetPlayed,
   toggleLock,
+  togglePin,
 } from "./nodeActions";
 import type { Pane } from "./pane.svelte";
 import { startImport } from "./trackActions";
@@ -71,6 +72,12 @@ function nodeItems(pane: Pane, node: NodeView): MenuItem[] {
   if (node.kind === "playlist") {
     items.push(
       { label: "Add files…", disabled: node.locked, action: () => startImport(pane, null, node) },
+      { separator: true },
+    );
+  }
+  if (node.kind !== "folder") {
+    items.push(
+      { label: node.pinned != null ? "Unpin" : "Pin", action: () => void togglePin(pane, node) },
       { separator: true },
     );
   }

@@ -10,8 +10,14 @@
 //! without gaps. Every change writes the whole order back, which is simple
 //! and fast enough for a playlist a person built.
 //!
+//! A playlist or a smart playlist can be pinned. The pinned ones form a flat
+//! list beside the tree, in the order they were pinned, so the browse knob
+//! can step through a night's lists without opening folders. A folder is not
+//! pinned: it has no rows to show.
+//!
 //! A locked playlist keeps its name, its entries, and its place in the
-//! catalogue until it is unlocked. Played flags are the track's, so a lock
+//! catalogue until it is unlocked. A pin is not part of that, so a locked
+//! playlist can be pinned and unpinned. Played flags are the track's, so a lock
 //! does not stop those.
 
 use rusqlite::{params, OptionalExtension, Transaction};
@@ -58,6 +64,9 @@ pub struct Node {
     pub notes: String,
     pub colour: Option<String>,
     pub locked: bool,
+    /// The place in the pinned list, lowest first. `None` is not pinned.
+    /// The numbers can have gaps.
+    pub pinned: Option<i64>,
     /// Only a smart playlist has one.
     pub query: Option<Query>,
     /// Entries in a playlist, matches in a smart playlist. A folder counts `0`.
@@ -74,6 +83,8 @@ pub struct NodeEdit {
     pub colour: Option<Option<String>>,
     pub locked: Option<bool>,
     pub query: Option<Query>,
+    /// Pin to the end of the pinned list, or take out of it.
+    pub pinned: Option<bool>,
 }
 
 /// A playlist row. A smart playlist's rows have no entry id.
@@ -98,7 +109,7 @@ impl Library {
         let mut statement = self.conn.prepare(
             "SELECT playlists.id, playlists.parent_id, playlists.kind, playlists.name,
                     playlists.position, playlists.notes, playlists.colour,
-                    playlists.locked, playlists.query,
+                    playlists.locked, playlists.query, playlists.pinned,
                     COUNT(entries.id),
                     COALESCE(SUM(CASE WHEN tracks.sample_rate > 0
                         THEN tracks.duration_frames * 1.0 / tracks.sample_rate END), 0),
@@ -122,10 +133,11 @@ impl Library {
                     notes: row.get(5)?,
                     colour: row.get(6)?,
                     locked: row.get(7)?,
+                    pinned: row.get(9)?,
                     query: query.as_deref().map(Query::from_text),
-                    tracks: row.get(9)?,
-                    seconds: row.get(10)?,
-                    played: row.get(11)?,
+                    tracks: row.get(10)?,
+                    seconds: row.get(11)?,
+                    played: row.get(12)?,
                 })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -231,6 +243,50 @@ impl Library {
         }
         if let Some(locked) = edit.locked {
             tx.execute("UPDATE playlists SET locked = ?2 WHERE id = ?1", params![id, locked])?;
+        }
+        if let Some(pinned) = edit.pinned {
+            if row.kind == NodeKind::Folder {
+                return Err(Error::NotAPlaylist(id));
+            }
+            let place: Option<i64> = tx.query_row(
+                "SELECT pinned FROM playlists WHERE id = ?1",
+                [id],
+                |row| row.get(0),
+            )?;
+            if pinned && place.is_none() {
+                tx.execute(
+                    "UPDATE playlists
+                     SET pinned = (SELECT COALESCE(MAX(pinned) + 1, 0) FROM playlists)
+                     WHERE id = ?1",
+                    [id],
+                )?;
+            } else if !pinned {
+                tx.execute("UPDATE playlists SET pinned = NULL WHERE id = ?1", [id])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// The pinned playlists in a new order. `ids` has to name every pinned
+    /// playlist once, and nothing else.
+    pub fn order_pins(&mut self, ids: &[i64]) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        let mut pinned: Vec<i64> = tx
+            .prepare("SELECT id FROM playlists WHERE pinned IS NOT NULL")?
+            .query_map([], |row| row.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        let mut asked = ids.to_vec();
+        pinned.sort_unstable();
+        asked.sort_unstable();
+        if pinned != asked {
+            return Err(Error::BadPins);
+        }
+        for (place, id) in ids.iter().enumerate() {
+            tx.execute(
+                "UPDATE playlists SET pinned = ?2 WHERE id = ?1",
+                params![id, place as i64],
+            )?;
         }
         tx.commit()?;
         Ok(())

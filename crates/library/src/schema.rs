@@ -14,10 +14,12 @@
 //! Version 4 lets a pad hold a loop. A hot cue with an end frame is a hot
 //! loop: its position is the in point and the end is the out point.
 //! Version 5 marks a hot loop that turns on when the playhead reaches it.
+//! Version 6 pins playlists: a pinned one has a place in a flat list above
+//! the tree, and the browse knob steps through that list.
 //!
 //! A track is an audio hash. A location is a root plus a relative path.
 
-pub const VERSION: i64 = 5;
+pub const VERSION: i64 = 6;
 
 const CREATE: &str = "
 CREATE TABLE schema_version (
@@ -145,11 +147,11 @@ CREATE INDEX plays_by_session ON plays(session_id, played_ms);
 CREATE INDEX plays_by_track ON plays(track_id, played_ms);
 ";
 
-/// A new catalogue at [`VERSION`]. The steps to versions 4 and 5 only add a
-/// column, so a new catalogue takes the same steps and the older shapes stay
+/// A new catalogue at [`VERSION`]. The steps to versions 4, 5, and 6 only add
+/// a column, so a new catalogue takes the same steps and the older shapes stay
 /// as they were.
 pub fn create() -> String {
-    format!("{CREATE}{PANE}{INDEXES}{TO_4}{TO_5}")
+    format!("{CREATE}{PANE}{INDEXES}{TO_4}{TO_5}{TO_6}")
 }
 
 /// From version 1. The columns are added last, which is where `CREATE` puts
@@ -217,6 +219,12 @@ ALTER TABLE cues ADD COLUMN end_frame REAL;
 /// From version 4. No stored loop turns itself on until someone asks for it.
 pub const TO_5: &str = "
 ALTER TABLE cues ADD COLUMN auto INTEGER NOT NULL DEFAULT 0;
+";
+
+/// From version 5. `NULL` is not pinned. A number is the place in the pinned
+/// list, lowest first. Nothing is pinned until the DJ pins it.
+pub const TO_6: &str = "
+ALTER TABLE playlists ADD COLUMN pinned INTEGER;
 ";
 
 /// The version 3 catalogue, for the test that opens an old file.

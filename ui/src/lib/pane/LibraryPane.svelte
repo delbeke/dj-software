@@ -35,9 +35,14 @@
   });
   const handlers = dragHandlers(pane);
 
-  /** The controller's browse knob turned: move the cursor this many rows. */
+  /** The controller's browse knob turned: move through the tracks or the pinned playlists. */
   export function browse(clicks: number) {
-    if (clicks !== 0) pane.table?.step(clicks, { shiftKey: false });
+    pane.browse(clicks);
+  }
+
+  /** The controller's browse knob was pressed: switch what it moves through. */
+  export function browsePress(times: number) {
+    pane.browsePress(times);
   }
 
   /** A controller LOAD button: the cursor's row goes onto that deck, as Ctrl+1 and Ctrl+2. */
@@ -80,6 +85,8 @@
 <section class="library" style:grid-template-columns="{pane.treeWidth}px 4px minmax(0, 1fr)">
   <Tree
     nodes={pane.nodes}
+    pinned={pane.pinned}
+    knobOnPinned={pane.knobOnPinned}
     sessions={pane.sessions}
     source={pane.source}
     expanded={pane.expanded}

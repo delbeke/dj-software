@@ -11,15 +11,15 @@
 # message = "note"     # or "cc"
 # channel = 1
 # number = 11
-# deck = 1             # omit for the crossfader, cue-mix, browse, fx,
-#                      # fx-depth, and fx-beats
+# deck = 1             # omit for the crossfader, cue-mix, browse,
+#                      # browse-press, fx, fx-depth, and fx-beats
 # action = "play"      # play, cue, headphone-cue, sync, master, loop-in,
 #                      # loop-out, loop-exit, tempo, crossfader, level,
 #                      # jog-touch, jog-ticks, shift, hot-cue, hot-cue-edit,
 #                      # eq, filter, cue-mix, beat-loop, beat-loop-exit,
 #                      # loop-roll, beat-jump, loop-halve, loop-double,
-#                      # browse, load, pad-mode, fx, fx-depth, fx-beats,
-#                      # fx-target
+#                      # browse, browse-press, load, pad-mode, fx,
+#                      # fx-depth, fx-beats, fx-target
 # sign = -1            # fx-beats: places to go, back negative
 # edge = "press"       # press, release, or change
 # invert = true        # Pioneer tempo: up on the fader is slower
@@ -437,13 +437,20 @@ fine = 44
 action = "cue-mix"
 
 # Browse knob, channel 7, CC 64. One click clockwise sends 1 and moves the
-# library list down one row; one click back sends 127 and moves it up. Pressing
-# the knob is note 65, and shift with the press is note 66. Neither is bound.
+# library list down one row; one click back sends 127 and moves it up.
 [[input]]
 message = "cc"
 channel = 7
 number = 64
 action = "browse"
+
+# Pressing the browse knob is note 65. It switches the knob between the tracks
+# and the pinned playlists. Shift with the press is note 66, not bound.
+[[input]]
+message = "note"
+channel = 7
+number = 65
+action = "browse-press"
 
 # LOAD above each deck, channel 7: note 70 for the left deck, 71 for the
 # right. The library's current row goes onto that deck.

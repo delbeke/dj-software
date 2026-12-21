@@ -101,6 +101,10 @@ pub(crate) fn attach(
                     panel.browse(clicks);
                     continue;
                 }
+                Output::BrowsePress => {
+                    panel.browse_press();
+                    continue;
+                }
                 Output::Load(deck) => {
                     panel.load(deck);
                     continue;

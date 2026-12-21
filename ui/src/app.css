@@ -478,7 +478,7 @@ button.status-box.open,
 }
 
 .tree-pane {
-  grid-template-rows: auto minmax(0, 1fr);
+  grid-template-rows: auto auto minmax(0, 1fr);
   background: #101217;
 }
 
@@ -581,6 +581,40 @@ button.status-box.open,
   -webkit-user-select: none;
 }
 
+/* Pinned playlists: a flat list above the tree that the browse knob can step
+   through. The tree's own lines are drawn the same way. */
+
+.pinned {
+  max-height: 40vh;
+  overflow: auto;
+  padding: 4px 0 6px;
+  border-bottom: 1px solid var(--divider);
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.pinned-head {
+  display: flex;
+  justify-content: space-between;
+  padding: 4px 8px 4px 26px;
+  color: var(--text-quiet);
+  font: 600 11px/1.15 Bahnschrift, "Arial Narrow", sans-serif;
+  text-transform: uppercase;
+}
+
+.pinned-head .knob-note {
+  color: var(--text);
+}
+
+.pinned .line {
+  padding-left: 22px;
+}
+
+.pinned .line.knob {
+  outline: 2px solid var(--text);
+  outline-offset: -2px;
+}
+
 /* Tree */
 
 .tree {
@@ -589,7 +623,8 @@ button.status-box.open,
   padding-bottom: 24px;
 }
 
-.tree .line {
+.tree .line,
+.pinned .line {
   display: flex;
   align-items: center;
   gap: 4px;
@@ -601,11 +636,13 @@ button.status-box.open,
   border-bottom: 2px solid transparent;
 }
 
-.tree .line:hover {
+.tree .line:hover,
+.pinned .line:hover {
   background: #181b22;
 }
 
-.tree .line.current {
+.tree .line.current,
+.pinned .line.current {
   background: #1c2433;
 }
 
@@ -614,15 +651,18 @@ button.status-box.open,
   outline-offset: -1px;
 }
 
-.tree .line.drop-into {
+.tree .line.drop-into,
+.pinned .line.drop-into {
   background: #24406b;
 }
 
-.tree .line.drop-before {
+.tree .line.drop-before,
+.pinned .line.drop-before {
   border-top-color: #5b8def;
 }
 
-.tree .line.drop-after {
+.tree .line.drop-after,
+.pinned .line.drop-after {
   border-bottom-color: #5b8def;
 }
 
@@ -636,17 +676,20 @@ button.status-box.open,
   font-size: 11px;
 }
 
-.tree .icon {
+.tree .icon,
+.pinned .icon {
   flex: 0 0 16px;
   color: #8b909a;
   text-align: center;
 }
 
-.tree .icon.smart {
+.tree .icon.smart,
+.pinned .icon.smart {
   color: #c9a2ff;
 }
 
-.tree .name {
+.tree .name,
+.pinned .name {
   flex: 1;
   min-width: 0;
   overflow: hidden;
@@ -658,7 +701,8 @@ button.status-box.open,
   color: inherit;
 }
 
-.tree .count {
+.tree .count,
+.pinned .count {
   color: #6b707a;
   font-size: 11px;
   font-variant-numeric: tabular-nums;

@@ -10,7 +10,9 @@ import type { MenuItem } from "./ContextMenu.svelte";
 import {
   DEFAULT_VISIBLE,
   nextUp,
+  pinnedNodes,
   playlistTargets,
+  stepPinned,
   rowKey,
   sameSource,
   sessionLabel,
@@ -100,6 +102,11 @@ export class Pane {
   renaming = $state<number | null>(null);
   /** Where files held over the window would land. */
   fileTarget = $state<number | "collection" | null>(null);
+  /**
+   * What the controller's browse knob steps through: the open list's tracks,
+   * or the pinned playlists. A press of the knob switches.
+   */
+  knob = $state<"tracks" | "pinned">("tracks");
 
   // --- What is on top of the pane ------------------------------------------
 
@@ -140,6 +147,9 @@ export class Pane {
   readonly chosenSum = $derived(totals(this.chosen));
   readonly genres = $derived([...new Set(this.rows.map((row) => row.genre).filter(Boolean))].sort());
   readonly targets = $derived(playlistTargets(this.nodes));
+  readonly pinned = $derived(pinnedNodes(this.nodes));
+  /** The knob is on the pinned list. With nothing pinned it is on the tracks. */
+  readonly knobOnPinned = $derived(this.knob === "pinned" && this.pinned.length > 0);
   readonly title = $derived.by(() => {
     const current = this.source;
     if (current.kind === "collection") return "Collection";
@@ -266,6 +276,33 @@ export class Pane {
       await tick();
       this.table?.reveal(this.cursor);
     }
+  }
+
+  /** The browse knob was pressed `times` times: switch between the tracks and the pinned list. */
+  browsePress(times: number) {
+    if (times % 2 === 0) return;
+    if (this.knobOnPinned) {
+      this.knob = "tracks";
+      return;
+    }
+    if (this.pinned.length === 0) {
+      this.knob = "tracks";
+      this.say("Nothing is pinned. Right-click a playlist and choose Pin.");
+      return;
+    }
+    this.knob = "pinned";
+  }
+
+  /** The browse knob turned: step through the tracks or the pinned playlists. */
+  browse(clicks: number) {
+    if (clicks === 0) return;
+    if (!this.knobOnPinned) {
+      this.table?.step(clicks, { shiftKey: false });
+      return;
+    }
+    const current = this.source.kind === "node" ? this.source.id : null;
+    const next = stepPinned(this.pinned, current, clicks);
+    if (next) this.open({ kind: "node", id: next.id });
   }
 
   /** Open or close a folder in the tree. Without `want` it switches. */

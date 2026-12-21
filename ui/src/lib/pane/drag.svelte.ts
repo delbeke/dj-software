@@ -13,13 +13,16 @@ import type { NodeView, Row, Source } from "./model";
 
 export type DragPayload =
   | { kind: "rows"; source: Source; rows: Row[]; canMove: boolean }
-  | { kind: "node"; node: NodeView };
+  | { kind: "node"; node: NodeView }
+  | { kind: "pin"; node: NodeView };
 
 export type DropTarget =
   | { kind: "list"; index: number }
   | { kind: "node"; id: number; place: "into" | "before" | "after" }
   | { kind: "collection" }
-  | { kind: "deck"; deck: number };
+  | { kind: "deck"; deck: number }
+  /** A place in the pinned list: before the line at `index`, or the end. */
+  | { kind: "pin"; index: number };
 
 export type DragHandlers = {
   resolve: (payload: DragPayload, element: Element | null, x: number, y: number, copy: boolean) => DropTarget | null;
