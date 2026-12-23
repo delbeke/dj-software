@@ -99,6 +99,7 @@ The wave is three bands, split where the deck EQ splits them, so a colour is the
 - The wave is data, and it is the one place red and orange do not mean a state: a red wave is a track with lows, not a warning. Everywhere else, the state rule holds.
 - The mids cover 75% of what is behind them and the highs 70%, so a band keeps showing where another lies over it.
 - The overview draws no peak. A column there covers hundreds of slices, and its loudest sample would be a solid bar.
+- While a deck waits to [start on the next cue](direction.md#start-on-next-cue), the zoomed wave of the master has a thick mint line along the bottom, 8% of its height, from the playhead to the cue that will start it. A cue outside the window takes the line to the right edge. It is the colour of that cue's mark, `#73f2b8`, at 30%, and it shortens as the cue comes near.
 - A picture analysed before the bands is drawn in the old grey-blue until the analyser measures it again.
 
 ## Rules for the deck boxes

@@ -96,6 +96,11 @@ pub trait State {
         false
     }
 
+    /// The deck waits to start on the master's next cue.
+    fn armed(&self, _deck: u8) -> bool {
+        false
+    }
+
     /// Beat sync, which is one state for both decks.
     fn sync(&self) -> SyncMode {
         SyncMode::Off

@@ -85,6 +85,10 @@ impl Engine {
             return;
         }
         self.pending_plays[deck] = None;
+        // The arm was for the track that was there.
+        if self.armed_deck() == Some(deck) {
+            self.clear_start_on_next_cue();
+        }
         if self.master == Some(deck) {
             self.sync.passed_over = None;
         }

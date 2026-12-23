@@ -126,6 +126,8 @@ enum Action {
     Sync,
     /// Make the deck the master.
     Master,
+    /// Wait to start on the master's next cue, or stop waiting.
+    StartOnNextCue,
     LoopIn,
     LoopOut,
     LoopExit,
@@ -508,6 +510,7 @@ impl Action {
             "cue" => Self::Cue,
             "sync" => Self::Sync,
             "master" => Self::Master,
+            "start-on-next-cue" => Self::StartOnNextCue,
             "loop-in" => Self::LoopIn,
             "loop-out" => Self::LoopOut,
             "loop-exit" => Self::LoopExit,
@@ -737,6 +740,11 @@ impl Session {
             Action::HotCueEdit => Command::ToggleCue(CueSlot::Hot(bind.slot)),
             Action::Sync => Command::Sync,
             Action::Master => Command::SetMaster,
+            Action::StartOnNextCue if now.armed(deck) => Command::ClearStartOnNextCue,
+            Action::StartOnNextCue if now.loaded(deck) && !now.playing(deck) => {
+                Command::ArmStartOnNextCue
+            }
+            Action::StartOnNextCue => return None,
             Action::LoopIn => Command::LoopIn,
             Action::LoopOut => Command::LoopOut,
             Action::LoopExit => Command::ClearLoop,
@@ -1772,6 +1780,8 @@ range = 0.08
     #[derive(Default)]
     struct Deckish {
         playing: bool,
+        loaded: bool,
+        armed: bool,
         tempo: Option<f64>,
         fx: bool,
         fx_depth: f64,
@@ -1789,6 +1799,12 @@ range = 0.08
         }
         fn tempo(&self, _deck: u8) -> f64 {
             self.tempo.unwrap_or(1.0)
+        }
+        fn loaded(&self, _deck: u8) -> bool {
+            self.loaded
+        }
+        fn armed(&self, _deck: u8) -> bool {
+            self.armed
         }
         fn fx(&self) -> bool {
             self.fx
@@ -1911,6 +1927,43 @@ range = 0.08
                 command: Command::SetEq(EqBand::High, 0.0)
             }]
         );
+    }
+
+    #[test]
+    fn flx4_shift_and_cue_arms_a_waiting_deck_and_drops_the_arm() {
+        let mut session = flx4();
+        let map = session.map().clone();
+        for deck in [0, 1] {
+            let mut press = |state: &Deckish| {
+                let sent = session.handle(note(deck, 72, 127), state);
+                assert!(session.handle(note(deck, 72, 0), state).is_empty());
+                sent
+            };
+            let only = |command| vec![Output::Deck { deck, command }];
+            let mut state = Deckish::default();
+            assert!(press(&state).is_empty(), "an empty deck");
+            state.loaded = true;
+            assert_eq!(press(&state), only(Command::ArmStartOnNextCue));
+            state.playing = true;
+            assert!(press(&state).is_empty(), "a playing deck");
+            state.playing = false;
+            state.armed = true;
+            assert_eq!(press(&state), only(Command::ClearStartOnNextCue));
+
+            // CUE is dark while PLAY is lit, and the other way round.
+            for blink in [true, false] {
+                let lit = |show| {
+                    let light = map
+                        .lights()
+                        .iter()
+                        .find(|light| light.deck == deck && light.show == show)
+                        .unwrap();
+                    light.value(&state, blink) > 0
+                };
+                assert_eq!(lit(Show::Play), blink);
+                assert_eq!(lit(Show::Cue), !blink);
+            }
+        }
     }
 
     #[test]
