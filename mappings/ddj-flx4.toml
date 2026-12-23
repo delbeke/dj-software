@@ -11,10 +11,10 @@
 # message = "note"     # or "cc"
 # channel = 1
 # number = 11
-# deck = 1             # omit for the crossfader, cue-mix, browse,
+# deck = 1             # omit for the crossfader, master-cue, cue-mix, browse,
 #                      # browse-press, fx, fx-depth, and fx-beats
-# action = "play"      # play, cue, headphone-cue, sync, master, loop-in,
-#                      # loop-out, loop-exit, tempo, crossfader, level,
+# action = "play"      # play, cue, headphone-cue, master-cue, sync, master,
+#                      # loop-in, loop-out, loop-exit, tempo, crossfader, level,
 #                      # jog-touch, jog-ticks, shift, hot-cue, hot-cue-edit,
 #                      # eq, filter, cue-mix, beat-loop, beat-loop-exit,
 #                      # loop-roll, beat-jump, loop-halve, loop-double,
@@ -426,6 +426,14 @@ number = 24
 fine = 56
 deck = 2
 action = "filter"
+
+# MASTER CUE, channel 7. Puts the master in the headphones, as far as the MIX
+# knob is turned to it. Shift sends note 120, which is not bound.
+[[input]]
+message = "note"
+channel = 7
+number = 99
+action = "master-cue"
 
 # Headphone MIX knob, channel 7, CC 12 and 44. Fully left is the cued decks
 # only, fully right is the master only.
@@ -1430,7 +1438,8 @@ action = "fx-depth"
 # channel = 1
 # number = 11
 # deck = 1
-# show = "play"   # play, cue, sync, headphone-cue, hot-cue (with slot),
+# show = "play"   # play, cue, sync, headphone-cue, master-cue, fx,
+#                 # hot-cue (with slot),
 #                 # beat-loop (with beats), pad-mode (with mode)
 #
 # PLAY is lit while playing and blinks while a loaded deck is paused. CUE is lit
@@ -1487,6 +1496,12 @@ channel = 2
 number = 84
 deck = 2
 show = "headphone-cue"
+
+# MASTER CUE is lit while the master is switched into the headphones.
+[[light]]
+channel = 7
+number = 99
+show = "master-cue"
 
 # A HOT CUE pad is lit while it holds a cue, with and without shift.
 

@@ -21,6 +21,8 @@ pub(crate) enum Show {
     /// same.
     Sync,
     HeadphoneCue,
+    /// The master is in the headphones. The light's deck is ignored.
+    MasterCue,
     /// The effect is on. The light's deck is ignored.
     Fx,
     /// The pad holds a hot cue. Slot from 0.
@@ -70,6 +72,7 @@ impl Light {
             },
             Show::Fx => state.fx(),
             Show::HeadphoneCue => state.headphone_cue(deck),
+            Show::MasterCue => state.master_cue(),
             Show::HotCue(slot) => state.hot_cue(deck, slot),
             Show::BeatLoop(beats) => state
                 .loop_beats(deck)
