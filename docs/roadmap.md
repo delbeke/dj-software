@@ -19,7 +19,7 @@ Tick an item when its commit is on `master`. A line that names the controller or
 11. [x] Screen
 12. [x] Mixer and the FLX4 outputs
 13. [x] Controls the engine already has
-14. [ ] Cues and loops the deck still lacks
+14. [x] Cues and loops the deck still lacks
 15. [ ] Catalogue follow-ups
 16. [ ] Loading and analysis that keep up with a real library
 17. [ ] The rest of the controller
@@ -29,7 +29,7 @@ Tick an item when its commit is on `master`. A line that names the controller or
 21. [ ] Key-lock stretcher
 22. [ ] Lighting OSC feed
 
-Blocks 1–13 are on `master`. Block 14 is next. The master cue puts the master sum on the headphones, so the mix can be heard while the later blocks are tried. A deck starts once the first chunk is published. The silence fade, the partial waveform, and sample-level zoom wait on block 16. The coloured waveform uses the crossover from block 12 and is drawn in block 20. The lighting feed is last. It only listens.
+Blocks 1–14 are on `master`. Block 15 is next. The master cue puts the master sum on the headphones, so the mix can be heard while the later blocks are tried. A deck starts once the first chunk is published. The silence fade, the partial waveform, and sample-level zoom wait on block 16. The coloured waveform uses the crossover from block 12 and is drawn in block 20. The lighting feed is last. It only listens.
 
 ## 1. Playback and the two-deck mix
 
@@ -189,9 +189,9 @@ The catalogue and the waveform already know a memory cue and a saved loop. The d
 - [x] Memory cues on the deck: set, clear, and jump, restored on load, and start-on-next-cue can count them
 - [x] The deck's loop is written back when playback stops. Loading leaves the loop stored
 - [x] The CUE button, CDJ style: paused away from the main cue it stores the playhead, paused on it a hold plays and the release returns and pauses, play during the hold keeps playing, and while playing it returns and pauses
-- [ ] The CUE hold checked on a plugged-in FLX4
+- [x] The CUE hold checked on a plugged-in FLX4
 - [x] A pad only jumps to its hot cue, playing or paused, and an empty pad does nothing. Shift and a pad sets an empty pad and clears a set one. The FLX4 sends shifted pads one channel up
-- [ ] Shift and a pad checked on a plugged-in FLX4
+- [x] Shift and a pad checked on a plugged-in FLX4
 - [x] A main cue or hot cue set within the cue snap of a grid beat is stored on that beat. Memory cues and restored cues stay exact
 - [x] A loaded deck waits on its main cue
 - [x] Auto cue: a track with no stored main cue gets one on its first sound, -60 dBFS by default. A first sound within the cue snap of a grid beat takes that beat. An untouched auto cue is not written back

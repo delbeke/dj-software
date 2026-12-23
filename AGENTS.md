@@ -50,7 +50,7 @@ When a file under a library root is played, the host copies the stored grid and 
 
 ## What is not built yet
 
-[docs/roadmap.md](docs/roadmap.md) is the order of work. Tick an item when its commit is on `master`, and add an item there when new work comes up. Do not start the next block unless asked. The DDJ-FLX4 map is in. The SQLite library is in. The screen is in. The mixer and the FLX4 outputs are in. The controls the engine already had are on the FLX4. The next block is the cues and loops the deck still lacks. The lighting OSC feed is last. The screen does not open the database or the sound card: the host serves the catalogue on localhost, loads a chosen file onto a deck, publishes that deck's position and speed, and takes the edits of the settings strip over the same socket. The screen does not draw a play button or a fake mixer.
+[docs/roadmap.md](docs/roadmap.md) is the order of work. Tick an item when its commit is on `master`, and add an item there when new work comes up. Do not start the next block unless asked. The DDJ-FLX4 map is in. The SQLite library is in. The screen is in. The mixer and the FLX4 outputs are in. The controls the engine already had are on the FLX4. The next block is the catalogue follow-ups. The lighting OSC feed is last. The screen does not open the database or the sound card: the host serves the catalogue on localhost, loads a chosen file onto a deck, publishes that deck's position and speed, and takes the edits of the settings strip over the same socket. The screen does not draw a play button or a fake mixer.
 
 ## Screen style
 
