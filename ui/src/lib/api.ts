@@ -217,11 +217,24 @@ export type Control =
   | { do: "mark"; deck: number; trackId: number; mark: MarkSlot; frame: number; endFrame: number | null; auto: boolean }
   | { do: "clearMark"; deck: number; trackId: number; mark: MarkSlot };
 
+/** The analyser's current run. After it, `done` equals `total` until the next one. */
+export type AnalysisLive = {
+  done: number;
+  total: number;
+  failed: number;
+  trackId: number | null;
+  title: string;
+  /** Null until enough tracks are timed. */
+  leftSeconds: number | null;
+};
+
 export type LiveMessage = {
   revision: number;
   decks: DeckLive[];
   /** Bumped by every catalogue change: an edit, a finished analysis, a play. */
   catalogue?: number;
+  /** Null before the first run. */
+  analysis?: AnalysisLive | null;
   /** Every browse-knob click since the host started, clockwise positive. */
   browse?: number;
   /** Every browse-knob press since the host started. */

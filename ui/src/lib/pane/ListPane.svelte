@@ -4,7 +4,7 @@
   import { tableKey } from "./keys";
   import { clock, nextSort, sourceKey } from "./model";
   import { plural, type Pane } from "./pane.svelte";
-  import { rate } from "./trackActions";
+  import { rate, stopAnalysis } from "./trackActions";
   import { openHeaderMenu, openTrackMenu } from "./trackMenu";
   import TrackTable from "./TrackTable.svelte";
 
@@ -70,6 +70,17 @@
       <span class="notice" class:error={pane.notice.error}>
         {pane.notice.text}
         {#if pane.notice.undo}<button type="button" onclick={() => void pane.undoLast()}>Undo</button>{/if}
+      </span>
+    {:else if pane.analysisLine}
+      <span class="analysing">
+        <span>{pane.analysisLine.count}</span>
+        {#if pane.analysisLine.title}<span class="now">· {pane.analysisLine.title}</span>{/if}
+        {#if pane.analysisLine.rest}<span>· {pane.analysisLine.rest}</span>{/if}
+        <button
+          type="button"
+          title="Finishes this track and drops the rest. What is missing is queued again when the host starts"
+          onclick={() => void stopAnalysis(pane)}>Cancel</button
+        >
       </span>
     {:else if pane.canMove && pane.sort != null && pane.shown.length > 1}
       <span class="hint">Sorted by a column. Click # to drag tracks into your own order.</span>

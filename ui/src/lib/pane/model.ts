@@ -2,7 +2,9 @@
 // and sorting, the next track in a set, and the footer totals. Components
 // call these. motion.test.ts runs the same way as the tests next to this.
 
-export type Analysis = "done" | "running" | "queued" | "needed";
+import type { AnalysisLive } from "../api";
+
+export type Analysis = "done" | "running" | "queued" | "failed" | "needed";
 
 export type Row = {
   id: number;
@@ -29,6 +31,8 @@ export type Row = {
   lastPlayedMs: number | null;
   addedMs: number | null;
   analysis: Analysis;
+  /** Why it failed. */
+  analysisNote?: string;
   missing: boolean;
 };
 
@@ -474,3 +478,51 @@ export const COLOURS: { name: string; value: string }[] = [
   { name: "Purple", value: "#8e4ec6" },
   { name: "Pink", value: "#d6409f" },
 ];
+
+export type AnalyseChoice = { label: string; again: boolean; rows: Row[] };
+
+/**
+ * What the menu offers for these tracks: only what does something. `again`
+ * measures everything anew. No rows means a line that cannot be chosen.
+ */
+export function analyseChoices(list: Row[]): AnalyseChoice[] {
+  const rows = list.filter((row, index) => !row.missing && list.findIndex((other) => other.id === row.id) === index);
+  const done = rows.filter((row) => row.analysis === "done");
+  // One that waits can still go to the front.
+  const todo = rows.filter((row) => row.analysis !== "done" && row.analysis !== "running");
+  if (!done.length && !todo.length) {
+    return [{ label: rows.length ? "Analysing…" : "Analyse", again: false, rows: [] }];
+  }
+  if (!todo.length) return [{ label: "Reanalyse", again: true, rows: done }];
+  if (!done.length) {
+    const waiting = todo.every((row) => row.analysis === "queued");
+    return [{ label: waiting ? "Analyse next" : "Analyse", again: false, rows: todo }];
+  }
+  return [
+    { label: `Analyse ${todo.length} missing`, again: false, rows: todo },
+    { label: `Reanalyse all ${rows.length}`, again: true, rows },
+  ];
+}
+
+/** `about 6 min left`, coarse on purpose: tracks differ in length. */
+export function timeLeft(seconds: number): string {
+  if (seconds < 60) return "less than a minute left";
+  const minutes = Math.round(seconds / 60);
+  if (minutes < 60) return `about ${minutes} min left`;
+  const hours = Math.floor(minutes / 60);
+  return minutes % 60 === 0 ? `about ${hours} h left` : `about ${hours} h ${minutes % 60} min left`;
+}
+
+/** The line under the list while the analyser works, and null when it does not. */
+export function analysisLine(run: AnalysisLive | null): { count: string; title: string; rest: string } | null {
+  if (!run || run.done >= run.total) return null;
+  const rest = [
+    run.leftSeconds == null ? "" : timeLeft(run.leftSeconds),
+    run.failed ? `${run.failed} failed` : "",
+  ];
+  return {
+    count: `Analysing ${run.done + 1} of ${run.total}`,
+    title: run.title,
+    rest: rest.filter(Boolean).join(" · "),
+  };
+}

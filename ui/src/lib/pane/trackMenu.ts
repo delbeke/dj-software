@@ -3,7 +3,7 @@
 
 import { readDetails, revealTrack } from "./client";
 import type { MenuItem } from "./ContextMenu.svelte";
-import { COLOURS, COLUMNS, rowKey, type ColumnId, type Row } from "./model";
+import { analyseChoices, COLOURS, COLUMNS, rowKey, type ColumnId, type Row } from "./model";
 import type { Pane } from "./pane.svelte";
 import {
   addTo,
@@ -106,8 +106,11 @@ async function rowItems(pane: Pane, list: Row[]): Promise<MenuItem[]> {
     { label: "Rating", items: ratingItems(pane, list) },
     { label: "Colour", items: colourItems(pane, list) },
     { separator: true },
-    { label: "Analyse", action: () => void analyse(pane, list, false) },
-    { label: "Analyse again from scratch", action: () => void analyse(pane, list, true) },
+    ...analyseChoices(list).map(({ label, again, rows }) => ({
+      label,
+      disabled: rows.length === 0,
+      action: () => void analyse(pane, rows, again),
+    })),
     { separator: true },
     {
       label: single ? "Edit track…" : `Edit ${list.length} tracks…`,

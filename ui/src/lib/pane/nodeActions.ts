@@ -117,7 +117,7 @@ export function remove(pane: Pane, node: NodeView) {
 export async function analyseAll(pane: Pane, node: NodeView, force: boolean) {
   await pane.act(async () => {
     const done = await analyseNode(node.id, force);
-    pane.say(force ? `Measuring ${plural(done.tracks, "track")} again` : `Analysing ${plural(done.tracks, "track")}`);
+    pane.say(force ? `Reanalysing ${plural(done.tracks, "track")}` : `Analysing what is missing in ${node.name}`);
   });
 }
 

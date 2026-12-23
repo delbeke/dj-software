@@ -1,6 +1,8 @@
 import {
   alsoFound,
   alsoLimit,
+  analyseChoices,
+  analysisLine,
   camelotOrder,
   folderHolds,
   moveKeys,
@@ -9,6 +11,7 @@ import {
   pinnedNodes,
   sortRows,
   stepPinned,
+  timeLeft,
   totals,
   visibleTree,
   type NodeView,
@@ -158,5 +161,22 @@ const also = alsoFound([row(1), row(2), row(3), row(4), row(5), row(6)], inList,
 same(also.rows.map((item) => item.id), [1, 3, 4]);
 same(also.more, true);
 same(alsoFound([row(1), row(2)], inList, 3), { rows: [row(1)], more: false });
+
+const run = { done: 13, total: 60, failed: 0, trackId: 1, title: "Tell Me Why", leftSeconds: 361 };
+same(analysisLine(run), { count: "Analysing 14 of 60", title: "Tell Me Why", rest: "about 6 min left" });
+same(analysisLine({ ...run, failed: 2, leftSeconds: null })?.rest, "2 failed");
+same(analysisLine({ ...run, done: 60 }), null, "a run that ended");
+same(analysisLine(null), null);
+same([59, 90, 3600, 5000].map(timeLeft), ["less than a minute left", "about 2 min left", "about 1 h left", "about 1 h 23 min left"]);
+
+const at = (id: number, analysis: Row["analysis"], missing = false): Row => ({ ...row(id), analysis, missing });
+const offered = (...list: Row[]) => analyseChoices(list).map((item) => `${item.label}: ${item.rows.map((one) => one.id)}`);
+same(offered(at(1, "done")), ["Reanalyse: 1"]);
+same(offered(at(1, "needed")), ["Analyse: 1"]);
+same(offered(at(1, "failed")), ["Analyse: 1"]);
+same(offered(at(1, "queued")), ["Analyse next: 1"]);
+same(offered(at(1, "running")), ["Analysing…: "]);
+same(offered(at(1, "needed", true)), ["Analyse: "], "a missing file cannot be measured");
+same(offered(at(1, "done"), at(2, "needed"), at(2, "needed"), at(3, "failed"), at(4, "done", true)), ["Analyse 2 missing: 2,3", "Reanalyse all 3: 1,2,3"]);
 
 console.log("model ok");

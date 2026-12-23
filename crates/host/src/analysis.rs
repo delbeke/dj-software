@@ -13,12 +13,13 @@
 //! grid back. The audio callback never enters here, and a deck still starts
 //! from the first published chunk.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
+use std::time::Instant;
 
 use dj_analyser::{
     encode_waveform, estimate_grid, estimate_key, measure_loudness, measure_waveform,
@@ -68,7 +69,7 @@ pub fn analyse(db: &Path) -> Result<Analysis, HostError> {
     }
     while let Some(id) = queue.pop() {
         report.add(apply(&mut library, id, true)?);
-        queue.finish(id);
+        queue.finish(id, Finished::Done);
     }
     println!(
         "grids {}, updated {}, unchanged {}, unmeasured {}, missing {}",
@@ -113,6 +114,21 @@ impl Stored {
     fn complete(&self) -> bool {
         self.grid && self.wave && self.key && self.loudness
     }
+
+    /// What a pass over the whole file did not find.
+    fn lacks(&self) -> Option<&'static str> {
+        if !self.grid {
+            Some("No steady beat was found")
+        } else if !self.loudness {
+            Some("It is too short or too quiet to measure the loudness")
+        } else if !self.key {
+            Some("No key was found")
+        } else if !self.wave {
+            Some("The picture could not be stored")
+        } else {
+            None
+        }
+    }
 }
 
 /// The front of the list is the next track. Loads sit in front of the batch,
@@ -125,8 +141,62 @@ pub(crate) struct AnalysisQueue {
     active: Option<i64>,
     /// Asked for again from the screen. These are measured from scratch,
     /// whatever is already stored.
-    forced: std::collections::HashSet<i64>,
+    forced: HashSet<i64>,
+    /// The track being measured was asked for again.
+    active_forced: bool,
+    /// Waiting because a deck took them. A cancel leaves these.
+    loads: HashSet<i64>,
+    /// Why a track is still not analysed after a pass. Not stored: the host
+    /// tries those again when it starts, and finds the reason again.
+    failed: HashMap<i64, Failure>,
+    run: Run,
 }
+
+/// One stretch of work, from the first track taken until nothing waits.
+#[derive(Debug, Default)]
+struct Run {
+    done: usize,
+    failed: usize,
+    /// Seconds spent on the tracks in `done`.
+    busy: f64,
+    /// The track being measured, once its name is known.
+    title: String,
+    since: Option<Instant>,
+}
+
+/// Why a track was not measured.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Failure {
+    pub reason: String,
+    /// The file itself could not be read, so nothing was measured. Otherwise
+    /// only a part is missing, and that part may be set by hand later.
+    pub unreadable: bool,
+}
+
+/// How a track left the worker.
+#[derive(Debug)]
+pub(crate) enum Finished {
+    /// Nothing to do, or no file. It does not count as work.
+    Skipped,
+    Done,
+    Failed(Failure),
+}
+
+/// Where the current run stands, for the line under the list. After the run
+/// `track_id` is absent and the counts stay until the next one.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Progress {
+    pub done: usize,
+    pub total: usize,
+    pub failed: usize,
+    pub track_id: Option<i64>,
+    pub title: String,
+    pub left_seconds: Option<f64>,
+}
+
+/// Fewer tracks than this say little about the time the rest takes.
+const TIMED_AFTER: usize = 2;
 
 impl AnalysisQueue {
     pub(crate) fn new() -> Self {
@@ -143,8 +213,6 @@ impl AnalysisQueue {
         }
     }
 
-    /// The deck just took `track_id`. It jumps ahead of the batch, and ahead
-    /// of a load that was already waiting.
     /// Measure these again from scratch, at the front, in this order. A
     /// later deck load still jumps ahead of them. A track already running
     /// is queued again, so the measure that counts starts after this ask.
@@ -158,9 +226,12 @@ impl AnalysisQueue {
 
     /// Whether the worker should ignore what is stored for this track.
     pub(crate) fn take_forced(&mut self, track_id: i64) -> bool {
-        self.forced.remove(&track_id)
+        self.active_forced = self.forced.remove(&track_id);
+        self.active_forced
     }
 
+    /// The deck just took `track_id`. It jumps ahead of the batch, and ahead
+    /// of a load that was already waiting.
     pub(crate) fn note_load(&mut self, track_id: i64) {
         if self.active == Some(track_id) {
             return;
@@ -171,14 +242,78 @@ impl AnalysisQueue {
 
     pub(crate) fn pop(&mut self) -> Option<i64> {
         let id = self.jobs.pop_front()?;
+        if self.run.since.is_none() {
+            self.run = Run::default();
+        }
+        self.run.since = Some(Instant::now());
+        self.run.title.clear();
         self.active = Some(id);
+        self.active_forced = false;
+        self.loads.remove(&id);
         Some(id)
     }
 
-    pub(crate) fn finish(&mut self, track_id: i64) {
-        if self.active == Some(track_id) {
-            self.active = None;
+    pub(crate) fn finish(&mut self, track_id: i64, how: Finished) {
+        if self.active != Some(track_id) {
+            return;
         }
+        self.active = None;
+        self.active_forced = false;
+        self.failed.remove(&track_id);
+        let spent = self.run.since.map_or(0.0, |since| since.elapsed().as_secs_f64());
+        if !matches!(how, Finished::Skipped) {
+            self.run.done += 1;
+            self.run.busy += spent;
+        }
+        if let Finished::Failed(failure) = how {
+            self.run.failed += 1;
+            self.failed.insert(track_id, failure);
+        }
+        if self.jobs.is_empty() {
+            self.run.since = None;
+        }
+    }
+
+    /// Drop what waits. The track being measured is finished, and a track on
+    /// a deck keeps its turn. Returns how many were dropped.
+    pub(crate) fn cancel(&mut self) -> usize {
+        let before = self.jobs.len();
+        let loads = &self.loads;
+        self.jobs.retain(|id| loads.contains(id));
+        let jobs = &self.jobs;
+        self.forced.retain(|id| jobs.contains(id));
+        if self.active.is_none() && self.jobs.is_empty() {
+            self.run.since = None;
+        }
+        before - self.jobs.len()
+    }
+
+    /// Nothing before the first run.
+    pub(crate) fn progress(&self) -> Option<Progress> {
+        let run = &self.run;
+        let waiting = self.jobs.len() + usize::from(self.active.is_some());
+        if run.since.is_none() && run.done == 0 {
+            return None;
+        }
+        // Between runs the counts are the last run's. A track that was only
+        // just queued belongs to the next.
+        let waiting = if run.since.is_some() { waiting } else { 0 };
+        let left_seconds = (waiting > 0 && run.done >= TIMED_AFTER).then(|| {
+            let each = run.busy / run.done as f64;
+            let spent = match self.active {
+                Some(_) => run.since.map_or(0.0, |since| since.elapsed().as_secs_f64()),
+                None => 0.0,
+            };
+            each * waiting as f64 - spent.min(each)
+        });
+        Some(Progress {
+            done: run.done,
+            total: run.done + waiting,
+            failed: run.failed,
+            track_id: self.active,
+            title: run.title.clone(),
+            left_seconds,
+        })
     }
 }
 
@@ -242,6 +377,9 @@ impl Batch {
             return;
         };
         queue.note_load(track_id);
+        if queue.active != Some(track_id) {
+            queue.loads.insert(track_id);
+        }
         self.inner.wake.notify_one();
     }
 
@@ -258,7 +396,8 @@ impl Batch {
     }
 
     /// Measure these again from scratch. The grid, key, loudness, and the
-    /// picture are all replaced. A key typed on the screen stays. Cues stay.
+    /// picture are all replaced. A grid set by hand and a key typed on the
+    /// screen stay. Cues stay.
     pub(crate) fn reanalyse(&self, ids: &[i64]) {
         let Ok(mut queue) = self.inner.queue.lock() else {
             return;
@@ -272,10 +411,26 @@ impl Batch {
         let Ok(queue) = self.inner.queue.lock() else {
             return crate::pane::AnalysisView::default();
         };
+        let mut forced = queue.forced.clone();
+        if queue.active_forced {
+            forced.extend(queue.active);
+        }
         crate::pane::AnalysisView {
             active: queue.active,
             queued: queue.jobs.iter().copied().collect(),
+            forced,
+            failed: queue.failed.clone(),
         }
+    }
+
+    /// For the live feed.
+    pub(crate) fn progress(&self) -> Option<Progress> {
+        self.inner.queue.lock().ok()?.progress()
+    }
+
+    /// Drop what waits, except a track on a deck.
+    pub(crate) fn cancel(&self) -> usize {
+        self.inner.queue.lock().map_or(0, |mut queue| queue.cancel())
     }
 
     /// New tracks, at the end of the batch.
@@ -308,13 +463,20 @@ fn run_batch(library: Arc<Mutex<Library>>, inner: Arc<Inner>) {
             .lock()
             .map(|mut queue| queue.take_forced(id))
             .unwrap_or(false);
-        match apply_shared(&library, id, forced) {
-            Err(err) => eprintln!("analyse: {err}"),
-            Ok(Outcome::Unchanged | Outcome::Missing) => {}
-            Ok(_) => crate::pane::catalogue_changed(),
-        }
+        let how = apply_shared(&library, &inner, id, forced).unwrap_or_else(|err| {
+            eprintln!("analyse: {err}");
+            Finished::Failed(Failure {
+                reason: err.to_string(),
+                unreadable: true,
+            })
+        });
+        let changed = !matches!(how, Finished::Skipped);
         if let Ok(mut queue) = inner.queue.lock() {
-            queue.finish(id);
+            queue.finish(id, how);
+        }
+        // After the queue let go of it, so a list read now has its new state.
+        if changed {
+            crate::pane::catalogue_changed();
         }
     }
 }
@@ -362,17 +524,44 @@ fn next_id(inner: &Inner) -> Option<i64> {
     }
 }
 
-fn apply_shared(library: &Mutex<Library>, id: i64, forced: bool) -> Result<Outcome, HostError> {
-    let ready = {
+fn apply_shared(
+    library: &Mutex<Library>,
+    inner: &Inner,
+    id: i64,
+    forced: bool,
+) -> Result<Finished, HostError> {
+    let (ready, title) = {
         let library = library.lock().map_err(|_| poisoned())?;
-        match read_job(&library, id, forced)? {
-            Job::Skip(outcome) => return Ok(outcome),
+        let ready = match read_job(&library, id, forced)? {
+            Job::Skip(_) => return Ok(Finished::Skipped),
             Job::Ready(ready) => ready,
-        }
+        };
+        let track = library.track(id).map_err(library_error)?;
+        (ready, track.map(|track| track.title).unwrap_or_default())
     };
+    if let Ok(mut queue) = inner.queue.lock() {
+        queue.run.title = if title.trim().is_empty() {
+            ready.relative_path.clone()
+        } else {
+            title
+        };
+    }
     let measured = measure(&ready)?;
+    if let Measured::Failed(message) = measured {
+        return Ok(Finished::Failed(Failure {
+            reason: message,
+            unreadable: true,
+        }));
+    }
     let mut library = library.lock().map_err(|_| poisoned())?;
-    write_job(&mut library, id, &ready, measured)
+    write_job(&mut library, id, &ready, measured)?;
+    Ok(match Stored::read(&library, id)?.lacks() {
+        Some(reason) => Finished::Failed(Failure {
+            reason: reason.into(),
+            unreadable: false,
+        }),
+        None => Finished::Done,
+    })
 }
 
 fn apply(library: &mut Library, id: i64, verbose: bool) -> Result<Outcome, HostError> {
@@ -546,7 +735,7 @@ fn write_job(
             )
             .map_err(library_error)?;
     }
-    // A grid set by hand while this track was being measured stays.
+    // A grid set by hand stays, also when the track is measured again.
     let by_hand = library.grid(id).map_err(library_error)?.is_some()
         && library.grid_analyser(id).map_err(library_error)?.is_none();
     if ready.stored.grid || by_hand {
@@ -627,11 +816,129 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    fn failure(reason: &str) -> Finished {
+        Finished::Failed(Failure {
+            reason: reason.into(),
+            unreadable: false,
+        })
+    }
+
+    #[test]
+    fn progress_counts_one_run_and_starts_again_with_the_next() {
+        let mut queue = AnalysisQueue::new();
+        assert_eq!(queue.progress(), None);
+        queue.enqueue_batch(&[1, 2, 3, 4]);
+        assert_eq!(queue.progress(), None, "nothing is taken yet");
+        let at = |queue: &AnalysisQueue| {
+            let now = queue.progress().unwrap();
+            (now.done, now.total, now.failed, now.track_id)
+        };
+
+        assert_eq!(queue.pop(), Some(1));
+        assert_eq!(at(&queue), (0, 4, 0, Some(1)));
+        assert_eq!(queue.progress().unwrap().left_seconds, None);
+        queue.finish(1, Finished::Done);
+        queue.pop();
+        // It had everything already, so it is not work.
+        queue.finish(2, Finished::Skipped);
+        queue.pop();
+        assert_eq!(at(&queue), (1, 3, 0, Some(3)));
+        queue.finish(3, failure("no beat"));
+        assert_eq!(queue.failed[&3].reason, "no beat");
+        queue.pop();
+        assert!(queue.progress().unwrap().left_seconds.unwrap() >= 0.0);
+        // A track that joins while it works makes the run longer.
+        queue.enqueue_batch(&[5]);
+        assert_eq!(at(&queue), (2, 4, 1, Some(4)));
+        queue.finish(4, Finished::Done);
+        queue.pop();
+        queue.finish(5, Finished::Done);
+        assert_eq!(at(&queue), (4, 4, 1, None), "the result stays");
+
+        queue.enqueue_batch(&[3]);
+        queue.pop();
+        assert_eq!(at(&queue), (0, 1, 0, Some(3)));
+        queue.finish(3, Finished::Done);
+        assert!(queue.failed.is_empty(), "a pass that works clears the reason");
+    }
+
+    #[test]
+    fn a_cancel_keeps_the_running_track_and_the_one_on_a_deck() {
+        let batch = Batch::idle();
+        batch.enqueue(&[1, 2, 3]);
+        assert_eq!(batch.inner.queue.lock().unwrap().pop(), Some(1));
+        batch.reanalyse(&[4, 5]);
+        batch.prioritize(3);
+        assert_eq!(batch.cancel(), 3);
+        let now = batch.progress().unwrap();
+        assert_eq!((now.done, now.total, now.track_id), (0, 2, Some(1)));
+        assert!(batch.view().forced.is_empty());
+        let mut queue = batch.inner.queue.lock().unwrap();
+        queue.finish(1, Finished::Done);
+        assert_eq!(queue.pop(), Some(3));
+        queue.finish(3, Finished::Done);
+        assert_eq!(queue.pop(), None);
+    }
+
+    #[test]
+    fn a_grid_set_by_hand_survives_a_new_measure() {
+        let (dir, mut library) = catalogue();
+        let id = import_clicks(&dir, &mut library, "a.wav", 6);
+        let mine = Grid::Fixed {
+            bpm: 93.0,
+            origin_frame: 7.0,
+        };
+        library.set_grid(id, &mine).unwrap();
+        let Job::Ready(ready) = read_job(&library, id, true).unwrap() else {
+            unreachable!()
+        };
+        let measured = measure(&ready).unwrap();
+        assert!(matches!(&measured, Measured::Audio { grid: Some(_), .. }));
+        write_job(&mut library, id, &ready, measured).unwrap();
+        assert_eq!(library.grid(id).unwrap(), Some(mine));
+        drop(library);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The worker itself: a good file, one that is not audio, and one without
+    /// a beat.
+    #[test]
+    fn the_worker_says_why_a_track_failed() {
+        let (dir, mut library) = catalogue();
+        let good = import_clicks(&dir, &mut library, "good.wav", 6);
+        let broken = import_clicks(&dir, &mut library, "broken.wav", 7);
+        let still = import_clicks(&dir, &mut library, "still.wav", 8);
+        std::fs::write(dir.join("broken.wav"), b"RIFF, but nothing else").unwrap();
+        let mut silent = click_wav(8);
+        silent[44..].fill(0);
+        std::fs::write(dir.join("still.wav"), silent).unwrap();
+
+        let batch = Batch::start(Arc::new(Mutex::new(library)));
+        let until = Instant::now() + std::time::Duration::from_secs(60);
+        let ended = loop {
+            if let Some(now) = batch.progress() {
+                if now.track_id.is_none() && now.done == 3 {
+                    break now;
+                }
+            }
+            assert!(Instant::now() < until, "{:?}", batch.progress());
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        };
+        batch.shutdown();
+        assert_eq!((ended.total, ended.failed), (3, 2));
+        let failed = batch.view().failed;
+        assert!(!failed.contains_key(&good));
+        assert!(failed[&broken].unreadable);
+        assert_eq!(failed[&still].reason, "No steady beat was found");
+        drop(batch);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     fn drain(library: &mut Library, queue: &mut AnalysisQueue) -> Vec<i64> {
         let mut order = Vec::new();
         while let Some(id) = queue.pop() {
             let outcome = apply(library, id, false).unwrap();
-            queue.finish(id);
+            queue.finish(id, Finished::Done);
             if matches!(outcome, Outcome::Grid) {
                 order.push(id);
             }

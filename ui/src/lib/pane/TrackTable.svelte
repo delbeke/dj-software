@@ -377,6 +377,8 @@
                     <span class="badge missing" title="The file is missing">!</span>
                   {:else if row.analysis === "running"}
                     <span class="badge busy" title="Analysing">◌</span>
+                  {:else if row.analysis === "failed"}
+                    <span class="badge failed" title="Not analysed: {row.analysisNote}">!</span>
                   {:else if row.analysis !== "done"}
                     <span class="badge waiting" title={row.analysis === "queued" ? "Waiting for analysis" : "Not analysed"}>·</span>
                   {/if}
