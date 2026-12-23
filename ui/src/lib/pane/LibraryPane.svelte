@@ -16,6 +16,7 @@
   let {
     onDecks,
     catalogue,
+    refuses,
     onload,
     onconnection,
   }: {
@@ -23,6 +24,8 @@
     onDecks: (number | null)[];
     /** The live feed's catalogue counter. A change means read again. */
     catalogue: number;
+    /** The deck plays and the load lock is on. */
+    refuses: (deck: number) => boolean;
     onload: (deck: number, row: Row) => void;
     onconnection: (up: boolean) => void;
   } = $props();
@@ -30,6 +33,7 @@
   const pane = new Pane({
     onDecks: () => onDecks,
     catalogue: () => catalogue,
+    refuses: (deck) => refuses(deck),
     load: (deck, row) => onload(deck, row),
     connection: (up) => onconnection(up),
   });

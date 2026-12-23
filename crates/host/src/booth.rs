@@ -75,6 +75,8 @@ pub struct Stage {
     /// The deck that leads the mix. [`NO_MASTER`] until one plays.
     master: AtomicU8,
     quantize: AtomicU32,
+    /// A deck that plays refuses another track.
+    load_lock: AtomicBool,
     /// What the controller reads back, and the browse and load counts it writes.
     panel: Arc<Panel>,
     /// The cues each deck holds now, for the screen. The write-back has its
@@ -109,6 +111,7 @@ impl Stage {
             flags: std::array::from_fn(|_| AtomicU8::new(0)),
             master: AtomicU8::new(NO_MASTER),
             quantize: AtomicU32::new(pack_quantize(Quantize::default())),
+            load_lock: AtomicBool::new(true),
             panel: Arc::new(Panel::default()),
             cues: std::array::from_fn(|_| CueMirror::new()),
         })
@@ -299,6 +302,7 @@ impl Stage {
                 key_lock: flags & 1 != 0,
                 gliding: flags & 2 != 0,
                 fader: self.panel.tempo_fader(index as u8),
+                fader_down: self.fader_down(index as u8),
             });
         }
         LiveState {
@@ -315,6 +319,7 @@ impl Stage {
             },
             fx: self.panel.fx_state(),
             crossfader: self.panel.crossfader_on(),
+            load_lock: self.load_lock(),
             tempo_range: self.panel.range(),
             quantize: crate::desk::snap_of(unpack_quantize(self.quantize.load(Ordering::Relaxed))),
         }
@@ -332,6 +337,25 @@ impl Stage {
 
     pub fn gain(&self, deck: u8) -> f64 {
         State::gain(&*self.panel, deck)
+    }
+
+    /// The channel fader is closed. What is left of the deck on the main
+    /// output is below hearing.
+    pub fn fader_down(&self, deck: u8) -> bool {
+        self.gain(deck) <= FADER_DOWN
+    }
+
+    pub fn set_load_lock(&self, on: bool) {
+        self.load_lock.store(on, Ordering::Relaxed);
+    }
+
+    pub fn load_lock(&self) -> bool {
+        self.load_lock.load(Ordering::Relaxed)
+    }
+
+    /// The deck plays and the load lock is on, so it keeps its track.
+    pub fn refuses_load(&self, deck: u8) -> bool {
+        self.load_lock() && self.playing(deck)
     }
 
     /// Where the crossfader is in the mix: the centre while it is switched off.
@@ -703,6 +727,10 @@ impl Output {
         self.errors.load(Ordering::Relaxed)
     }
 }
+
+/// A channel fader at or below this gain, -46 dB, is down. A fader at the end
+/// of its travel does not always report a clean zero.
+const FADER_DOWN: f64 = 0.005;
 
 struct Opened {
     device: cpal::Device,

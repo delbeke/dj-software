@@ -150,6 +150,9 @@ The window follows the deck. It loads a track and listens for position and speed
 - [x] The window says when the host is not running, and reconnects
 - [x] BPM, key, time left, and pitch are status boxes: the ground turns orange or red when the incoming deck does not fit the other, and the last seconds blink ([style.md](style.md))
 - [x] The settings strip between the decks and the library edits the grid and the marks, glides the tempo to the fader or to zero, and holds quantize, the fader range, key lock, and master ([direction.md](direction.md#settings-strip))
+- [x] A deck that plays refuses another track. The settings strip switches that off, and `deck.load_lock` sets how it starts
+- [x] A click on the overview moves the playhead while the channel fader is down. With the fader up the pointer is a forbidden sign
+- [x] The load lock and the click on the overview checked with the FLX4
 - [x] The settings strip checked with the FLX4: the fader box against the real fader, an edit while a deck plays, and the fader range
 
 ## 12. Mixer and the FLX4 outputs

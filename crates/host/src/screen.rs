@@ -95,6 +95,7 @@ pub fn serve(options: &ScreenOptions) -> Result<(), HostError> {
         Library::open(&options.db).map_err(library_error)?,
     ));
     let stage = Stage::new();
+    stage.set_load_lock(config.deck.load_lock);
     let (mut producer, consumer) = RingBuffer::<Directed>::new(1024);
     // Queued before any load, so every hot cue set on the hardware sees it.
     let _ = producer.push(Directed {
@@ -485,6 +486,11 @@ fn load_deck(library: &Mutex<Library>, gate: &Gate, request: &str, body: &[u8]) 
             origin,
         );
     };
+    // Before anything is touched, so a refused load leaves the deck as it was.
+    // A deck started after this still takes the track: the load came first.
+    if gate.stage.refuses_load(deck as u8) {
+        return cors(Reply::text(423, "Locked", "the deck is playing"), origin);
+    }
     // Before the lookup: the same track may be coming back.
     write_back(gate, deck, asked.track_id);
     let looked = match lookup(library, asked.track_id) {
@@ -2329,6 +2335,44 @@ mod tests {
             }
         }
         assert!(moved, "the playhead did not move");
+
+        // A deck that plays keeps its track, until the lock is switched off.
+        // The fader is up at the start, so the screen cannot move the playhead.
+        let refused = post(address, id, "http://127.0.0.1:5173");
+        assert!(refused.starts_with("HTTP/1.1 423"), "{refused}");
+        assert!(stage.playing(0), "a refused load stopped the deck");
+        let mut until = |ready: &dyn Fn(&serde_json::Value) -> bool| {
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while Instant::now() < deadline {
+                let value = serde_json::from_slice(&read_frame(&mut live)).unwrap();
+                if ready(&value) {
+                    return Some(value);
+                }
+            }
+            None
+        };
+        let first = until(&|_| true).unwrap();
+        assert_eq!(first["loadLock"], true);
+        assert_eq!(first["decks"][0]["faderDown"], false);
+        let push = |command| producer.lock().unwrap().push(Directed { deck: 0, command }).unwrap();
+        let seek = |track: i64, frame: f64| {
+            desk.hear(&format!(r#"{{"do":"seek","deck":0,"trackId":{track},"frame":{frame}}}"#));
+        };
+        push(Command::Pause);
+        until(&|value| value["decks"][0]["playing"] == false).expect("a paused deck");
+        seek(id, 30_000.0);
+        push(Command::SetGain(0.0));
+        let down = until(&|value| value["decks"][0]["faderDown"] == true).expect("a closed fader");
+        assert_ne!(down["decks"][0]["position"], 30_000.0, "a seek with the fader up");
+        seek(id + 1, 31_000.0);
+        seek(id, 20_000.0);
+        until(&|value| value["decks"][0]["position"] == 20_000.0).expect("a seek with the fader down");
+
+        push(Command::Play);
+        until(&|value| value["decks"][0]["playing"] == true).expect("a playing deck");
+        desk.hear(r#"{"do":"loadLock","on":false}"#);
+        let taken = post(address, id, "http://127.0.0.1:5173");
+        assert!(taken.starts_with("HTTP/1.1 200"), "{taken}");
 
         stop.store(true, Ordering::Release);
         let _ = pumping.join();

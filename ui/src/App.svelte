@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { loadDeck, loadTrack, readTrackView, watchDecks, type Control, type DeckLive, type LiveMessage, type LoadedTrack } from "./lib/api";
+  import { DeckPlaying, loadDeck, loadTrack, readTrackView, watchDecks, type Control, type DeckLive, type DeskState, type LiveMessage, type LoadedTrack } from "./lib/api";
   import Deck from "./lib/Deck.svelte";
   import type { Row } from "./lib/pane/model";
   import LibraryPane from "./lib/pane/LibraryPane.svelte";
@@ -59,7 +59,7 @@
     };
   }
 
-  let desk = $state.raw<Pick<LiveMessage, "tempoRange" | "quantize" | "master" | "sync" | "fx" | "crossfader">>({});
+  let desk = $state.raw<DeskState>({});
   let send: (message: Control) => void = () => {};
   const strip = new Strip(
     () => decks,
@@ -109,9 +109,9 @@
       if (shown[deck] !== row.id) return;
       decks = decks.map((current, index) => (index === deck ? loaded : current));
       notice = "";
-    } catch {
+    } catch (error) {
       if (shown[deck] !== row.id) return;
-      notice = "That track could not be loaded.";
+      notice = error instanceof DeckPlaying ? `Deck ${deck + 1} is playing and keeps its track.` : "That track could not be loaded.";
       shown[deck] = decks[deck]?.view.id ?? null;
     }
   }
@@ -177,7 +177,7 @@
         const next = message.decks.slice(0, 2).map((deck) => ({ ...deck, receivedAt: now }));
         while (next.length < 2) next.push(blank());
         live = next as [(typeof live)[0], (typeof live)[0]];
-        desk = { tempoRange: message.tempoRange, quantize: message.quantize, master: message.master, sync: message.sync, fx: message.fx, crossfader: message.crossfader };
+        desk = { tempoRange: message.tempoRange, quantize: message.quantize, master: message.master, sync: message.sync, fx: message.fx, crossfader: message.crossfader, loadLock: message.loadLock };
         strip.settle(now);
       },
       (open) => {
@@ -208,6 +208,7 @@
     bind:this={pane}
     {onDecks}
     {catalogue}
+    refuses={(deck) => (desk.loadLock ?? false) && live[deck].playing}
     onload={(deck, row) => void assign(deck, row)}
     onconnection={(up) => (hostDown = !up)}
   />

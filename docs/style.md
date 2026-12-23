@@ -61,7 +61,7 @@ What it is for is in [direction.md](direction.md#settings-strip). It is drawn by
 - The left 200 px names the subject, and in General the effect's box sits beside the word. It is always `idle`: the note says `On` or `Off`, and the fill is the depth while it is on. It is there because the right end belongs to the fader boxes.
 - The name is in line with the deck facts and with the track's colour bar. The rest is keys and boxes.
 - One row, no scrolling and no second row, also at the minimum window of 960 px. When a subject does not fit, take a key out. A larger step is Shift or a drag on the wave, not another key.
-- With nothing wrong, General shows no fader box. It appears at the right end when a fader is out of line, so nothing else moves. With both boxes out in a narrow window, the crossfader key gives up its place until one is back in line.
+- With nothing wrong, General shows no fader box. It appears at the right end when a fader is out of line, so nothing else moves. In a narrow window the load lock key gives up its place while a box is out, and with both out the crossfader key does too.
 - Undo and Close are always at the right end.
 - The fader box is `warn` when the hardware fader is too far from the deck's tempo for soft takeover to catch. The large value is how far to move it, with a drawn arrow for the way: `↓1.59`. The fader's own value is the small note. In line, the arrow is gone.
 
@@ -100,6 +100,7 @@ The wave is three bands, split where the deck EQ splits them, so a colour is the
 - The mids cover 75% of what is behind them and the highs 70%, so a band keeps showing where another lies over it.
 - The overview draws no peak. A column there covers hundreds of slices, and its loudest sample would be a solid bar.
 - While a deck waits to [start on the next cue](direction.md#start-on-next-cue), the zoomed wave of the master has a thick mint line along the bottom, 8% of its height, from the playhead to the cue that will start it. A cue outside the window takes the line to the right edge. It is the colour of that cue's mark, `#73f2b8`, at 30%, and it shortens as the cue comes near.
+- The pointer over the overview is a hand where a click does something: on a cue's head, or anywhere while the channel fader is down. With the fader up it is the forbidden sign.
 - A picture analysed before the bands is drawn in the old grey-blue until the analyser measures it again.
 
 ## Rules for the deck boxes

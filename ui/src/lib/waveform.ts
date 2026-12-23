@@ -1,5 +1,5 @@
 import type { CueMark, DeckLive, LoopMark } from "./api";
-import { FLAG_FONT, glsl, layered, layoutTags, MARK, paintTags, type Rgb, tagAt } from "./marks.ts";
+import { FLAG_FONT, glsl, headAt, layered, layoutTags, MARK, paintTags, type Rgb, tagAt } from "./marks.ts";
 
 export type Wave = {
   peaks: Uint8Array;
@@ -573,9 +573,10 @@ export function attachWaveform(
     view(): View {
       return { origin: viewOrigin, span: viewSpan };
     },
-    /** The mark under `x`, in CSS pixels from the left. */
-    markAt(x: number): CueMark | null {
-      const tag = tagAt(visibleTags(canvas.clientWidth), x);
+    /** The mark under `x`, in CSS pixels from the left. With `y`, only its head counts. */
+    markAt(x: number, y: number | null = null): CueMark | null {
+      const tags = visibleTags(canvas.clientWidth);
+      const tag = y == null ? tagAt(tags, x) : headAt(tags, x, y, canvas.clientHeight);
       return tag ? (current.cues.find((cue) => cue.kind === tag.kind && cue.slot === tag.slot) ?? null) : null;
     },
     /** The deck's own loop. Drawn over the stored loops of the track. */

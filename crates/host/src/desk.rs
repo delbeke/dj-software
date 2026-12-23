@@ -89,6 +89,16 @@ impl Desk {
                 }
             }
             Control::Crossfader { on } => self.send(0, Command::SetCrossfaderOn(on)),
+            Control::LoadLock { on } => self.stage.set_load_lock(on),
+            Control::Seek {
+                deck,
+                track_id,
+                frame,
+            } => {
+                if frame.is_finite() && self.holds(deck, track_id) && self.stage.fader_down(deck) {
+                    self.send(deck, Command::SeekFrames(frame));
+                }
+            }
             Control::KeyLock { deck, on } => self.send(deck, Command::SetKeyLock(on)),
             Control::Master { deck } => {
                 // A deck past the last one would clear the master.

@@ -55,7 +55,8 @@ function resolveRows(
 ): DropTarget | null {
   const deck = element?.closest<HTMLElement>("[data-deck]");
   if (deck && payload.rows.length === 1 && !payload.rows[0].missing) {
-    return { kind: "deck", deck: Number(deck.dataset.deck) };
+    const index = Number(deck.dataset.deck);
+    return { kind: "deck", deck: index, refused: pane.host.refuses(index) };
   }
   const from = payload.source;
   const over = nodeFrom(pane, element);
