@@ -1,5 +1,5 @@
 import {
-  beatsName, faderGap, moment, moved, nextRange, outOfLine, place, sameMark, settled, signed, tappedBpm, typedBpm,
+  beatsName, faderGap, limiterBox, moment, moved, nextRange, outOfLine, place, sameMark, settled, signed, tappedBpm, typedBpm,
 } from "./strip.ts";
 
 function check(name: string, ok: boolean) {
@@ -35,5 +35,7 @@ check("taps give the recorded tempo", Math.abs(tappedBpm([0, 500, 1_000, 1_500],
 check("typed", typedBpm(" 127,98 ") === 127.98 && typedBpm("") === null && typedBpm("12") === null && typedBpm("x") === null);
 
 check("effect lengths", beatsName(0.0625) === "1/16" && beatsName(0.75) === "3/4" && beatsName(16) === "16");
+
+check("the limiter's box is orange, then green for five seconds, then fades", [0, 999, 1_000, 5_999, 6_000, 6_199, 6_200, Infinity].map(limiterBox).join() === "warn,warn,good,good,leaving,leaving,,");
 
 console.log("strip ok");

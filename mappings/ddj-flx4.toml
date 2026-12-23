@@ -16,7 +16,7 @@
 # action = "play"      # play, cue, start-on-next-cue, headphone-cue,
 #                      # master-cue, sync, master, loop-in, loop-out, loop-exit, tempo, crossfader, level,
 #                      # jog-touch, jog-ticks, shift, hot-cue, hot-cue-edit,
-#                      # eq, filter, cue-mix, beat-loop, beat-loop-exit,
+#                      # eq, trim, filter, cue-mix, beat-loop, beat-loop-exit,
 #                      # loop-roll, beat-jump, loop-halve, loop-double,
 #                      # browse, browse-press, load, pad-mode, fx,
 #                      # fx-depth, fx-beats, fx-target
@@ -348,6 +348,24 @@ channel = 2
 number = 84
 deck = 2
 action = "headphone-cue"
+
+# TRIM, the top knob of each channel, CC 4 and 36. 12 o'clock leaves the deck
+# at its auto gain, fully right is +9 dB, and fully left is silence.
+[[input]]
+message = "cc"
+channel = 1
+number = 4
+fine = 36
+deck = 1
+action = "trim"
+
+[[input]]
+message = "cc"
+channel = 2
+number = 4
+fine = 36
+deck = 2
+action = "trim"
 
 # EQ. Each knob sends a coarse and a fine CC on its deck's channel. Fully
 # left is 0 and 0, fully right 127 and 127, and 12 o'clock is 64 and 0, which
@@ -1456,7 +1474,7 @@ action = "fx-depth"
 # number = 11
 # deck = 1
 # show = "play"   # play, cue, sync, headphone-cue, master-cue, fx,
-#                 # hot-cue (with slot),
+#                 # level, hot-cue (with slot),
 #                 # beat-loop (with beats), pad-mode (with mode)
 #
 # PLAY is lit while playing and blinks while a loaded deck is paused. CUE is lit
@@ -2086,6 +2104,21 @@ number = 111
 deck = 2
 show = "pad-mode"
 mode = "key-shift"
+
+# The channel level meters. They take a control change instead of a note, CC 2
+# on the deck's channel, from 0 dark to 127 full. They show the deck before its
+# channel fader, with TRIM and EQ in it, so a track can be set right first.
+[[light]]
+channel = 1
+number = 2
+deck = 1
+show = "level"
+
+[[light]]
+channel = 2
+number = 2
+deck = 2
+show = "level"
 
 # BEAT FX ON/OFF, lit while the effect is on. One light, sent on both channels
 # the button uses.

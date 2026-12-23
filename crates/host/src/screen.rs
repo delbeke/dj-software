@@ -58,6 +58,8 @@ struct Gate {
     /// `deck.cue_snap_ms` in seconds. A first sound this close to a beat is
     /// that beat: the onset and the beat the analyser placed are one hit.
     cue_snap: f64,
+    /// The loudness auto gain aims for, in LUFS.
+    loudness: f64,
 }
 
 /// Two connections to the same file. Edits, loads, and the analyser use the
@@ -109,6 +111,10 @@ pub fn serve(options: &ScreenOptions) -> Result<(), HostError> {
     let _ = producer.push(Directed {
         deck: 0,
         command: Command::SetCrossfaderOn(config.mixer.crossfader),
+    });
+    let _ = producer.push(Directed {
+        deck: 0,
+        command: Command::SetAutoGainOn(config.mixer.auto_gain),
     });
     let stop = Arc::new(AtomicBool::new(false));
     let map = controller_map();
@@ -172,6 +178,7 @@ pub fn serve(options: &ScreenOptions) -> Result<(), HostError> {
                     batch: batch.clone(),
                     auto_cue: config.deck.auto_cue_level(),
                     cue_snap: config.deck.cue_snap_seconds(),
+                    loudness: config.mixer.auto_gain_lufs,
                 };
                 thread::spawn(move || session(stream, catalogue, Some(gate)));
             }
@@ -536,6 +543,7 @@ fn load_deck(library: &Mutex<Library>, gate: &Gate, request: &str, body: &[u8]) 
             track_id: asked.track_id,
             audio,
             grid: looked.grid,
+            gain: crate::gain::auto_gain(looked.loudness, gate.loudness),
             main: looked.main.or(auto_cue),
             hot: looked.hot,
             memory: looked.memory,
@@ -692,6 +700,8 @@ fn deck_index(path: &str) -> Option<usize> {
 struct LookedUp {
     path: PathBuf,
     grid: Option<dj_engine::BeatGrid>,
+    /// LUFS and sample peak, once the track is analysed.
+    loudness: Option<(f64, f64)>,
     main: Option<f64>,
     hot: [Option<Pad>; 8],
     memory: [Option<f64>; dj_engine::MEMORY_CUES],
@@ -719,6 +729,9 @@ fn lookup(library: &Mutex<Library>, track_id: i64) -> Result<LookedUp, Reply> {
     let grid = library
         .grid(track_id)
         .map_err(|err| Reply::text(500, "Internal Server Error", &err.to_string()))?;
+    let loudness = library
+        .loudness(track_id)
+        .map_err(|err| Reply::text(500, "Internal Server Error", &err.to_string()))?;
     let cues = library
         .cues(track_id)
         .map_err(|err| Reply::text(500, "Internal Server Error", &err.to_string()))?;
@@ -742,6 +755,7 @@ fn lookup(library: &Mutex<Library>, track_id: i64) -> Result<LookedUp, Reply> {
     Ok(LookedUp {
         path,
         grid: grid.as_ref().and_then(engine_grid),
+        loudness,
         main,
         hot,
         memory,
@@ -766,6 +780,7 @@ fn prepare(
             track_id,
             audio,
             grid: looked.grid,
+            gain: 1.0,
             main: looked.main,
             hot: looked.hot,
             memory: looked.memory,
@@ -2198,6 +2213,7 @@ mod tests {
                 batch: Batch::idle(),
                 auto_cue: None,
                 cue_snap: 0.0,
+                loudness: -11.0,
             };
             let stop = Arc::clone(&stop);
             thread::spawn(move || {

@@ -22,7 +22,7 @@ Names and prose are not boxed: titles, artists, menus, dialogs, messages. They s
 | State | Meaning | Background | Text |
 |---|---|---|---|
 | `idle` | A fact, nothing to do | `#143540` | `#c3f1f0` |
-| `good` | Fits the other deck | `#23786f` | `#eafffa` |
+| `good` | Fits the other deck, or a warning that is over | `#23786f` | `#eafffa` |
 | `warn` | Off, and it can be fixed or there is still time | `#ff9d1c` | `#1c0f00` |
 | `alarm` | Wrong, or about to go wrong | `#ff3a26` | `#1d0200` |
 | `none` | No data: not analysed, or no track | `#143540` hatching, 2 px in every 7 | `#2d6270` |
@@ -61,8 +61,9 @@ What it is for is in [direction.md](direction.md#settings-strip). It is drawn by
 - The left 200 px names the subject, and in General the effect's box sits beside the word. It is always `idle`: the note says `On` or `Off`, and the fill is the depth while it is on. It is there because the right end belongs to the fader boxes.
 - The name is in line with the deck facts and with the track's colour bar. The rest is keys and boxes.
 - One row, no scrolling and no second row, also at the minimum window of 960 px. When a subject does not fit, take a key out. A larger step is Shift or a drag on the wave, not another key.
-- With nothing wrong, General shows no fader box. It appears at the right end when a fader is out of line, so nothing else moves. In a narrow window the load lock key gives up its place while a box is out, and with both out the crossfader key does too.
+- With nothing wrong, General shows no fader box. It appears at the right end when a fader is out of line, so nothing else moves. The limiter's box comes up there too. In a narrow window the keys give up their place for these boxes: load lock and auto gain first, then the crossfader, then key lock.
 - Undo and Close are always at the right end.
+- The limiter box is `warn` while the limiter takes 3 dB or more off the mix, for at least a second. Then it is `good` for five seconds, and fades out in 200 ms. A new peak turns it back to `warn`. The value is how much it takes off now, `↓3.4`. The note is `dB`, and `OK` while it is green.
 - The fader box is `warn` when the hardware fader is too far from the deck's tempo for soft takeover to catch. The large value is how far to move it, with a drawn arrow for the way: `↓1.59`. The fader's own value is the small note. In line, the arrow is gone.
 
 ## Type

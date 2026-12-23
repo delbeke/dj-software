@@ -354,20 +354,55 @@ button.status-box.open,
   font: 600 20px Bahnschrift, sans-serif;
 }
 
-.strip .lock {
+/* The wrapper is only there to fade. The time is LIMIT_FADE_MS in strip.ts. */
+.strip .limiter {
   display: flex;
+  transition: opacity 200ms linear;
 }
 
-/* A fader box needs the room of the load lock key, and two of them also that
- * of the crossfader key. */
-@container (max-width: 1110px) {
-  .strip .lock.yields {
+.strip .limiter.leaving {
+  opacity: 0;
+}
+
+.strip .lock {
+  display: flex;
+  gap: 2px;
+}
+
+/* The boxes at the right end need room, and more of them need more. The keys
+ * that can wait give it up in turn. Each width is where the row stops fitting. */
+@container (max-width: 1215px) {
+  .strip [data-boxes="1"] .lock {
     display: none;
   }
 }
 
-@container (max-width: 1030px) {
-  .strip .yields {
+@container (max-width: 1312px) {
+  .strip [data-boxes="2"] .lock {
+    display: none;
+  }
+}
+
+@container (max-width: 1410px) {
+  .strip [data-boxes="3"] .lock {
+    display: none;
+  }
+}
+
+@container (max-width: 1040px) {
+  .strip [data-boxes="2"] .xfader {
+    display: none;
+  }
+}
+
+@container (max-width: 1282px) {
+  .strip [data-boxes="3"] .xfader {
+    display: none;
+  }
+}
+
+@container (max-width: 1202px) {
+  .strip [data-boxes="3"] .keylock {
     display: none;
   }
 }

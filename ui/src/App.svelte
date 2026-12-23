@@ -177,7 +177,7 @@
         const next = message.decks.slice(0, 2).map((deck) => ({ ...deck, receivedAt: now }));
         while (next.length < 2) next.push(blank());
         live = next as [(typeof live)[0], (typeof live)[0]];
-        desk = { tempoRange: message.tempoRange, quantize: message.quantize, master: message.master, sync: message.sync, fx: message.fx, crossfader: message.crossfader, loadLock: message.loadLock };
+        desk = { tempoRange: message.tempoRange, quantize: message.quantize, master: message.master, sync: message.sync, fx: message.fx, crossfader: message.crossfader, loadLock: message.loadLock, autoGain: message.autoGain, limitDb: message.limitDb };
         strip.settle(now);
       },
       (open) => {

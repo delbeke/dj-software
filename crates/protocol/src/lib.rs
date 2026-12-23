@@ -104,6 +104,8 @@ pub struct CuePoint {
 /// `off`, `semi`, or `on` for both decks.
 /// `crossfader` is whether the crossfader is in the mix, not where it stands.
 /// `load_lock` is whether a deck that plays refuses another track.
+/// `auto_gain` is whether tracks are brought to one loudness. `limit_db` is how
+/// far the limiter turns the main output down, falling back over a second.
 /// `tempo_range` is half the travel of the tempo faders: `0.08` is ±8%.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -120,6 +122,8 @@ pub struct LiveState {
     pub fx: FxState,
     pub crossfader: bool,
     pub load_lock: bool,
+    pub auto_gain: bool,
+    pub limit_db: f64,
 }
 
 /// The effect, Low Cut Echo. `depth` is 0 for the original alone and 1 for the
@@ -171,6 +175,11 @@ pub enum Control {
     },
     /// Whether a deck that plays refuses another track.
     LoadLock {
+        on: bool,
+    },
+    /// Whether tracks are brought to one loudness. A deck that plays follows
+    /// once it stops.
+    AutoGain {
         on: bool,
     },
     /// Move the playhead to `frame`. Dropped unless the channel fader is down.

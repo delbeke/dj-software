@@ -329,7 +329,9 @@ impl Deck {
             | Command::SetFxBeats(_)
             | Command::StepFxBeats(_)
             | Command::SetFxTarget(_)
-            | Command::SetGain(_) => {}
+            | Command::SetGain(_)
+            | Command::SetTrim(_)
+            | Command::SetAutoGainOn(_) => {}
             Command::SetQuantize(quantize) => self.quantize = quantize,
             Command::SetCueSnap(seconds) => {
                 self.cue_snap = if seconds.is_finite() { seconds.max(0.0) } else { 0.0 };

@@ -197,6 +197,7 @@ export type Control =
   | { do: "quantize"; snap: Snap }
   | { do: "crossfader"; on: boolean }
   | { do: "loadLock"; on: boolean }
+  | { do: "autoGain"; on: boolean }
   | { do: "seek"; deck: number; trackId: number; frame: number }
   | { do: "tempoRange"; range: number }
   | { do: "keyLock"; deck: number; on: boolean }
@@ -230,10 +231,14 @@ export type LiveMessage = {
   crossfader?: boolean;
   /** Whether a deck that plays refuses another track. */
   loadLock?: boolean;
+  /** Whether tracks are brought to one loudness. */
+  autoGain?: boolean;
+  /** How many dB the limiter takes off the main output. */
+  limitDb?: number;
 };
 
 /** The part of the feed that is about both decks. */
-export type DeskState = Pick<LiveMessage, "tempoRange" | "quantize" | "master" | "sync" | "fx" | "crossfader" | "loadLock">;
+export type DeskState = Pick<LiveMessage, "tempoRange" | "quantize" | "master" | "sync" | "fx" | "crossfader" | "loadLock" | "autoGain" | "limitDb">;
 
 /** Low Cut Echo. `deck` is the channel it is on, null on the whole mix. */
 export type Effect = { on: boolean; depth: number; beats: number; deck: number | null };

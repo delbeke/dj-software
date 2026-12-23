@@ -9,7 +9,7 @@ use std::str::FromStr;
 use dj_engine::{Command, CueSlot, EqBand, FxTarget};
 use serde::Deserialize;
 
-use crate::knob::{eq_gain, eq_position, filter_position};
+use crate::knob::{eq_gain, eq_position, filter_position, trim_gain, trim_position};
 use crate::lights::{Light, Show};
 use crate::midi::{centered_ticks, relative_ticks, MidiMessage};
 use crate::state::{same_beats, State};
@@ -144,6 +144,7 @@ enum Action {
     /// The master in the headphones, on or off.
     MasterCue,
     Eq,
+    Trim,
     Filter,
     CueMix,
     /// The effect's on/off button.
@@ -480,6 +481,7 @@ impl FileLight {
             "headphone-cue" => Show::HeadphoneCue,
             "master-cue" => Show::MasterCue,
             "fx" => Show::Fx,
+            "level" => Show::Level,
             "hot-cue" => match self.slot {
                 Some(slot) if (1..=8).contains(&slot) => Show::HotCue(slot - 1),
                 _ => return Err("a hot-cue light needs a slot from 1 to 8".into()),
@@ -525,6 +527,7 @@ impl Action {
             "headphone-cue" => Self::HeadphoneCue,
             "master-cue" => Self::MasterCue,
             "eq" => Self::Eq,
+            "trim" => Self::Trim,
             "filter" => Self::Filter,
             "cue-mix" => Self::CueMix,
             "fx" => Self::Fx,
@@ -880,7 +883,7 @@ impl Session {
                 }
                 return Some(Output::Crossfader(hardware as f32));
             }
-            Action::Eq | Action::Filter | Action::CueMix | Action::FxDepth => {
+            Action::Eq | Action::Trim | Action::Filter | Action::CueMix | Action::FxDepth => {
                 let MidiMessage::Control { number, value, .. } = message else {
                     return None;
                 };
@@ -890,6 +893,7 @@ impl Session {
                 }
                 let engine = match bind.action {
                     Action::Eq => eq_position(now.eq(deck, bind.band)),
+                    Action::Trim => trim_position(now.trim(deck)),
                     Action::Filter => now.filter(deck),
                     // Nothing hears the knob while the effect is off, so
                     // there is nothing to catch.
@@ -902,6 +906,7 @@ impl Session {
                 }
                 let command = match bind.action {
                     Action::Eq => Command::SetEq(bind.band, eq_gain(hardware) as f32),
+                    Action::Trim => Command::SetTrim(trim_gain(hardware) as f32),
                     Action::Filter => Command::SetFilter(filter_position(hardware) as f32),
                     Action::FxDepth => Command::SetFxDepth(hardware as f32),
                     _ => return Some(Output::CueMix(hardware as f32)),
@@ -2144,6 +2149,15 @@ range = 0.08
                 command: Command::SetFxTarget(FxTarget::Deck(0))
             })
         );
+        // TRIM of deck 1 stood a little right of the middle, about 1 dB up.
+        assert!(outputs.iter().any(|output| matches!(
+            output,
+            Output::Deck { deck: 0, command: Command::SetTrim(gain) } if (*gain - 1.12).abs() < 0.01
+        )));
+        assert!(outputs.contains(&Output::Deck {
+            deck: 1,
+            command: Command::SetTrim(1.0)
+        }));
         // Later moves go on from there, though the engine's answer is late.
         assert_eq!(knob(&mut session, &state, 0, 19, 400).len(), 1);
 

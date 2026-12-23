@@ -38,6 +38,8 @@ pub struct Prepared {
     pub track_id: i64,
     pub audio: Audio,
     pub grid: Option<BeatGrid>,
+    /// The gain that brings the track to the common loudness.
+    pub gain: f32,
     pub main: Option<f64>,
     pub hot: [Option<Pad>; 8],
     pub memory: [Option<f64>; MEMORY_CUES],
@@ -197,6 +199,7 @@ impl Stage {
                     deck.restore_cue(CueSlot::Memory(slot as u8), *frame);
                 }
             }
+            engine.set_auto_gain(index, load.gain);
             engine.loaded(index);
             self.track[index].store(load.track_id, Ordering::Release);
             self.revision.fetch_add(1, Ordering::Release);
@@ -320,6 +323,8 @@ impl Stage {
             fx: self.panel.fx_state(),
             crossfader: self.panel.crossfader_on(),
             load_lock: self.load_lock(),
+            auto_gain: self.panel.auto_gain_on(),
+            limit_db: self.panel.limit_db(),
             tempo_range: self.panel.range(),
             quantize: crate::desk::snap_of(unpack_quantize(self.quantize.load(Ordering::Relaxed))),
         }
@@ -869,6 +874,7 @@ mod tests {
                     bpm: 120.0,
                     origin: 10.0,
                 }),
+                gain: 1.0,
                 main: Some(50.0),
                 hot,
                 memory,
@@ -912,6 +918,7 @@ mod tests {
                 track_id: 8,
                 audio: Audio::from_frames(48_000, vec![[0.0, 0.0]; 48_000]),
                 grid: None,
+                gain: 1.0,
                 main: None,
                 hot: [None; 8],
                 memory: [None; MEMORY_CUES],
@@ -972,6 +979,7 @@ mod tests {
                     bpm: 120.0,
                     origin: 0.0,
                 }),
+                gain: 1.0,
                 main: None,
                 hot: [None; 8],
                 memory: [None; MEMORY_CUES],
@@ -1028,6 +1036,7 @@ mod tests {
                     bpm: 120.0,
                     origin: 0.0,
                 }),
+                gain: 1.0,
                 main: None,
                 hot: [None; 8],
                 memory: [None; MEMORY_CUES],
@@ -1074,6 +1083,7 @@ mod tests {
                     bpm: 120.0,
                     origin: 0.0,
                 }),
+                gain: 1.0,
                 main: Some(10_000.0),
                 hot,
                 memory: [None; MEMORY_CUES],
@@ -1089,6 +1099,7 @@ mod tests {
                     bpm: 120.0,
                     origin: 0.0,
                 }),
+                gain: 1.0,
                 main: Some(100.0),
                 hot: [None; 8],
                 memory: [None; MEMORY_CUES],
@@ -1251,11 +1262,31 @@ mod tests {
         stage.drain();
     }
 
+    #[test]
+    fn a_load_brings_its_gain_and_the_feed_shows_the_switch() {
+        let stage = Stage::new();
+        let mut engine = Engine::new(48_000);
+        let (mut producer, mut consumer) = rtrb::RingBuffer::<Directed>::new(4);
+        let mut data = vec![0.0f32; 512];
+        stage.offer(1, Prepared { gain: 0.5, ..silent(3, current_ticket()) });
+        service(&mut engine, &stage, &mut consumer, &mut data, 2);
+        assert_eq!((engine.auto_gain(0), engine.auto_gain(1)), (1.0, 0.5));
+        assert!(stage.snapshot().auto_gain);
+        assert_eq!(stage.snapshot().limit_db, 0.0);
+
+        let command = Command::SetAutoGainOn(false);
+        producer.push(Directed { deck: 0, command }).unwrap();
+        service(&mut engine, &stage, &mut consumer, &mut data, 2);
+        assert_eq!(engine.auto_gain(1), 1.0);
+        assert!(!stage.snapshot().auto_gain);
+    }
+
     fn silent(track_id: i64, ticket: dj_engine::LoadTicket) -> Prepared {
         Prepared {
             track_id,
             audio: Audio::from_frames(48_000, vec![[0.0, 0.0]; 64]),
             grid: None,
+            gain: 1.0,
             main: None,
             hot: [None; 8],
             memory: [None; MEMORY_CUES],

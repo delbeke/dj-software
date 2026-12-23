@@ -33,6 +33,11 @@ pub struct Panel {
     /// changes it.
     tempo_range: AtomicU64,
     gain: [AtomicU64; DECKS],
+    trim: [AtomicU64; DECKS],
+    level: [AtomicU64; DECKS],
+    auto_gain_on: AtomicU8,
+    /// How far the limiter turned the main output down, as a gain.
+    limiting: AtomicU64,
     eq: [[AtomicU64; 3]; DECKS],
     filter: [AtomicU64; DECKS],
     /// Loop length in beats, NaN with no loop or no grid.
@@ -95,6 +100,10 @@ impl Default for Panel {
             tempo_fader: std::array::from_fn(|_| float(f64::NAN)),
             tempo_range: float(0.08),
             gain: std::array::from_fn(|_| float(1.0)),
+            trim: std::array::from_fn(|_| float(1.0)),
+            level: std::array::from_fn(|_| float(0.0)),
+            auto_gain_on: AtomicU8::new(1),
+            limiting: float(1.0),
             eq: std::array::from_fn(|_| std::array::from_fn(|_| float(1.0))),
             filter: std::array::from_fn(|_| float(0.5)),
             loop_beats: std::array::from_fn(|_| float(f64::NAN)),
@@ -168,6 +177,9 @@ impl Panel {
             self.tempo[index].store(deck.tempo().to_bits(), Ordering::Relaxed);
             self.tempo_moves[index].store(deck.tempo_moves(), Ordering::Relaxed);
             self.gain[index].store(f64::from(engine.gain(index)).to_bits(), Ordering::Relaxed);
+            self.trim[index].store(f64::from(engine.trim(index)).to_bits(), Ordering::Relaxed);
+            let level = f64::from(engine.channel_level(index));
+            self.level[index].store(level.to_bits(), Ordering::Relaxed);
             for band in [EqBand::Low, EqBand::Mid, EqBand::High] {
                 let gain = f64::from(deck.eq(band));
                 self.eq[index][band_index(band)].store(gain.to_bits(), Ordering::Relaxed);
@@ -192,6 +204,10 @@ impl Panel {
             .store(f64::from(engine.crossfader()).to_bits(), Ordering::Relaxed);
         self.crossfader_on
             .store(u8::from(engine.crossfader_on()), Ordering::Relaxed);
+        self.auto_gain_on
+            .store(u8::from(engine.auto_gain_on()), Ordering::Relaxed);
+        self.limiting
+            .store(f64::from(engine.limiting()).to_bits(), Ordering::Relaxed);
         self.master_cue
             .store(u8::from(engine.master_cue()), Ordering::Relaxed);
         self.cue_mix
@@ -256,6 +272,15 @@ impl Panel {
         self.crossfader_on.load(Ordering::Relaxed) != 0
     }
 
+    pub fn auto_gain_on(&self) -> bool {
+        self.auto_gain_on.load(Ordering::Relaxed) != 0
+    }
+
+    /// How many dB the limiter takes off the main output. `0` is nothing.
+    pub fn limit_db(&self) -> f64 {
+        (-20.0 * read(&self.limiting).max(1e-6).log10()).max(0.0)
+    }
+
     /// The effect, for the screen.
     pub fn fx_state(&self) -> FxState {
         let target = self.fx_target.load(Ordering::Relaxed);
@@ -311,6 +336,14 @@ impl dj_controllers::State for Panel {
 
     fn gain(&self, deck: u8) -> f64 {
         self.gain.get(deck as usize).map(read).unwrap_or(1.0)
+    }
+
+    fn level(&self, deck: u8) -> f64 {
+        self.level.get(deck as usize).map(read).unwrap_or(0.0)
+    }
+
+    fn trim(&self, deck: u8) -> f64 {
+        self.trim.get(deck as usize).map(read).unwrap_or(1.0)
     }
 
     fn headphone_cue(&self, deck: u8) -> bool {

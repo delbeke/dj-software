@@ -144,6 +144,10 @@ The map's `hello` is sent once, when the controller connects. For half a second 
 
 The channel switch, recorded with `dj-host listen`: position 1 holds note 16 on channel 5, position 2 holds note 17 on channel 6, and the third position holds both at once. It has no note of its own.
 
+### Level meters
+
+Control change 2 on channels 1 and 2, sent to the unit, sets the level meter of that channel: 0 is dark and 127 is full. The number comes from the Mixxx mapping, and both meters follow it on the unit. Which value lights which segment is not known: no list for the FLX4 was found, and it has not been measured.
+
 ### Sources
 
 MIDI message numbers come from the hardware vendor, so the numbers themselves can be taken from Pioneer's documentation, public references, or another project's mapping file. When a file is under a more restrictive licence, take only the numbers. Do not copy the file, its scripts, or its comments, and write our own rows. The Mixxx FLX4 mapping (`vendor/mixxx/res/controllers/Pioneer-DDJ-FLX4.midi.xml`) lists 103 and 41 as the shifted touch and turn. It does not describe the handover above.
