@@ -17,7 +17,7 @@ Tick an item when its commit is on `master`. A line that names the controller or
 9. [x] DDJ-FLX4 mapping
 10. [x] SQLite library
 11. [x] Screen
-12. [ ] Mixer and the FLX4 outputs
+12. [x] Mixer and the FLX4 outputs
 13. [ ] Controls the engine already has
 14. [ ] Cues and loops the deck still lacks
 15. [ ] Catalogue follow-ups
@@ -29,7 +29,7 @@ Tick an item when its commit is on `master`. A line that names the controller or
 21. [ ] Key-lock stretcher
 22. [ ] Lighting OSC feed
 
-Blocks 1–11 are on `master`. Block 12 is next. The master cue puts the master sum on the headphones, so the mix can be heard while the later blocks are tried. A deck starts once the first chunk is published. The silence fade, the partial waveform, and sample-level zoom wait on block 16. The coloured waveform uses the crossover from block 12 and is drawn in block 20. The lighting feed is last. It only listens.
+Blocks 1–12 are on `master`. Block 13 is next. The master cue puts the master sum on the headphones, so the mix can be heard while the later blocks are tried. A deck starts once the first chunk is published. The silence fade, the partial waveform, and sample-level zoom wait on block 16. The coloured waveform uses the crossover from block 12 and is drawn in block 20. The lighting feed is last. It only listens.
 
 ## 1. Playback and the two-deck mix
 
@@ -154,12 +154,12 @@ The window follows the deck. It loads a track and listens for position and speed
 
 ## 12. Mixer and the FLX4 outputs
 
-The sum is one stereo buffer. `render_engine` writes that pair to channels 1–2. Channels 3–4 are the headphones. The master-cue button gates the master sum, and the cue-mix knob blends that gated master with the channel-cue sum, in a straight line from 0 (channel cues only) to 1 (master only). A per-deck cue adds that deck to the channel-cue sum, after its EQ and filter and before the fader and the crossfader. With no deck cued, the channel side is silence: the button off leaves the headphones silent at every knob position, and the button on plays the knob's fraction of the master. With a deck cued, the button only gates the master side of that blend. Hearing it on a plugged-in FLX4, and binding the button and the knob, wait until the controller is here. Each deck has a three-band EQ and a filter. The two split frequencies live in one place (`dj_protocol::crossover`); the coloured waveform reads that same pair. The knobs and the per-deck cue buttons are block 17.
+The sum is one stereo buffer. `render_engine` writes that pair to channels 1–2. Channels 3–4 are the headphones. The master-cue button gates the master sum, and the cue-mix knob blends that gated master with the channel-cue sum, in a straight line from 0 (channel cues only) to 1 (master only). A per-deck cue adds that deck to the channel-cue sum, after its EQ and filter and before the fader and the crossfader. With no deck cued, the channel side is silence: the button off leaves the headphones silent at every knob position, and the button on plays the knob's fraction of the master. With a deck cued, the button only gates the master side of that blend. Each deck has a three-band EQ and a filter. The two split frequencies live in one place (`dj_protocol::crossover`); the coloured waveform reads that same pair. The knobs and the per-deck cue buttons are block 17.
 
-- [ ] The FLX4, when it is plugged in, plays main on channels 1–2 and headphones on 3–4
+- [x] The FLX4, when it is plugged in, plays main on channels 1–2 and headphones on 3–4
 - [x] A queued master-cue button. It gates the master sum into the headphone mix. While it is off, the master side of that pair stays silent at every cue-mix position
 - [x] A queued cue-mix position, from 0 to 1. It blends the channel-cue sum with the gated master. 0 is channel cues only. With no deck cued that side is silence. 1 is the gated master. 0.5 is halfway
-- [ ] The master cue button on the FLX4, read with `dj-host listen` and bound in the map
+- [x] The master cue button on the FLX4, read with `dj-host listen` and bound in the map
 - [x] An offline test: with no deck cued, the button off leaves the headphone frames silent at every cue-mix position; the button on, 0 is silence, 1 matches main, and 0.5 is half the master
 - [x] EQ and a filter on each deck, with one crossover shared with the waveform bands
 - [x] A per-deck headphone cue mixed into that same headphone pair

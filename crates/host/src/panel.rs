@@ -37,6 +37,7 @@ pub struct Panel {
     loop_beats: [AtomicU64; DECKS],
     crossfader: AtomicU64,
     crossfader_on: AtomicU8,
+    master_cue: AtomicU8,
     cue_mix: AtomicU64,
     fx: AtomicU8,
     fx_depth: AtomicU64,
@@ -96,6 +97,7 @@ impl Default for Panel {
             loop_beats: std::array::from_fn(|_| float(f64::NAN)),
             crossfader: float(0.5),
             crossfader_on: AtomicU8::new(1),
+            master_cue: AtomicU8::new(0),
             cue_mix: float(0.0),
             fx: AtomicU8::new(0),
             fx_depth: float(0.5),
@@ -182,6 +184,8 @@ impl Panel {
             .store(f64::from(engine.crossfader()).to_bits(), Ordering::Relaxed);
         self.crossfader_on
             .store(u8::from(engine.crossfader_on()), Ordering::Relaxed);
+        self.master_cue
+            .store(u8::from(engine.master_cue()), Ordering::Relaxed);
         self.cue_mix
             .store(f64::from(engine.cue_mix()).to_bits(), Ordering::Relaxed);
         self.fx.store(u8::from(engine.fx()), Ordering::Relaxed);
@@ -320,6 +324,10 @@ impl dj_controllers::State for Panel {
         self.filter.get(deck as usize).map(read).unwrap_or(0.5)
     }
 
+    fn master_cue(&self) -> bool {
+        self.master_cue.load(Ordering::Relaxed) != 0
+    }
+
     fn cue_mix(&self) -> f64 {
         read(&self.cue_mix)
     }
@@ -430,7 +438,10 @@ mod tests {
         engine.apply(0, Command::SetEq(EqBand::High, 0.0));
         engine.apply(0, Command::SetFilter(0.2));
         engine.apply(0, Command::SetCueMix(0.75));
+        assert!(!panel.master_cue());
+        engine.apply(0, Command::SetMasterCue(true));
         panel.publish(&engine);
+        assert!(panel.master_cue());
         let beats = panel.loop_beats(0).expect("a loop in beats");
         assert!((beats - 4.0).abs() < 1e-9, "{beats}");
         assert!(panel.looping(0));

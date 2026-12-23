@@ -139,6 +139,8 @@ enum Action {
     /// Shift and a pad: set an empty pad, clear a set one.
     HotCueEdit,
     HeadphoneCue,
+    /// The master in the headphones, on or off.
+    MasterCue,
     Eq,
     Filter,
     CueMix,
@@ -355,6 +357,7 @@ impl FileBind {
         let needs_deck = !matches!(
             action,
             Action::Crossfader
+                | Action::MasterCue
                 | Action::CueMix
                 | Action::Browse
                 | Action::BrowsePress
@@ -465,7 +468,7 @@ impl FileLight {
         }
         let deck = match self.deck {
             Some(deck) if deck >= 1 => deck - 1,
-            None if self.show == "fx" => 0,
+            None if matches!(self.show.as_str(), "fx" | "master-cue") => 0,
             _ => return Err("a light's deck is numbered from 1".into()),
         };
         let show = match self.show.as_str() {
@@ -473,6 +476,7 @@ impl FileLight {
             "cue" => Show::Cue,
             "sync" => Show::Sync,
             "headphone-cue" => Show::HeadphoneCue,
+            "master-cue" => Show::MasterCue,
             "fx" => Show::Fx,
             "hot-cue" => match self.slot {
                 Some(slot) if (1..=8).contains(&slot) => Show::HotCue(slot - 1),
@@ -516,6 +520,7 @@ impl Action {
             "hot-cue" => Self::HotCue,
             "hot-cue-edit" => Self::HotCueEdit,
             "headphone-cue" => Self::HeadphoneCue,
+            "master-cue" => Self::MasterCue,
             "eq" => Self::Eq,
             "filter" => Self::Filter,
             "cue-mix" => Self::CueMix,
@@ -667,6 +672,7 @@ impl Session {
             Action::Play if now.playing(deck) => Command::Pause,
             Action::Play => Command::Play,
             Action::HeadphoneCue => Command::SetHeadphoneCue(!now.headphone_cue(deck)),
+            Action::MasterCue => Command::SetMasterCue(!now.master_cue()),
             Action::BeatLoop
                 if now
                     .loop_beats(deck)
@@ -1771,6 +1777,7 @@ range = 0.08
         fx_depth: f64,
         eq_high: Option<f64>,
         filter: Option<f64>,
+        master_cue: bool,
         cue_mix: f64,
         looping: bool,
         loop_beats: Option<f64>,
@@ -1797,6 +1804,9 @@ range = 0.08
         }
         fn filter(&self, _deck: u8) -> f64 {
             self.filter.unwrap_or(0.5)
+        }
+        fn master_cue(&self) -> bool {
+            self.master_cue
         }
         fn cue_mix(&self) -> f64 {
             self.cue_mix
@@ -1901,6 +1911,39 @@ range = 0.08
                 command: Command::SetEq(EqBand::High, 0.0)
             }]
         );
+    }
+
+    #[test]
+    fn flx4_master_cue_toggles_and_its_light_follows() {
+        let mut session = flx4();
+        let map = session.map().clone();
+        let mut state = Deckish::default();
+        let lit = |state: &Deckish| {
+            let lights: Vec<_> = map
+                .lights()
+                .iter()
+                .filter(|light| light.show == Show::MasterCue)
+                .map(|light| light.message(light.value(state, false)))
+                .collect();
+            lights
+        };
+        // Recorded on the unit: a press and a release, then the same with
+        // shift held, which sends another note.
+        for on in [true, false] {
+            assert_eq!(
+                session.handle(note(6, 99, 127), &state),
+                vec![Output::Deck {
+                    deck: 0,
+                    command: Command::SetMasterCue(on)
+                }]
+            );
+            state.master_cue = on;
+            assert_eq!(lit(&state), vec![[0x96, 99, if on { 127 } else { 0 }]]);
+            assert!(session.handle(note(6, 99, 0), &state).is_empty());
+        }
+        for message in [note(6, 120, 127), note(6, 120, 0)] {
+            assert!(session.handle(message, &state).is_empty());
+        }
     }
 
     #[test]

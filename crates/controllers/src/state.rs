@@ -70,6 +70,11 @@ pub trait State {
         0.5
     }
 
+    /// The master-cue button is on: the master sum reaches the cue mix.
+    fn master_cue(&self) -> bool {
+        false
+    }
+
     /// Headphone cue mix. `0` is channel cues, `1` is the master.
     fn cue_mix(&self) -> f64 {
         0.0
