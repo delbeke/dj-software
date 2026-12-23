@@ -250,9 +250,10 @@ impl Engine {
 
     /// Arm `deck` to start from its main cue when the master reaches the next
     /// stored cue. Main, hot, and memory cues all count. The arm waits if
-    /// nothing is ahead; it does not wrap.
+    /// nothing is ahead; it does not wrap. A deck that plays is not armed, and
+    /// starting an armed deck by hand drops the arm.
     pub fn arm_start_on_next_cue(&mut self, deck: usize) -> bool {
-        if deck >= self.decks.len() {
+        if self.decks.get(deck).is_none_or(Deck::is_playing) {
             return false;
         }
         let Some(master) = self.resolve_master(deck) else {
@@ -464,10 +465,12 @@ impl Engine {
                     take = room;
                 }
             }
+            let before = self.master_position();
             self.render_chunk(
                 &mut master[offset..offset + take],
                 &mut cue[offset..offset + take],
             );
+            self.launch_armed(before, take);
             for left in self.pending_plays.iter_mut().flatten() {
                 *left -= take as f64;
             }
@@ -626,19 +629,52 @@ impl Engine {
             self.armed_at = None;
             return;
         }
-        self.armed_at = None;
         self.refresh_armed_cue();
     }
 
+    /// Read the cue that will fire again. The master may have jumped or taken
+    /// another file, and its cues may have moved, since the last chunk.
     fn refresh_armed_cue(&mut self) {
-        if self.armed.is_none() || self.armed_at.is_some() {
-            return;
-        }
-        let Some(master) = self.master else {
+        let Some(armed) = self.armed else {
             return;
         };
-        let position = self.decks[master].position_frames();
-        self.armed_at = self.decks[master].next_cue_after(position);
+        // Started by hand. A launch now would throw a playing deck back.
+        let deck = &self.decks[armed];
+        if deck.is_playing() && !deck.is_previewing_cue() {
+            self.clear_start_on_next_cue();
+            return;
+        }
+        self.armed_at = self.master.and_then(|master| {
+            let leader = &self.decks[master];
+            leader.next_cue_after(leader.position_frames())
+        });
+    }
+
+    fn master_position(&self) -> f64 {
+        self.master
+            .map_or(0.0, |master| self.decks[master].position_frames())
+    }
+
+    /// Start the armed deck when the master played through its cue in the
+    /// chunk of `take` frames that began at `before`. A jump over the cue, or
+    /// onto it, is not playing through it: the arm waits for the next one.
+    fn launch_armed(&mut self, before: f64, take: usize) {
+        let (Some(master), Some(deck), Some(at)) = (self.master, self.armed, self.armed_at) else {
+            return;
+        };
+        let leader = &self.decks[master];
+        let now = leader.position_frames();
+        // Twice the plain distance leaves room for a bend or a nudge.
+        let reach = 2.0 * leader.playback_step(self.output_rate) * take as f64 + 1.0;
+        if !leader.is_playing() || now + 1e-6 < at || now - before > reach {
+            return;
+        }
+        self.clear_start_on_next_cue();
+        if deck != master {
+            self.pending_plays[deck] = None;
+            let start = self.decks[deck].cue(CueSlot::Main).unwrap_or(0.0);
+            self.launch(deck, start, master);
+        }
     }
 
     fn frames_until_event(&self, room: usize) -> usize {
@@ -663,16 +699,6 @@ impl Engine {
     }
 
     fn fire_events(&mut self) {
-        if let (Some(master), Some(deck), Some(at)) = (self.master, self.armed, self.armed_at) {
-            if self.decks[master].position_frames() + 1e-6 >= at {
-                self.armed = None;
-                self.armed_at = None;
-                if deck < self.decks.len() && deck != master {
-                    let start = self.decks[deck].cue(CueSlot::Main).unwrap_or(0.0);
-                    self.launch(deck, start, master);
-                }
-            }
-        }
         for deck in 0..self.decks.len() {
             if self.pending_plays[deck].is_some_and(|left| left <= 1e-6) {
                 self.pending_plays[deck] = None;

@@ -19,6 +19,8 @@ pub struct Panel {
     headphone_cue: AtomicU8,
     looping: AtomicU8,
     at_cue: AtomicU8,
+    /// Waits to start on the master's next cue.
+    armed: AtomicU8,
     /// 0 is off, 1 semi, 2 on.
     sync: AtomicU8,
     /// One bit per pad, eight per deck.
@@ -85,6 +87,7 @@ impl Default for Panel {
             headphone_cue: AtomicU8::new(0),
             looping: AtomicU8::new(0),
             at_cue: AtomicU8::new(0),
+            armed: AtomicU8::new(0),
             sync: AtomicU8::new(0),
             hot: AtomicU16::new(0),
             tempo: std::array::from_fn(|_| float(1.0)),
@@ -119,6 +122,7 @@ impl Panel {
         let mut cued = 0u8;
         let mut looping = 0u8;
         let mut at_cue = 0u8;
+        let mut armed = 0u8;
         let mut hot = 0u16;
         for index in 0..DECKS {
             let Some(deck) = engine.deck(index) else {
@@ -136,6 +140,9 @@ impl Panel {
             }
             if engine.headphone_cue(index) {
                 cued |= flag;
+            }
+            if engine.armed_deck() == Some(index) {
+                armed |= flag;
             }
             let held = deck.is_previewing_cue();
             if held || (!deck.is_playing() && deck.at_main_cue()) {
@@ -173,6 +180,7 @@ impl Panel {
         self.headphone_cue.store(cued, Ordering::Relaxed);
         self.looping.store(looping, Ordering::Relaxed);
         self.at_cue.store(at_cue, Ordering::Relaxed);
+        self.armed.store(armed, Ordering::Relaxed);
         let sync = match engine.sync_mode() {
             SyncMode::Off => 0,
             SyncMode::Semi => 1,
@@ -307,6 +315,10 @@ impl dj_controllers::State for Panel {
 
     fn headphone_cue(&self, deck: u8) -> bool {
         bit(&self.headphone_cue, deck)
+    }
+
+    fn armed(&self, deck: u8) -> bool {
+        bit(&self.armed, deck)
     }
 
     fn crossfader(&self) -> f64 {
@@ -455,8 +467,12 @@ mod tests {
         assert!((panel.filter(0) - 0.2).abs() < 1e-6);
         assert!((panel.cue_mix() - 0.75).abs() < 1e-6);
 
+        assert!(!panel.armed(0));
+        engine.apply(0, Command::ArmStartOnNextCue);
         engine.apply(0, Command::ClearLoop);
         panel.publish(&engine);
+        assert!(panel.armed(0));
+        assert!(!panel.armed(1));
         assert_eq!(panel.loop_beats(0), None);
         assert!(!panel.looping(0));
     }

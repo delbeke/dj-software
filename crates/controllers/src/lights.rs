@@ -15,7 +15,9 @@ pub(crate) enum Show {
     Play,
     /// On while paused on the main cue, or while CUE is held there. Blinks
     /// while a loaded deck is paused anywhere else, where a press stores a
-    /// new cue. Off while playing.
+    /// new cue. Off while playing. While the deck waits to start on the
+    /// master's next cue it blinks against PLAY: one is lit while the other
+    /// is dark.
     Cue,
     /// On while sync is on, and blinks while it is semi. Both decks show the
     /// same.
@@ -63,6 +65,7 @@ impl Light {
         let lit = match self.show {
             Show::Play if state.playing(deck) => true,
             Show::Play => paused_with_track && blink,
+            Show::Cue if state.armed(deck) => !blink,
             Show::Cue if state.at_main_cue(deck) => true,
             Show::Cue => paused_with_track && blink,
             Show::Sync => match state.sync() {

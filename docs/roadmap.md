@@ -18,7 +18,7 @@ Tick an item when its commit is on `master`. A line that names the controller or
 10. [x] SQLite library
 11. [x] Screen
 12. [x] Mixer and the FLX4 outputs
-13. [ ] Controls the engine already has
+13. [x] Controls the engine already has
 14. [ ] Cues and loops the deck still lacks
 15. [ ] Catalogue follow-ups
 16. [ ] Loading and analysis that keep up with a real library
@@ -29,7 +29,7 @@ Tick an item when its commit is on `master`. A line that names the controller or
 21. [ ] Key-lock stretcher
 22. [ ] Lighting OSC feed
 
-Blocks 1–12 are on `master`. Block 13 is next. The master cue puts the master sum on the headphones, so the mix can be heard while the later blocks are tried. A deck starts once the first chunk is published. The silence fade, the partial waveform, and sample-level zoom wait on block 16. The coloured waveform uses the crossover from block 12 and is drawn in block 20. The lighting feed is last. It only listens.
+Blocks 1–13 are on `master`. Block 14 is next. The master cue puts the master sum on the headphones, so the mix can be heard while the later blocks are tried. A deck starts once the first chunk is published. The silence fade, the partial waveform, and sample-level zoom wait on block 16. The coloured waveform uses the crossover from block 12 and is drawn in block 20. The lighting feed is last. It only listens.
 
 ## 1. Playback and the two-deck mix
 
@@ -71,7 +71,7 @@ The main cue and eight hot cues, from the pad to the catalogue and back. The scr
 
 ## 5. Quantize
 
-The engine reads the division, which gestures snap, and the phase source, every buffer. A controller button cannot change them yet (block 13). Phrase is one bar until phrase detection exists.
+The engine reads the division, which gestures snap, and the phase source, every buffer. They are changed on the screen, not from the FLX4. Phrase is one bar until phrase detection exists.
 
 - [x] Quantize, with a press in the second half of the division waiting for the next one
 - [x] Division, which gestures snap, and the master's phase while sync is on
@@ -166,17 +166,17 @@ The sum is one stereo buffer. `render_engine` writes that pair to channels 1–2
 
 ## 13. Controls the engine already has
 
-Each of these already changes the engine. The map has no action for it, or the call is a method a queue cannot carry. Loop roll releases back to the slip playhead. Beat jump moves on the grid.
+Each of these already changes the engine. The map has no action for it, or the call is a method a queue cannot carry. Loop roll releases back to the slip playhead. Beat jump moves on the grid. Key lock and quantize stay on the screen: the FLX4 has no button for either, and beat sync already covers most of what quantize would be reached for. A controller with its own button can still bind them.
 
-- [ ] Key lock from the hardware
-- [ ] Quantize from the hardware: the division, and which gestures snap
 - [x] Loop roll from a pad
 - [x] Beat jump from a pad
 - [x] A queued command chooses the master deck
 - [x] The controller sends that command: holding the sync button
 - [x] Holding the sync button checked on a plugged-in FLX4
 - [x] A queued command arms start-on-next-cue, and a queued command clears the arm
-- [ ] The controller sends those commands
+- [x] The controller sends those commands: shift and CUE arms a paused deck, and again drops the arm. CUE and PLAY blink in turn while it waits
+- [x] The arm reads the master's cues again as it plays, so a jump, a moved cue, or another track does not launch the deck in the wrong place. It is dropped when the deck is started by hand or takes another track
+- [x] Shift and CUE checked on a plugged-in FLX4
 - [x] The live state names the cue that will fire, and the screen marks it
 
 ## 14. Cues and loops the deck still lacks

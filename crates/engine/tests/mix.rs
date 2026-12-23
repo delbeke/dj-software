@@ -1107,6 +1107,109 @@ fn a_queued_clear_drops_the_arm_before_the_cue() {
     );
 }
 
+/// Deck 0 plays with a hot cue at 3 000 and 40 000, and deck 1 is armed with
+/// its main cue at 400.
+fn armed_pair() -> Engine {
+    let rate = 48_000;
+    let mut engine = Engine::new(rate);
+    let audio = tone(440.0, rate, rate * 4);
+    for deck in 0..2 {
+        engine.deck_mut(deck).unwrap().load(audio.clone());
+        engine.deck_mut(deck).unwrap().set_grid(Some(grid(120.0)));
+    }
+    let leader = engine.deck_mut(0).unwrap();
+    leader.restore_cue(CueSlot::Hot(0), 3_000.0);
+    leader.restore_cue(CueSlot::Hot(1), 40_000.0);
+    leader.play();
+    let other = engine.deck_mut(1).unwrap();
+    other.restore_cue(CueSlot::Main, 400.0);
+    engine.apply(0, Command::SetMaster);
+    engine.apply(1, Command::ArmStartOnNextCue);
+    assert_eq!(engine.firing_cue(), Some((0, 3_000.0)));
+    engine
+}
+
+fn run(engine: &mut Engine, frames: usize) {
+    engine.process(&mut vec![[0.0; 2]; frames]);
+}
+
+#[test]
+fn a_deck_that_plays_is_not_armed_or_thrown_back() {
+    let mut engine = armed_pair();
+    engine.deck_mut(1).unwrap().seek_frames(20_000.0);
+    engine.apply(1, Command::Play);
+    run(&mut engine, 6_000);
+    assert!(engine.deck(1).unwrap().is_playing());
+    assert!(engine.deck(1).unwrap().position_frames() > 20_000.0);
+    assert!(engine.armed_deck().is_none(), "a start by hand drops the arm");
+
+    engine.apply(1, Command::ArmStartOnNextCue);
+    assert!(engine.armed_deck().is_none(), "a playing deck is not armed");
+    run(&mut engine, 48_000);
+    assert!(engine.deck(1).unwrap().position_frames() > 60_000.0);
+}
+
+#[test]
+fn a_jump_of_the_master_moves_the_arm_to_the_cue_ahead() {
+    for target in [3_000.0, 10_000.0] {
+        let mut engine = armed_pair();
+        engine.apply(0, Command::SeekFrames(target));
+        run(&mut engine, 2_000);
+        assert!(!engine.deck(1).unwrap().is_playing(), "{target}");
+        assert_eq!(engine.firing_cue(), Some((0, 40_000.0)), "{target}");
+        run(&mut engine, 48_000);
+        assert!(engine.deck(1).unwrap().is_playing(), "{target}");
+    }
+    let mut engine = armed_pair();
+    engine.apply(0, Command::SeekFrames(10_000.0));
+    run(&mut engine, 100);
+    engine.apply(0, Command::SeekFrames(0.0));
+    run(&mut engine, 100);
+    assert_eq!(engine.firing_cue(), Some((0, 3_000.0)));
+}
+
+#[test]
+fn the_arm_follows_the_cues_the_master_holds_now() {
+    let mut engine = armed_pair();
+    engine.apply(0, Command::ClearCue(CueSlot::Hot(0)));
+    run(&mut engine, 6_000);
+    assert!(!engine.deck(1).unwrap().is_playing(), "the cue was cleared");
+    assert_eq!(engine.firing_cue(), Some((0, 40_000.0)));
+
+    let audio = tone(440.0, 48_000, 48_000 * 4);
+    engine.deck_mut(0).unwrap().load(audio.clone());
+    engine.apply(0, Command::ClearCue(CueSlot::Hot(1)));
+    engine.loaded(0);
+    engine.apply(0, Command::Play);
+    run(&mut engine, 48_000);
+    assert!(!engine.deck(1).unwrap().is_playing(), "another track, no cues");
+    assert_eq!(engine.armed_deck(), Some(1));
+    assert!(engine.firing_cue().is_none());
+
+    engine.deck_mut(1).unwrap().load(audio);
+    engine.loaded(1);
+    assert!(engine.armed_deck().is_none(), "the armed track is gone");
+}
+
+#[test]
+fn an_arm_fires_on_the_cue_whatever_the_buffer_size() {
+    for size in [64, 250, 256, 480, 3_000] {
+        let mut engine = armed_pair();
+        let mut done = 0;
+        while done < 3_840 {
+            run(&mut engine, size);
+            done += size;
+        }
+        let deck = engine.deck(1).unwrap();
+        assert!(deck.is_playing(), "{size}");
+        let leader = engine.deck(0).unwrap().position_frames();
+        // Sync lands it on the beat, so both decks agree on the phase.
+        let beat = 24_000.0;
+        let phase = (leader - deck.position_frames()).rem_euclid(beat);
+        assert!(phase.min(beat - phase) < 40.0, "{size}: {phase}");
+    }
+}
+
 #[test]
 fn choosing_another_leader_moves_the_cue_that_will_fire() {
     let mut engine = Engine::with_decks(3, 48_000);

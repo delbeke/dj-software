@@ -204,7 +204,9 @@ An arm, not a mode that runs all night.
 
 The other deck than the [master](#master) is armed. When the master's playhead reaches the next cue after its current position, the armed deck starts.
 
-"Next cue" means the next stored cue with a position greater than the playhead. The config chooses which cue types count (hot cues, memory cues). If nothing is ahead, the arm waits; it does not wrap to the first cue unless the config says so.
+"Next cue" means the next stored cue with a position greater than the playhead. The config chooses which cue types count (hot cues, memory cues). If nothing is ahead, the arm waits; it does not wrap to the first cue unless the config says so. The master has to play through the cue. A jump over it, or onto it, leaves the arm waiting for the next one.
+
+Only a deck that does not play can be armed. Starting it by hand or loading another track onto it drops the arm.
 
 The armed deck starts from its own cue (the main cue, or the cue it was waiting on — the default is its main cue), in phase with the master at that instant. It turns sync on: one align, then the normal bend ([06-sync](research/06-sync.md)).
 

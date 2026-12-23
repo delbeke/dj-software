@@ -13,8 +13,8 @@
 # number = 11
 # deck = 1             # omit for the crossfader, master-cue, cue-mix, browse,
 #                      # browse-press, fx, fx-depth, and fx-beats
-# action = "play"      # play, cue, headphone-cue, master-cue, sync, master,
-#                      # loop-in, loop-out, loop-exit, tempo, crossfader, level,
+# action = "play"      # play, cue, start-on-next-cue, headphone-cue,
+#                      # master-cue, sync, master, loop-in, loop-out, loop-exit, tempo, crossfader, level,
 #                      # jog-touch, jog-ticks, shift, hot-cue, hot-cue-edit,
 #                      # eq, filter, cue-mix, beat-loop, beat-loop-exit,
 #                      # loop-roll, beat-jump, loop-halve, loop-double,
@@ -426,6 +426,23 @@ number = 24
 fine = 56
 deck = 2
 action = "filter"
+
+# Shift and CUE. The deck starts from its main cue when the master plays
+# through its next cue. Again before that, and it no longer waits. Nothing on a
+# deck that plays or is empty. Shift is in the number: CUE itself is note 12.
+[[input]]
+message = "note"
+channel = 1
+number = 72
+deck = 1
+action = "start-on-next-cue"
+
+[[input]]
+message = "note"
+channel = 2
+number = 72
+deck = 2
+action = "start-on-next-cue"
 
 # MASTER CUE, channel 7. Puts the master in the headphones, as far as the MIX
 # knob is turned to it. Shift sends note 120, which is not bound.
@@ -1444,7 +1461,8 @@ action = "fx-depth"
 #
 # PLAY is lit while playing and blinks while a loaded deck is paused. CUE is lit
 # on the main cue, off while playing, and blinks while paused anywhere else,
-# where a press stores a new cue.
+# where a press stores a new cue. While the deck waits for the master's next
+# cue, CUE and PLAY take turns.
 
 [[light]]
 channel = 1
