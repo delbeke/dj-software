@@ -27,6 +27,9 @@ pub(crate) enum Show {
     MasterCue,
     /// The effect is on. The light's deck is ignored.
     Fx,
+    /// The level meter of the channel. Sent as a control change with the level
+    /// as its value, not as a note.
+    Level,
     /// The pad holds a hot cue. Slot from 0.
     HotCue(u8),
     /// A loop of this many beats is on.
@@ -45,14 +48,25 @@ pub struct Light {
     pub(crate) show: Show,
 }
 
+/// The level at the bottom of a meter. Full scale is the top.
+const METER_FLOOR_DB: f64 = -30.0;
+
+/// A meter value for a peak, a straight line in decibels.
+fn meter(peak: f64) -> u8 {
+    let db = 20.0 * peak.max(1e-9).log10();
+    ((1.0 - db / METER_FLOOR_DB).clamp(0.0, 1.0) * f64::from(ON)).round() as u8
+}
+
 /// Fully lit. The FLX4 lights a pad at any non-zero value.
 const ON: u8 = 127;
 
 impl Light {
-    /// The note-on message for this light at `value`.
+    /// The message for this light at `value`: a control change for a meter,
+    /// and a note-on for everything else.
     pub fn message(&self, value: u8) -> [u8; 3] {
+        let kind = if self.show == Show::Level { 0xB0 } else { 0x90 };
         [
-            0x90 | (self.channel & 0x0F),
+            kind | (self.channel & 0x0F),
             self.number & 0x7F,
             value & 0x7F,
         ]
@@ -63,6 +77,7 @@ impl Light {
         let deck = self.deck;
         let paused_with_track = state.loaded(deck) && !state.playing(deck);
         let lit = match self.show {
+            Show::Level => return meter(state.level(deck)),
             Show::Play if state.playing(deck) => true,
             Show::Play => paused_with_track && blink,
             Show::Cue if state.armed(deck) => !blink,
@@ -301,6 +316,28 @@ mod tests {
         assert_eq!(lit(&changed, 0x90, 27), Some(0));
         assert_eq!(lit(&changed, 0x90, 109), Some(127), "shift + BEAT JUMP");
         assert_eq!(changed.len(), 2, "{changed:?}");
+    }
+
+    #[test]
+    fn the_meters_follow_the_level_in_decibels() {
+        struct Loud(f64);
+        impl State for Loud {
+            fn level(&self, deck: u8) -> f64 {
+                if deck == 1 {
+                    self.0
+                } else {
+                    0.0
+                }
+            }
+        }
+        let map = flx4();
+        let mut board = Board::new();
+        for (peak, value) in [(0.0, 0), (1.0, 127), (0.177_828, 64), (3.0, 127)] {
+            board.forget();
+            let sent = board.frame(map.lights(), &Loud(peak), false);
+            assert_eq!(lit(&sent, 0xB1, 2), Some(value), "{peak}");
+            assert_eq!(lit(&sent, 0xB0, 2), Some(0));
+        }
     }
 
     #[test]

@@ -69,6 +69,9 @@ pub fn render_callback(
 /// the pair silent and the button on leaves 0 silent, 1 equal to main, and
 /// 0.5 half the master. With a deck cued, the button only silences the master
 /// side. Any channel after the headphone pair stays silent.
+///
+/// Both sums have been through a limiter, so the pair and the main output
+/// stay under full scale, and both are 3 ms late.
 pub fn render_engine(
     engine: &mut Engine,
     commands: &mut Consumer<Directed>,
@@ -92,7 +95,7 @@ pub fn render_engine(
     let mut written = 0;
     while written < frames {
         let count = (frames - written).min(CHUNK);
-        engine.process_buses(&mut master[..count], &mut cue[..count]);
+        engine.process_limited(&mut master[..count], &mut cue[..count]);
         for (offset, frame) in master[..count].iter().enumerate() {
             let cued = cue[offset];
             let base = (written + offset) * channels;

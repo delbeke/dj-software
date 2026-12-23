@@ -1,4 +1,4 @@
-import { bpmStatus, clock, keyStatus, leadingDeck, pitchStatus, timeStatus, wheelPlace } from "./status.ts";
+import { bpmStatus, clock, gainStatus, keyStatus, leadingDeck, pitchStatus, timeStatus, wheelPlace } from "./status.ts";
 
 function check(name: string, ok: boolean) {
   if (!ok) throw new Error(name);
@@ -70,5 +70,17 @@ check("at the end of the fader is in reach", pitched(1.08, false) === "idle Pitc
 check("too far blinks before the start", pitched(1.28, false) === "alarm Far % true");
 check("too far is steady while it plays", pitched(0.78, true) === "alarm Far % false");
 check("a wider fader reaches further", pitched(1.1, false, 0.16) === "idle Pitch % false");
+
+const gained = (auto: number | null, trim: number | null, on = true, measured = true) => {
+  const is = gainStatus({ auto, trim, measured }, on);
+  return `${is.value} ${is.auto} ${is.trim} ${is.guess ? "Guess" : "dB"}`;
+};
+check("the gain is the sum of its parts", gained(-3.1, 2) === "−1.1 −3.1 +2.0 dB");
+check("nothing added has no sign", gained(-0.02, 0) === "0.0 0.0 0.0 dB");
+check("TRIM fully left is silence", gained(-3, null) === "−∞ −3.0 −∞ dB");
+check("a track that is not analysed is a guess", gained(-3, 0, true, false) === "−3.0 −3.0 0.0 Guess");
+check("switched off", gained(0, 1.5, false, false) === "+1.5 Off +1.5 dB");
+check("a deck that plays keeps its gain", gained(-3, 0, false) === "−3.0 −3.0 0.0 dB");
+check("no track has no gain", gainStatus(null, true).value === "—");
 
 console.log("status ok");

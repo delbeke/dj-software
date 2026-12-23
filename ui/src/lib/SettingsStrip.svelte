@@ -27,6 +27,8 @@
   const mark = $derived(id && deck ? (deck.cues.find((cue) => cue.kind === id.kind && cue.slot === id.slot) ?? null) : null);
   const snap = $derived(strip.quantize);
   const step = $derived(snap ? DIVISIONS.findIndex((width) => Math.abs(width - snap.division) < 1e-9) : 0);
+  /** Boxes at the right end of General. Keys make room for them in a narrow window. */
+  const warnings = $derived(Number(strip.outOfLine[0]) + Number(strip.outOfLine[1]) + Number(strip.limiter != null));
   const ms = $derived(deck ? deck.rate / 1000 : 0);
   const beat = $derived(deck?.grid ? beatFrames(deck.grid, deck.rate) : 0);
 
@@ -112,7 +114,7 @@
       </div>
     {/if}
   </div>
-  <div class="controls">
+  <div class="controls" data-boxes={subject.kind === "general" ? warnings : 0}>
     {#if subject.kind === "general"}
       <div class="set">
         <Key text="−" off={!snap || step <= 0} press={() => strip.setQuantize({ division: DIVISIONS[step - 1] })} />
@@ -131,7 +133,7 @@
         <StatusBox label="Range %" value={`±${Math.round(strip.range * 100)}`} width={76} />
         <Key text="+" off={nextRange(strip.range, 1) == null} press={() => strip.setRange(nextRange(strip.range, 1))} />
       </div>
-      <div class="set">
+      <div class="set keylock">
         {#each [0, 1] as number (number)}
           {@const on = strip.deck(number)?.keyLock ?? false}
           <Key text="Deck {number + 1}" small="Key lock" {on} off={!strip.deck(number)} press={() => strip.setKeyLock(number, !on)} />
@@ -142,7 +144,7 @@
           <Key text="Deck {number + 1}" small="Master" on={strip.master === number} off={!strip.deck(number)} press={() => strip.setMaster(number)} />
         {/each}
       </div>
-      <div class="set" class:yields={strip.outOfLine[0] && strip.outOfLine[1]}>
+      <div class="set xfader">
         <Key
           text="X-fader"
           small={strip.crossfader === false ? "Off" : "On"}
@@ -151,7 +153,7 @@
           off={strip.crossfader == null}
           press={() => strip.setCrossfader(!strip.crossfader)}
         />
-        <div class="lock" class:yields={strip.outOfLine[0] || strip.outOfLine[1]}>
+        <div class="lock">
           <Key
             text="Load lock"
             small={strip.loadLock === false ? "Off" : "On"}
@@ -160,9 +162,33 @@
             off={strip.loadLock == null}
             press={() => strip.setLoadLock(!strip.loadLock)}
           />
+          <Key
+            text="Auto gain"
+            small={strip.autoGain === false ? "Off" : "On"}
+            title="On makes every track as loud as the next. A deck that plays follows once it stops"
+            on={strip.autoGain ?? false}
+            off={strip.autoGain == null}
+            press={() => strip.setAutoGain(!strip.autoGain)}
+          />
         </div>
       </div>
       <div class="set end">
+        {#if strip.limiter}
+          {@const db = strip.limitDb.toFixed(1)}
+          {@const warn = strip.limiter === "warn"}
+          <div class="limiter" class:leaving={strip.limiter === "leaving"}>
+            <StatusBox
+              label="Limiter"
+              value={db === "0.0" ? db : `↓${db}`}
+              state={warn ? "warn" : "good"}
+              note={warn ? "dB" : "OK"}
+              title={warn
+                ? "The mix is too loud and is held back. Turn a TRIM knob or a channel fader down"
+                : "The mix was too loud a moment ago"}
+              width={96}
+            />
+          </div>
+        {/if}
         {#each [0, 1] as number (number)}
           {@const of = strip.deck(number)}
           {#if of && strip.outOfLine[number]}

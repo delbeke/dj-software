@@ -27,9 +27,11 @@ fn push(sender: &mut Producer<Directed>, command: Command) {
 }
 
 fn render(engine: &mut Engine, commands: &mut Consumer<Directed>) -> Vec<f32> {
-    let mut data = vec![1.0f32; 32 * CHANNELS];
+    // The limiter holds the sound back for 3 ms, so what a command changed is
+    // compared after that.
+    let mut data = vec![1.0f32; 512 * CHANNELS];
     render_engine(engine, commands, &mut data, CHANNELS as u16);
-    data
+    data.split_off(480 * CHANNELS)
 }
 
 fn main_pair(frame: &[f32]) -> [f32; 2] {

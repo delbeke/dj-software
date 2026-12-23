@@ -198,6 +198,14 @@ pub enum Command {
     SetCueMix(f32),
     /// Channel fader. `0` is silence, `1` is unity. Above 1 is still allowed.
     SetGain(f32),
+    /// The TRIM knob: a gain before the channel fader and the headphone cue.
+    /// `1` is unity. A value that is not a number is ignored, and negative
+    /// values stop at 0.
+    SetTrim(f32),
+    /// Whether each deck gets the gain that brings its track to the common
+    /// loudness. A deck that plays keeps the gain it has until it stops, so
+    /// the room hears no step. The deck index is ignored.
+    SetAutoGainOn(bool),
     /// Isolator gain for one band. `0` kills that band, `1` is unity, and
     /// above 1 boosts. A value that is not a number is ignored. Negative
     /// values stop at 0. All three bands at 1 leave the audio untouched.

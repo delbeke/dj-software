@@ -41,6 +41,16 @@ pub trait State {
         1.0
     }
 
+    /// Peak of the deck before its channel fader. `1` is full scale.
+    fn level(&self, _deck: u8) -> f64 {
+        0.0
+    }
+
+    /// The TRIM knob as a gain. `1` is unity.
+    fn trim(&self, _deck: u8) -> f64 {
+        1.0
+    }
+
     /// The deck is in the channel-cue sum.
     fn headphone_cue(&self, _deck: u8) -> bool {
         false

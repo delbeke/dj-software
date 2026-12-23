@@ -65,9 +65,13 @@ button.box:hover::after{content:"";position:absolute;inset:0;box-shadow:inset 0 
 .key[aria-pressed=true] small{opacity:1}
 .key:disabled,.key:disabled[aria-pressed]{background:none;box-shadow:none;color:#5c616b;cursor:default}
 .set input{width:96px;border:0;border-radius:0;background:var(--text);color:var(--ground);padding:0 6px;font:600 20px Bahnschrift,sans-serif;outline:0}
-.lock{display:flex}
-@container (max-width:1110px){.lock.yields{display:none}}
-@container (max-width:1030px){.yields{display:none}}
+.lock{display:flex;gap:2px}
+@container (max-width:1215px){[data-boxes="1"] .lock{display:none}}
+@container (max-width:1312px){[data-boxes="2"] .lock{display:none}}
+@container (max-width:1410px){[data-boxes="3"] .lock{display:none}}
+@container (max-width:1040px){[data-boxes="2"] .xfader{display:none}}
+@container (max-width:1282px){[data-boxes="3"] .xfader{display:none}}
+@container (max-width:1202px){[data-boxes="3"] .keylock{display:none}}
 @container (max-width:1180px){.controls{gap:14px;padding:0 8px}.key{min-width:28px;padding:0 3px}.key.word{min-width:36px}}
 
 .lib{font-size:13px}
@@ -157,7 +161,7 @@ function mk(n, at, playing) {
 }
 function reset(extra = () => {}) {
   deck = [mk(0, 96, false), mk(1, 124, false)];
-  set = {div:5, range:8, master:0, xfader:true, lock:true, glide:2, snaps:{"Cue set":true,"Cue jump":true,"Loop":true,"Play":true,"Beat jump":true}, phase:true};
+  set = {div:5, range:8, master:0, xfader:true, lock:true, gain:true, limit:0, glide:2, snaps:{"Cue set":true,"Cue jump":true,"Loop":true,"Play":true,"Beat jump":true}, phase:true};
   open({k:"rest"}); extra(); hardware();
 }
 const SITUATIONS = {
@@ -221,10 +225,10 @@ const VIEW = {
     return ["General", `Both decks${fxBox()}`, "",
       group(key("div-", "−", "", {off:!set.div}) + box({label:"Quantize",v:DIV[set.div],note:["","","","","","Beat","Beats",""][set.div],act:"open:quantize",w:100,title:"Choose what snaps"}) + key("div+", "+", "", {off:set.div === DIV.length - 1})) +
       group(key("range-", "−", "", {off:set.range === RANGE[0]}) + box({label:"Range %",v:"±" + set.range,w:76}) + key("range+", "+", "", {off:set.range === RANGE.at(-1)})) +
-      group([0, 1].map(i => key(`keylock:${i}`, `Deck ${i + 1}`, "Key lock", {on:deck[i].keylock})).join("")) +
+      group([0, 1].map(i => key(`keylock:${i}`, `Deck ${i + 1}`, "Key lock", {on:deck[i].keylock})).join(""), "keylock") +
       group([0, 1].map(i => key(`master:${i}`, `Deck ${i + 1}`, "Master", {on:set.master === i})).join("")) +
-      group(key("xfader", "X-fader", set.xfader ? "On" : "Off", {on:set.xfader, title:"Off leaves both decks at the level of a centred crossfader"}) + `<div class="lock ${deck.some(outOfLine) ? "yields" : ""}">${key("lock", "Load lock", set.lock ? "On" : "Off", {on:set.lock, title:"On keeps the track of a deck that plays"})}</div>`, deck.every(outOfLine) ? "yields" : "") +
-      group([0, 1].map(i => outOfLine(deck[i]) ? faderBox(deck[i], `Fader ${i + 1}`, `open:tempo:${i}`, 96) : "").join(""), "end")];
+      group(key("xfader", "X-fader", set.xfader ? "On" : "Off", {on:set.xfader, title:"Off leaves both decks at the level of a centred crossfader"}) + `<div class="lock">${key("lock", "Load lock", set.lock ? "On" : "Off", {on:set.lock, title:"On keeps the track of a deck that plays"})}${key("gain", "Auto gain", set.gain ? "On" : "Off", {on:set.gain, title:"On makes every track as loud as the next. A deck that plays follows once it stops"})}</div>`, "xfader") +
+      group((set.limit ? box({label:"Limiter", v:`↓${set.limit.toFixed(1)}`, s:"warn", note:"dB", w:96, title:"The mix is too loud and is held back. Turn a TRIM knob or a channel fader down"}) : "") + [0, 1].map(i => outOfLine(deck[i]) ? faderBox(deck[i], `Fader ${i + 1}`, `open:tempo:${i}`, 96) : "").join(""), "end")];
   },
   quantize() {
     return ["Quantize", "Both decks", "",
@@ -269,7 +273,7 @@ const VIEW = {
 let shown = "";
 function render() {
   const [title, line, colour, controls] = VIEW[subject.k](subject);
-  const html = `<div class="subject" style="--track:${colour || "transparent"}"><div class="title">${title}</div><div class="artist">${line}</div></div><div class="controls">${controls}</div>`;
+  const html = `<div class="subject" style="--track:${colour || "transparent"}"><div class="title">${title}</div><div class="artist">${line}</div></div><div class="controls" data-boxes="${subject.k === "rest" ? deck.filter(outOfLine).length + (set.limit ? 1 : 0) : 0}">${controls}</div>`;
   $("strip").classList.toggle("gone", subject.k === "rest" && $("rest").value === "hide");
   if (html === shown) return;
   const held = document.activeElement?.closest?.("#strip") && document.activeElement.dataset.a;
@@ -297,6 +301,7 @@ function act(a, big) {
   }
   if (head === "xfader") set.xfader = !set.xfader;
   if (head === "lock") set.lock = !set.lock;
+  if (head === "gain") set.gain = !set.gain;
   if (head === "keylock") deck[arg].keylock = !deck[arg].keylock;
   if (head === "master") set.master = +arg;
   if (head === "glide") set.glide = +arg;

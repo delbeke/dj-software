@@ -354,20 +354,55 @@ button.status-box.open,
   font: 600 20px Bahnschrift, sans-serif;
 }
 
-.strip .lock {
+/* The wrapper is only there to fade. The time is LIMIT_FADE_MS in strip.ts. */
+.strip .limiter {
   display: flex;
+  transition: opacity 200ms linear;
 }
 
-/* A fader box needs the room of the load lock key, and two of them also that
- * of the crossfader key. */
-@container (max-width: 1110px) {
-  .strip .lock.yields {
+.strip .limiter.leaving {
+  opacity: 0;
+}
+
+.strip .lock {
+  display: flex;
+  gap: 2px;
+}
+
+/* The boxes at the right end need room, and more of them need more. The keys
+ * that can wait give it up in turn. Each width is where the row stops fitting. */
+@container (max-width: 1215px) {
+  .strip [data-boxes="1"] .lock {
     display: none;
   }
 }
 
-@container (max-width: 1030px) {
-  .strip .yields {
+@container (max-width: 1312px) {
+  .strip [data-boxes="2"] .lock {
+    display: none;
+  }
+}
+
+@container (max-width: 1410px) {
+  .strip [data-boxes="3"] .lock {
+    display: none;
+  }
+}
+
+@container (max-width: 1040px) {
+  .strip [data-boxes="2"] .xfader {
+    display: none;
+  }
+}
+
+@container (max-width: 1282px) {
+  .strip [data-boxes="3"] .xfader {
+    display: none;
+  }
+}
+
+@container (max-width: 1202px) {
+  .strip [data-boxes="3"] .keylock {
     display: none;
   }
 }
@@ -466,6 +501,36 @@ button.status-box.open,
   display: block;
   width: 100%;
   height: 100%;
+}
+
+/* The left wave gives up a line for the gain, in plain small text, and as much
+   below, so its centre stays level with the right wave's. */
+.overview {
+  display: grid;
+  grid-template-rows: 20px minmax(0, 1fr) 20px;
+  min-width: 0;
+  min-height: 0;
+}
+
+.gain {
+  display: flex;
+  justify-content: flex-end;
+  gap: 16px;
+  overflow: hidden;
+  color: var(--text-quiet);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  line-height: 20px;
+  white-space: nowrap;
+}
+
+/* Wide enough for `−12.5`, so the line does not shift while a knob turns. */
+.gain b {
+  display: inline-block;
+  min-width: 28px;
+  color: var(--text);
+  font-weight: 400;
+  text-align: right;
 }
 
 /* Cue heads and numbered flags, over the wave. */

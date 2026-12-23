@@ -5,7 +5,7 @@
   import StatusBox from "./StatusBox.svelte";
   import { place, type MarkId } from "./strip";
   import type { Strip } from "./strip.svelte";
-  import { bpmStatus, clock, keyStatus, pitchStatus, timeStatus } from "./status";
+  import { bpmStatus, clock, gainStatus, keyStatus, pitchStatus, timeStatus } from "./status";
   import { heardBpm, tempoPercent } from "./tempo";
   import { drag } from "./pane/drag.svelte";
   import { attachWaveform, liveLoop, loopKey, type Edit } from "./waveform";
@@ -52,6 +52,7 @@
     return view?.bpm != null ? { bpm: view.bpm, origin: view.originFrame ?? 0 } : null;
   });
   const bpm = $derived(heardBpm(grid?.bpm ?? null, tempo));
+  const gainIs = $derived(gainStatus(view ? (live?.gain ?? null) : null, strip.autoGain ?? true));
   const percent = $derived(tempoPercent(tempo));
   const cueKey = $derived(
     cues.map((cue) => `${cue.kind}${cue.slot}:${cue.frame}-${cue.endFrame ?? ""}${cue.auto ? "a" : ""}`).join(","),
@@ -294,16 +295,27 @@
     </div>
   </div>
   <div class="waves">
-    <!-- A shortcut. The boxes and the keys of the strip do the same without a mouse. -->
-    <!-- svelte-ignore a11y_no_static_element_interactions -->
-    <div
-      class="wave"
-      style:cursor={overviewCursor}
-      onpointerdown={(event) => waveDown(event, false)}
-      onpointermove={(event) => waveMove(event, false)}
-    >
-      <canvas bind:this={overviewCanvas}></canvas>
-      <canvas class="marks" bind:this={overviewMarks}></canvas>
+    <div class="overview">
+      <div class="gain">
+        {#if view}
+          <span title="Added to the track before the channel fader">Gain <b>{gainIs.value}</b> dB</span>
+          <span title={gainIs.guess ? "This track is not analysed yet, so auto gain takes it for a club track" : "What auto gain adds"}
+            >Auto <b>{gainIs.auto}</b>{#if gainIs.guess}{" guess"}{/if}</span
+          >
+          <span title="What the TRIM knob adds">Trim <b>{gainIs.trim}</b></span>
+        {/if}
+      </div>
+      <!-- A shortcut. The boxes and the keys of the strip do the same without a mouse. -->
+      <!-- svelte-ignore a11y_no_static_element_interactions -->
+      <div
+        class="wave"
+        style:cursor={overviewCursor}
+        onpointerdown={(event) => waveDown(event, false)}
+        onpointermove={(event) => waveMove(event, false)}
+      >
+        <canvas bind:this={overviewCanvas}></canvas>
+        <canvas class="marks" bind:this={overviewMarks}></canvas>
+      </div>
     </div>
     <!-- svelte-ignore a11y_no_static_element_interactions -->
     <div

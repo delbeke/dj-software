@@ -81,6 +81,25 @@ export function faderGap(tempo: number, fader: number, range: number): number {
   return (tempo - 1 - fader * range) * 100;
 }
 
+/** From here the limiter takes punch out of the kick, so it is worth a word. */
+export const LIMIT_DB = 3;
+
+/** Orange for at least this long, so one loud beat can be read. */
+const LIMIT_HOLD_MS = 1_000;
+const LIMIT_CALM_MS = 5_000;
+/** As long as the fade of `.limiter` in app.css. */
+const LIMIT_FADE_MS = 200;
+
+export type LimiterBox = "warn" | "good" | "leaving" | null;
+
+/** The limiter's box, `quiet` ms after it last took LIMIT_DB off: orange, then
+ * green for five seconds, then a fade. */
+export function limiterBox(quiet: number): LimiterBox {
+  if (quiet < LIMIT_HOLD_MS) return "warn";
+  if (quiet < LIMIT_HOLD_MS + LIMIT_CALM_MS) return "good";
+  return quiet < LIMIT_HOLD_MS + LIMIT_CALM_MS + LIMIT_FADE_MS ? "leaving" : null;
+}
+
 /** The fader is too far from the deck's tempo for soft takeover to catch. */
 export function outOfLine(tempo: number, fader: number, range: number): boolean {
   return range > 0 && Math.abs(fader - (tempo - 1) / range) / 2 > CATCH;

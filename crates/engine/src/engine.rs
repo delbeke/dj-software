@@ -8,18 +8,52 @@ use crate::deck::Deck;
 use crate::echo::Echo;
 use crate::eq::Glide;
 use crate::grid::Quantize;
+use crate::limiter::Limiter;
 use crate::sync::Sync;
 
 /// Most frames rendered between two sync updates. The per-deck buffers are this long.
 const CHUNK: usize = 256;
 /// How long switching the crossfader on or off takes.
 const CROSSFADER_SWITCH_SECONDS: f64 = 0.01;
+/// How long a turn of TRIM takes to be heard in full, so it does not crackle.
+const TRIM_SECONDS: f64 = 0.01;
+
+/// How slowly a level meter falls, about 29 dB in a second. It rises at once.
+const METER_SECONDS: f64 = 0.3;
+
+/// The gain in front of the channel fader: the track's own, and the knob.
+struct Strip {
+    /// Brings this track to the common loudness.
+    auto: f32,
+    /// `auto`, or 1 while auto gain is off. Only moves while the deck is stopped.
+    applied: f32,
+    trim: f32,
+    /// `applied` times `trim`, as heard.
+    heard: Glide,
+    /// The peak after EQ, filter, and this gain, falling slowly.
+    level: f32,
+}
+
+impl Strip {
+    fn new() -> Self {
+        Self {
+            auto: 1.0,
+            applied: 1.0,
+            trim: 1.0,
+            heard: Glide::at(1.0),
+            level: 0.0,
+        }
+    }
+}
+
 /// The mix. Decks are numbered from 0 so a later client can open deck 3
 /// without a new engine.
 pub struct Engine {
     pub(crate) decks: Vec<Deck>,
     buffers: Vec<Vec<[f32; 2]>>,
     gains: Vec<f32>,
+    strips: Vec<Strip>,
+    auto_gain_on: bool,
     /// 0 is all deck 0, 1 is all deck 1. Ignored when there is only one deck.
     crossfader: f32,
     /// Whether the crossfader is in the mix.
@@ -35,6 +69,8 @@ pub struct Engine {
     headphone_cue: Vec<bool>,
     /// The one effect, on a channel or on the mix.
     echo: Echo,
+    /// The main output, then the headphones.
+    limiters: [Limiter; 2],
     pub(crate) output_rate: u32,
     pub(crate) quantize: Quantize,
     pub(crate) sync: Sync,
@@ -70,6 +106,8 @@ impl Engine {
         Self {
             buffers: (0..count).map(|_| vec![[0.0; 2]; CHUNK]).collect(),
             gains: vec![1.0; count],
+            strips: (0..count).map(|_| Strip::new()).collect(),
+            auto_gain_on: true,
             decks,
             crossfader: 0.5,
             crossfader_on: true,
@@ -78,6 +116,7 @@ impl Engine {
             master_cue: false,
             headphone_cue: vec![false; count],
             echo: Echo::new(count, output_rate),
+            limiters: [Limiter::new(output_rate), Limiter::new(output_rate)],
             output_rate,
             quantize: Quantize::default(),
             sync: Sync::new(count),
@@ -101,6 +140,7 @@ impl Engine {
         }
         self.crossfader_in = Glide::at(self.crossfader_in.target);
         self.echo = self.echo.at_rate(rate);
+        self.limiters = [Limiter::new(rate), Limiter::new(rate)];
         self.output_rate = rate;
     }
 
@@ -127,6 +167,56 @@ impl Engine {
     /// Channel fader for deck `index`, or unity for a deck that does not exist.
     pub fn gain(&self, index: usize) -> f32 {
         self.gains.get(index).copied().unwrap_or(1.0)
+    }
+
+    /// See [`Command::SetTrim`].
+    pub fn set_trim(&mut self, index: usize, trim: f32) {
+        if let Some(strip) = self.strips.get_mut(index).filter(|_| trim.is_finite()) {
+            strip.trim = trim.max(0.0);
+        }
+    }
+
+    /// The TRIM knob of deck `index`, or unity for a deck that does not exist.
+    pub fn trim(&self, index: usize) -> f32 {
+        self.strips.get(index).map_or(1.0, |strip| strip.trim)
+    }
+
+    /// The gain that brings the track on deck `index` to the common loudness.
+    /// Call it when a file goes on the deck: it applies at once, also when
+    /// the deck plays, because the old track is gone.
+    pub fn set_auto_gain(&mut self, index: usize, gain: f32) {
+        let on = self.auto_gain_on;
+        if let Some(strip) = self.strips.get_mut(index).filter(|_| gain.is_finite()) {
+            strip.auto = gain.max(0.0);
+            strip.applied = if on { strip.auto } else { 1.0 };
+            strip.heard = Glide::at(strip.applied * strip.trim);
+        }
+    }
+
+    /// The auto gain heard on deck `index` now, without TRIM.
+    pub fn auto_gain(&self, index: usize) -> f32 {
+        self.strips.get(index).map_or(1.0, |strip| strip.applied)
+    }
+
+    /// See [`Command::SetAutoGainOn`].
+    pub fn set_auto_gain_on(&mut self, on: bool) {
+        self.auto_gain_on = on;
+    }
+
+    pub fn auto_gain_on(&self) -> bool {
+        self.auto_gain_on
+    }
+
+    /// The level meter of deck `index`: its peak before the channel fader, with
+    /// auto gain, TRIM, EQ, and filter in it. `1` is full scale.
+    pub fn channel_level(&self, index: usize) -> f32 {
+        self.strips.get(index).map_or(0.0, |strip| strip.level)
+    }
+
+    /// How far the limiter turned the main output down, as a gain: 1 is not at
+    /// all. It falls back over a second, so a screen can follow it.
+    pub fn limiting(&self) -> f32 {
+        self.limiters[0].meter()
     }
 
     /// `0` is all deck 0, `1` is all deck 1. A value that is not a number is ignored.
@@ -318,6 +408,14 @@ impl Engine {
             return;
         }
         match command {
+            Command::SetTrim(trim) => {
+                self.set_trim(deck, trim);
+                return;
+            }
+            Command::SetAutoGainOn(on) => {
+                self.set_auto_gain_on(on);
+                return;
+            }
             Command::SetFx(on) => {
                 self.echo.on = on;
                 return;
@@ -478,6 +576,15 @@ impl Engine {
         }
     }
 
+    /// [`Engine::process_buses`] for a sound card: both buses go through a
+    /// limiter, so neither can clip. They come out 3 ms later, together.
+    pub fn process_limited(&mut self, master: &mut [[f32; 2]], cue: &mut [[f32; 2]]) {
+        let count = master.len().min(cue.len());
+        self.process_buses(&mut master[..count], &mut cue[..count]);
+        self.limiters[0].process(&mut master[..count]);
+        self.limiters[1].process(&mut cue[..count]);
+    }
+
     fn render_chunk(&mut self, master: &mut [[f32; 2]], cue: &mut [[f32; 2]]) {
         self.update_bends();
         let count = master.len();
@@ -492,7 +599,20 @@ impl Engine {
             // A glide moved the tempo, and the other deck goes along.
             self.pull(index, mates);
         }
+        let glide = (f64::from(rate) * TRIM_SECONDS) as u32;
+        for (strip, deck) in self.strips.iter_mut().zip(&self.decks) {
+            if !deck.is_playing() {
+                strip.applied = if self.auto_gain_on { strip.auto } else { 1.0 };
+            }
+            strip.heard.aim(strip.applied * strip.trim, glide);
+        }
         self.mix(master, cue);
+        for strip in &mut self.strips {
+            // Silence, before the fall gets too small to calculate quickly.
+            if strip.level < 1e-6 {
+                strip.level = 0.0;
+            }
+        }
     }
 
     /// What the crossfader leaves of deck 0 and of deck 1, with this much of
@@ -506,10 +626,12 @@ impl Engine {
         (angle.cos(), angle.sin())
     }
 
-    /// How loud `deck` is in the mix: its fader and its side of the crossfader.
+    /// How loud `deck` is in the mix: its TRIM, its fader, and its side of the
+    /// crossfader. Auto gain is left out: it is what makes two tracks equal.
     pub(crate) fn level(&self, deck: usize) -> f32 {
         let (deck0, deck1) = self.crossfade(self.crossfader_in.target);
         self.gain(deck)
+            * self.trim(deck)
             * match deck {
                 0 => deck0,
                 1 => deck1,
@@ -535,6 +657,7 @@ impl Engine {
         debug_assert_eq!(master.len(), cue.len());
         let bpm = self.fx_bpm();
         let echoing = self.echo.aim(bpm);
+        let fall = (-1.0 / (f64::from(self.output_rate) * METER_SECONDS)).exp() as f32;
         let (mut deck0, mut deck1) = self.crossfade(self.crossfader_in.now);
         for (index, frame) in master.iter_mut().enumerate() {
             if self.crossfader_in.now != self.crossfader_in.target {
@@ -545,7 +668,12 @@ impl Engine {
             let mut cued = [0.0f32; 2];
             let mut feed = [0.0f32; 2];
             for deck in 0..self.decks.len() {
-                let sample = self.buffers[deck][index];
+                let strip = &mut self.strips[deck];
+                let trim = strip.heard.next();
+                let sample = self.buffers[deck][index].map(|sample| sample * trim);
+                strip.level = (strip.level * fall)
+                    .max(sample[0].abs())
+                    .max(sample[1].abs());
                 let mut gain = self.gains[deck];
                 if deck == 0 {
                     gain *= deck0;

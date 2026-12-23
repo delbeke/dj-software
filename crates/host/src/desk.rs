@@ -89,6 +89,7 @@ impl Desk {
                 }
             }
             Control::Crossfader { on } => self.send(0, Command::SetCrossfaderOn(on)),
+            Control::AutoGain { on } => self.send(0, Command::SetAutoGainOn(on)),
             Control::LoadLock { on } => self.stage.set_load_lock(on),
             Control::Seek {
                 deck,

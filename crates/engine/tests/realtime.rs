@@ -112,8 +112,13 @@ fn commands_and_rendering_do_not_allocate() {
         engine.apply(1, Command::SetHeadphoneCue(true));
         engine.apply(0, Command::SetHeadphoneCue(false));
         engine.apply(9, Command::SetHeadphoneCue(true));
+        engine.apply(0, Command::SetTrim(2.8));
+        engine.apply(9, Command::SetTrim(2.0));
+        engine.apply(0, Command::SetAutoGainOn(false));
+        engine.set_auto_gain(1, 0.7);
         let mut cue = [[0.0f32; 2]; 512];
         for _ in 0..20 {
+            engine.process_limited(&mut buffer, &mut cue);
             engine.process(&mut buffer);
             engine.process_buses(&mut buffer, &mut cue);
         }

@@ -63,7 +63,7 @@ Each deck is one horizontal strip. The strips are stacked, one above the other. 
 └───────────────────────────────────────────────────────┘
 ```
 
-The left column stays small: title, artist, BPM, key, time. Cues and loops are marks on the waveform, not a second widget. The library fills whatever is left under the decks. No EQ, no crossfader, no pad grid, no transport row.
+The left column stays small: title, artist, BPM, key, time, and pitch. Cues and loops are marks on the waveform, not a second widget. The library fills whatever is left under the decks. No EQ, no crossfader, no pad grid, no transport row.
 
 Zoom, search, and loading a track still need a way to happen from the laptop when a hand is not on the controller. Those are keyboard shortcuts and direct manipulation of the waveform and the list, not a copied mixer.
 
@@ -114,7 +114,7 @@ One narrow row between the decks and the library, for settings the hardware has 
 
 | Subject | Opens from | Holds |
 |---|---|---|
-| General | Nothing open, or Esc | The effect's length and channel, quantize division, fader range, key lock and master per deck, the crossfader on or off, the load lock, and the box of a fader that is out of line |
+| General | Nothing open, or Esc | The effect's length and channel, quantize division, fader range, key lock and master per deck, the crossfader on or off, the load lock, auto gain, and the boxes of a fader that is out of line and of a limiter that works hard |
 | Quantize | The quantize box | Division, what snaps, phase source |
 | Beat grid | A deck's BPM box | Move by beat or ms, beat 1 at the playhead, BPM by step, typing, tap, half, double |
 | Tempo | A deck's pitch box, or a fader box | Deck and fader side by side, and a glide to the fader or to zero: now, or over 1, 4, or 16 bars |
@@ -200,6 +200,22 @@ One effect at a time, on one channel or on the whole mix, worked from the BEAT F
 - The headphone cue of a deck stays without the effect.
 - The knob is taken wherever it is while the effect is off. While it is on, it has to catch the depth first.
 - The screen shows the length and the channel in one box, because the FLX4 has no display for them.
+
+## Loudness
+
+Three stages, in this order: auto gain and TRIM on each deck, and a limiter at the end.
+
+- Auto gain brings every track to -11 LUFS, from the loudness and the peak the analyser stored. Club tracks are made at about -8, so most are turned down, and two decks fit under full scale together. A quiet track is turned up only until its own peak is at full scale.
+- A track that is not analysed yet is taken for a club track at -8.
+- It is on by default. The settings strip switches it. `mixer.auto_gain` and `mixer.auto_gain_lufs` in the config file are the state at the start and the target.
+- A deck that plays keeps its gain when auto gain is switched. It follows once it stops, so the room hears no step.
+- TRIM is the manual gain on top. 12 o'clock leaves the deck as it is, fully right is +9 dB, and fully left is silence. It belongs to the channel, so another track does not reset it.
+- A small line above each deck's overview shows the total in dB and its two parts, so it is clear why a track is louder or quieter.
+- Both come before the channel fader and the headphone cue, so what is matched in the headphones is matched in the room. TRIM counts when the engine decides which deck is louder, and auto gain does not.
+- The level meters on the controller show each deck before its channel fader, with auto gain, TRIM, and EQ in it. The top is full scale and the bottom is 30 dB under it. The screen does not repeat them.
+- The limiter is always on. It looks 3 ms ahead and turns the mix down before a peak, so nothing passes -1 dBFS and nothing is clipped. The headphones have their own. A mix under that level passes unchanged, 3 ms later.
+- The screen warns when the limiter takes 3 dB or more off. That means a TRIM knob or a fader is too high. The box stays five seconds after it is over, so it is not missed.
+- There is no compressor. Club tracks are compressed already, and another one would take the punch out of them.
 
 ## Start on next cue
 

@@ -4,7 +4,7 @@
 
 import type { Control, CueMark, DeckLive, Effect, DeskState, LoadedTrack, Snap } from "./api";
 import {
-  beatFrames, GLIDE_BARS, MAX_BPM, MIN_BPM, moved, outOfLine, sameMark, settled, tappedBpm, type Grid, type MarkId,
+  beatFrames, GLIDE_BARS, LIMIT_DB, limiterBox, MAX_BPM, MIN_BPM, moved, outOfLine, sameMark, settled, tappedBpm, type Grid, type LimiterBox, type MarkId,
 } from "./strip.ts";
 
 export type Subject =
@@ -56,6 +56,8 @@ export class Strip {
   glide = $state(2);
   taps = $state.raw<number[]>([]);
   outOfLine = $state<[boolean, boolean]>([false, false]);
+  limiter = $state<LimiterBox>(null);
+  private limitedAt = -Infinity;
   private undoable = $state.raw<Before[]>([]);
   private sent = $state.raw<Sent[]>([]);
   /** Quantize as last asked for. A second press builds on it, not on the deck's older answer. */
@@ -131,6 +133,16 @@ export class Strip {
     return this.state().loadLock ?? null;
   }
 
+  /** Null until the host has said. */
+  get autoGain(): boolean | null {
+    return this.state().autoGain ?? null;
+  }
+
+  /** How many dB the limiter takes off. */
+  get limitDb(): number {
+    return this.state().limitDb ?? 0;
+  }
+
   get quantize(): Snap | null {
     return this.asked?.snap ?? this.state().quantize ?? null;
   }
@@ -178,6 +190,8 @@ export class Strip {
       const same = answer && (Object.keys(snap) as (keyof Snap)[]).every((name) => snap[name] === answer[name]);
       if (same || now - at >= ANSWER_MS) this.asked = null;
     }
+    if (this.limitDb >= LIMIT_DB) this.limitedAt = now;
+    this.limiter = limiterBox(now - this.limitedAt);
     const subject = this.subject;
     if ("deck" in subject && this.deck(subject.deck)?.track !== this.openedFor) this.close();
     for (const index of [0, 1]) {
@@ -325,6 +339,10 @@ export class Strip {
 
   setCrossfader(on: boolean) {
     this.send({ do: "crossfader", on });
+  }
+
+  setAutoGain(on: boolean) {
+    this.send({ do: "autoGain", on });
   }
 
   setLoadLock(on: boolean) {

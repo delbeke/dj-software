@@ -10,6 +10,7 @@ mod engine;
 mod eq;
 mod grid;
 mod keylock;
+mod limiter;
 mod sinc;
 mod sync;
 

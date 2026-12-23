@@ -1429,3 +1429,109 @@ fn a_main_or_hot_cue_set_near_a_beat_is_stored_on_it_and_nothing_else_moves() {
     engine.apply(0, Command::ToggleCue(CueSlot::Hot(4)));
     assert_eq!(engine.deck(0).unwrap().cue(CueSlot::Hot(4)), Some(24_100.0), "a snap of 0 is off");
 }
+
+/// One deck playing a held level, alone on the crossfader.
+fn held(level: f32) -> Engine {
+    let rate = 48_000;
+    let mut engine = Engine::new(rate);
+    let audio = Audio::from_frames(rate, vec![[level; 2]; rate as usize * 4]);
+    engine.deck_mut(0).unwrap().load(audio);
+    engine.set_crossfader(0.0);
+    engine
+}
+
+fn last(engine: &mut Engine) -> (f32, f32) {
+    let mut master = vec![[0.0; 2]; 4_800];
+    let mut cue = master.clone();
+    engine.process_buses(&mut master, &mut cue);
+    (master[4_799][0], cue[4_799][0])
+}
+
+#[test]
+fn auto_gain_and_trim_come_before_the_fader_and_the_headphones() {
+    let mut engine = held(0.5);
+    engine.set_auto_gain(0, 0.5);
+    engine.apply(0, Command::SetHeadphoneCue(true));
+    engine.apply(0, Command::Play);
+    assert_eq!(last(&mut engine), (0.25, 0.25));
+    engine.apply(0, Command::SetTrim(2.0));
+    engine.apply(0, Command::SetGain(0.5));
+    assert_eq!(last(&mut engine), (0.25, 0.5));
+    engine.apply(0, Command::SetTrim(f32::NAN));
+    engine.apply(7, Command::SetTrim(3.0));
+    assert_eq!(engine.trim(0), 2.0);
+}
+
+#[test]
+fn a_turn_of_trim_does_not_step() {
+    let mut engine = held(0.5);
+    engine.apply(0, Command::Play);
+    last(&mut engine);
+    engine.apply(0, Command::SetTrim(0.0));
+    let mut output = vec![[0.0; 2]; 960];
+    engine.process(&mut output);
+    let step = output
+        .windows(2)
+        .map(|pair| (pair[1][0] - pair[0][0]).abs())
+        .fold(0.0, f32::max);
+    assert!(step < 0.002, "{step}");
+    assert_eq!(output[959], [0.0; 2]);
+}
+
+#[test]
+fn switching_auto_gain_waits_until_the_deck_stops() {
+    let mut engine = held(0.5);
+    engine.set_auto_gain(0, 0.5);
+    engine.apply(0, Command::Play);
+    assert_eq!(last(&mut engine).0, 0.25);
+    engine.apply(0, Command::SetAutoGainOn(false));
+    assert_eq!(last(&mut engine).0, 0.25, "the room hears no step");
+    engine.apply(0, Command::Pause);
+    last(&mut engine);
+    engine.apply(0, Command::Play);
+    assert_eq!(last(&mut engine).0, 0.5);
+    // Another track while it is off, and on again before it starts.
+    engine.set_auto_gain(0, 0.25);
+    assert_eq!(engine.auto_gain(0), 1.0);
+}
+
+#[test]
+fn two_loud_decks_stay_under_full_scale_on_both_outputs() {
+    let rate = 48_000;
+    let mut engine = Engine::new(rate);
+    for deck in 0..2 {
+        engine.deck_mut(deck).unwrap().load(tone(110.0, rate, rate * 2));
+        engine.apply(deck, Command::SetTrim(2.8));
+        engine.apply(deck, Command::SetHeadphoneCue(true));
+        engine.apply(deck, Command::Play);
+    }
+    let mut master = vec![[0.0; 2]; rate as usize];
+    let mut cue = master.clone();
+    engine.process_limited(&mut master, &mut cue);
+    for bus in [&master, &cue] {
+        let peak = bus.iter().flatten().fold(0.0f32, |top, s| top.max(s.abs()));
+        assert!(peak < 0.9 && peak > 0.7, "{peak}");
+    }
+    assert!(engine.limiting() < 0.5);
+}
+
+#[test]
+fn the_level_meter_reads_before_the_fader_and_falls_after_a_stop() {
+    let mut engine = held(0.5);
+    engine.apply(0, Command::SetGain(0.0));
+    engine.apply(0, Command::SetTrim(1.5));
+    engine.apply(0, Command::Play);
+    last(&mut engine);
+    assert!((engine.channel_level(0) - 0.75).abs() < 0.001);
+    assert_eq!(engine.channel_level(1), 0.0);
+    assert_eq!(engine.channel_level(9), 0.0);
+    engine.apply(0, Command::Pause);
+    let mut second = vec![[0.0; 2]; 48_000];
+    engine.process(&mut second);
+    let fell = 20.0 * (engine.channel_level(0) / 0.75).log10();
+    assert!((-31.0..=-26.0).contains(&fell), "{fell} dB");
+    for _ in 0..6 {
+        engine.process(&mut second);
+    }
+    assert_eq!(engine.channel_level(0), 0.0);
+}

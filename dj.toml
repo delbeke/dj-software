@@ -22,6 +22,12 @@ load_lock = true
 # decks at the level of a centred crossfader. The settings strip switches it.
 # The default is true.
 crossfader = false
+# Bring every track to the same loudness. The settings strip switches it.
+auto_gain = true
+# That loudness, in LUFS. Club tracks are made at about -8, so most are turned
+# down, which leaves room for two at once. Higher is louder and gives the
+# limiter more to do.
+auto_gain_lufs = -11
 
 [effects]
 # How much of each echo comes back in the next one, 0 to 0.9. Lower is a

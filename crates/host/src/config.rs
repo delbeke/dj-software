@@ -26,6 +26,11 @@
 //! # Whether the crossfader is in the mix when the app starts. Off holds both
 //! # decks at the level of a centred crossfader. The settings strip switches it.
 //! crossfader = true
+//! # Bring every track to the same loudness. The settings strip switches it.
+//! auto_gain = true
+//! # That loudness, in LUFS. Club tracks are made at about -8, so most are
+//! # turned down, which leaves room for two at once.
+//! auto_gain_lufs = -11
 //!
 //! [effects]
 //! # How much of each echo comes back in the next one, 0 to 0.9. Lower is a
@@ -96,11 +101,19 @@ impl Default for DeckConfig {
 pub struct MixerConfig {
     /// Whether the crossfader is in the mix at the start.
     pub crossfader: bool,
+    /// Whether tracks are brought to one loudness at the start.
+    pub auto_gain: bool,
+    /// The loudness auto gain aims for, in LUFS.
+    pub auto_gain_lufs: f64,
 }
 
 impl Default for MixerConfig {
     fn default() -> Self {
-        Self { crossfader: true }
+        Self {
+            crossfader: true,
+            auto_gain: true,
+            auto_gain_lufs: -11.0,
+        }
     }
 }
 
@@ -150,6 +163,12 @@ impl Config {
         if !snap.is_finite() || !(0.0..=500.0).contains(&snap) {
             return Err(HostError::Usage(format!(
                 "config: deck.cue_snap_ms has to be between 0 and 500, got {snap}"
+            )));
+        }
+        let lufs = config.mixer.auto_gain_lufs;
+        if !(-30.0..=0.0).contains(&lufs) {
+            return Err(HostError::Usage(format!(
+                "config: mixer.auto_gain_lufs has to be between -30 and 0, got {lufs}"
             )));
         }
         let feedback = config.effects.echo_feedback;
@@ -227,6 +246,17 @@ mod tests {
         assert!(Config::default().mixer.crossfader);
         let off = Config::parse("[mixer]\ncrossfader = false\n").unwrap();
         assert!(!off.mixer.crossfader);
+    }
+
+    #[test]
+    fn auto_gain_is_on_at_minus_11_and_can_be_moved_or_turned_off() {
+        assert!(Config::default().mixer.auto_gain);
+        assert_eq!(Config::default().mixer.auto_gain_lufs, -11.0);
+        let config = Config::parse("[mixer]\nauto_gain = false\nauto_gain_lufs = -14\n").unwrap();
+        assert!(!config.mixer.auto_gain);
+        assert_eq!(config.mixer.auto_gain_lufs, -14.0);
+        assert!(Config::parse("[mixer]\nauto_gain_lufs = 3\n").is_err());
+        assert!(Config::parse("[mixer]\nauto_gain_lufs = nan\n").is_err());
     }
 
     #[test]
