@@ -354,7 +354,18 @@ button.status-box.open,
   font: 600 20px Bahnschrift, sans-serif;
 }
 
-/* Both fader boxes need the room of the crossfader key. */
+.strip .lock {
+  display: flex;
+}
+
+/* A fader box needs the room of the load lock key, and two of them also that
+ * of the crossfader key. */
+@container (max-width: 1110px) {
+  .strip .lock.yields {
+    display: none;
+  }
+}
+
 @container (max-width: 1030px) {
   .strip .yields {
     display: none;

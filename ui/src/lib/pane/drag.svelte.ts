@@ -20,7 +20,8 @@ export type DropTarget =
   | { kind: "list"; index: number }
   | { kind: "node"; id: number; place: "into" | "before" | "after" }
   | { kind: "collection" }
-  | { kind: "deck"; deck: number }
+  /** `refused` is a deck that plays with the load lock on. */
+  | { kind: "deck"; deck: number; refused: boolean }
   /** A place in the pinned list: before the line at `index`, or the end. */
   | { kind: "pin"; index: number };
 

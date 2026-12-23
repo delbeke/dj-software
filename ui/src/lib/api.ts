@@ -175,6 +175,8 @@ export type DeckLive = {
   gliding?: boolean;
   /** Where the hardware tempo fader points: -1 slow, 1 fast. Null until it has moved. */
   fader?: number | null;
+  /** The channel fader is closed. Only then does the host take a seek. */
+  faderDown?: boolean;
 };
 
 /** The quantize settings. `division` is in beats and 0 is off. */
@@ -194,6 +196,8 @@ type MarkSlot = { kind: "main" } | { kind: "hot" | "memory"; slot: number };
 export type Control =
   | { do: "quantize"; snap: Snap }
   | { do: "crossfader"; on: boolean }
+  | { do: "loadLock"; on: boolean }
+  | { do: "seek"; deck: number; trackId: number; frame: number }
   | { do: "tempoRange"; range: number }
   | { do: "keyLock"; deck: number; on: boolean }
   | { do: "master"; deck: number }
@@ -224,7 +228,12 @@ export type LiveMessage = {
   fx?: Effect;
   /** Whether the crossfader is in the mix, not where it stands. */
   crossfader?: boolean;
+  /** Whether a deck that plays refuses another track. */
+  loadLock?: boolean;
 };
+
+/** The part of the feed that is about both decks. */
+export type DeskState = Pick<LiveMessage, "tempoRange" | "quantize" | "master" | "sync" | "fx" | "crossfader" | "loadLock">;
 
 /** Low Cut Echo. `deck` is the channel it is on, null on the whole mix. */
 export type Effect = { on: boolean; depth: number; beats: number; deck: number | null };
@@ -235,12 +244,16 @@ export type LoadResult = {
   revision: number;
 };
 
+/** The load lock is on and the deck plays. */
+export class DeckPlaying extends Error {}
+
 export async function loadDeck(deck: number, trackId: number): Promise<LoadResult> {
   const response = await fetch(`${host}/api/decks/${deck}/load`, {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ trackId }),
   });
+  if (response.status === 423) throw new DeckPlaying();
   if (!response.ok) {
     throw new Error(`load ${response.status}`);
   }

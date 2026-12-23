@@ -14,6 +14,8 @@ auto_cue_db = -60
 # A main or hot cue set this close to a beat, and an auto cue this close, go on
 # the beat. 0 keeps the exact playhead.
 cue_snap_ms = 50
+# A deck that plays refuses another track. The settings strip switches it.
+load_lock = true
 
 [mixer]
 # Whether the crossfader is in the mix when the app starts. Off holds both

@@ -111,6 +111,17 @@ export function tagAt(tags: Tag[], x: number): Tag | null {
   return best;
 }
 
+/** The mark whose head is under the point: a flag, or a tip of the main cue.
+ * Its line is not part of it, so the rest of the wave stays free. */
+export function headAt(tags: Tag[], x: number, y: number, height: number): Tag | null {
+  const top = y <= FLAG_HEIGHT;
+  const bottom = y >= height - FLAG_HEIGHT;
+  return tagAt(
+    tags.filter((tag) => (top && tag.kind !== "memory") || (bottom && tag.kind !== "hot")),
+    x,
+  );
+}
+
 const HEAD = 5;
 const HEAD_SELECTED = 8;
 const SELECTED = "#ffffff";

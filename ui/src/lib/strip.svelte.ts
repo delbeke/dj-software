@@ -2,7 +2,7 @@
 // it sent, and what Undo puts back. The host decides. A value sent here is
 // shown until the deck answers, so a held key steps from where it got to.
 
-import type { Control, CueMark, DeckLive, Effect, LiveMessage, LoadedTrack, Snap } from "./api";
+import type { Control, CueMark, DeckLive, Effect, DeskState, LoadedTrack, Snap } from "./api";
 import {
   beatFrames, GLIDE_BARS, MAX_BPM, MIN_BPM, moved, outOfLine, sameMark, settled, tappedBpm, type Grid, type MarkId,
 } from "./strip.ts";
@@ -65,13 +65,13 @@ export class Strip {
 
   private readonly tracks: () => (LoadedTrack | null)[];
   private readonly live: () => Stamp[];
-  private readonly state: () => Pick<LiveMessage, "tempoRange" | "quantize" | "master" | "sync" | "fx" | "crossfader">;
+  private readonly state: () => DeskState;
   private readonly send: (message: Control) => void;
 
   constructor(
     tracks: () => (LoadedTrack | null)[],
     live: () => Stamp[],
-    state: () => Pick<LiveMessage, "tempoRange" | "quantize" | "master" | "sync" | "fx" | "crossfader">,
+    state: () => DeskState,
     send: (message: Control) => void,
   ) {
     this.tracks = tracks;
@@ -124,6 +124,11 @@ export class Strip {
   /** Null until the host has said. */
   get crossfader(): boolean | null {
     return this.state().crossfader ?? null;
+  }
+
+  /** Null until the host has said. */
+  get loadLock(): boolean | null {
+    return this.state().loadLock ?? null;
   }
 
   get quantize(): Snap | null {
@@ -320,6 +325,16 @@ export class Strip {
 
   setCrossfader(on: boolean) {
     this.send({ do: "crossfader", on });
+  }
+
+  setLoadLock(on: boolean) {
+    this.send({ do: "loadLock", on });
+  }
+
+  /** Move the playhead. The host drops it unless the channel fader is down. */
+  seek(index: number, frame: number) {
+    const deck = this.deck(index);
+    if (deck) this.send({ do: "seek", deck: index, trackId: deck.track, frame });
   }
 
   setKeyLock(deck: number, on: boolean) {

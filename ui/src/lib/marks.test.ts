@@ -1,5 +1,5 @@
 import type { CueMark } from "./api.ts";
-import { layered, layoutTags, tagAt } from "./marks.ts";
+import { headAt, layered, layoutTags, tagAt } from "./marks.ts";
 
 function check(name: string, ok: boolean) {
   if (!ok) throw new Error(name);
@@ -36,6 +36,11 @@ check("a zoomed cue sits at its place in the window", Math.abs(zoomed[0].x - 200
 check("a click on a line or a flag finds the mark", tagAt(tags, 46)?.label === "1" || tagAt(tags, 46)?.kind === "main");
 check("a click on a flag that hangs left", tagAt(tags, 486)?.label === "8");
 check("a click on the wave finds nothing", tagAt(tags, 200) === null);
+check("a head at the top edge is a pad", headAt(tags, 55, 4, 100)?.label === "1");
+check("the line under a head is free", headAt(tags, 50, 50, 100) === null);
+check("a pad has no head at the bottom", headAt(tags, 55, 96, 100)?.kind !== "hot");
+check("a memory cue has its head at the bottom", memory !== undefined && headAt(tags, memory.x + 4, 96, 100)?.kind === "memory");
+check("the main cue has one at both edges", main !== undefined && [2, 98].every((y) => headAt([main], main.x, y, 100) === main));
 const auto = layoutTags([{ kind: "hot", slot: 1, frame: 100, endFrame: 300, auto: true }], 1_000, 0, 1, 500, width, { kind: "hot", slot: 1 })[0];
 check("an auto loop says so, and its end is known", auto.label === "2 ↻" && auto.selected && auto.end === 150);
 

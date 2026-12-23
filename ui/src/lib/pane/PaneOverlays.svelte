@@ -22,7 +22,7 @@
   const dragVerb = $derived.by(() => {
     const { target, payload } = drag;
     if (!payload || !target) return "";
-    if (target.kind === "deck") return `Load on deck ${target.deck + 1}`;
+    if (target.kind === "deck") return target.refused ? `Deck ${target.deck + 1} is playing` : `Load on deck ${target.deck + 1}`;
     if (payload.kind === "pin") return "Move";
     if (payload.kind === "rows" && (payload.source.kind !== "node" || !payload.canMove)) return "Add";
     return drag.copy ? "Copy" : "Move";
@@ -37,7 +37,7 @@
 </script>
 
 {#if drag.active && drag.payload}
-  <div class="drag-ghost" style:left="{drag.x + 14}px" style:top="{drag.y + 10}px" class:refused={!drag.target}>
+  <div class="drag-ghost" style:left="{drag.x + 14}px" style:top="{drag.y + 10}px" class:refused={!drag.target || (drag.target.kind === "deck" && drag.target.refused)}>
     <span>{dragLabel}</span>
     {#if dragVerb}<span class="verb">{dragVerb}</span>{/if}
   </div>

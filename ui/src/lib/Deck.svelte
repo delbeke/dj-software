@@ -56,7 +56,7 @@
   const cueKey = $derived(
     cues.map((cue) => `${cue.kind}${cue.slot}:${cue.frame}-${cue.endFrame ?? ""}${cue.auto ? "a" : ""}`).join(","),
   );
-  const dropHere = $derived(drag.active && drag.target?.kind === "deck" && drag.target.deck === index);
+  const dropHere = $derived(drag.active && drag.target?.kind === "deck" && drag.target.deck === index && !drag.target.refused);
   let shown = $state(0);
   const rate = $derived(live?.sampleRate || view?.sampleRate || 0);
   const length = $derived(live?.duration || view?.durationFrames || 0);
@@ -151,6 +151,10 @@
   type Grab = { x: number; from: number; frames: number; middle: number; moved: boolean };
   let grab: Grab | null = null;
   let cursor = $state("");
+  let overHead = $state(false);
+  /** The overview moves the playhead, but only while the deck cannot be heard. */
+  const seekable = $derived(live?.faderDown ?? false);
+  const overviewCursor = $derived(!live ? "" : overHead || seekable ? "pointer" : "not-allowed");
 
   /** What the zoomed wave is centred on, or null for the playhead. A paused
    * deck looks at the open mark, and holds still while something is dragged. */
@@ -161,21 +165,24 @@
     return mark ? mark.frame / span : null;
   }
 
-  function offset(event: PointerEvent): { x: number; width: number } {
+  function offset(event: PointerEvent): { x: number; y: number; width: number } {
     const box = (event.currentTarget as HTMLElement).getBoundingClientRect();
-    return { x: event.clientX - box.left, width: box.width };
+    return { x: event.clientX - box.left, y: event.clientY - box.top, width: box.width };
   }
 
   function waveDown(event: PointerEvent, zoomed: boolean) {
     const wave = zoomed ? detail : overview;
     if (event.button !== 0 || !wave || !strip.deck(index)) return;
-    const { x, width } = offset(event);
+    const { x, y, width } = offset(event);
     // With the grid open the zoomed wave moves the grid, also on a mark.
-    const hit = zoomed && open?.kind === "grid" ? null : wave.markAt(x);
+    const hit = zoomed && open?.kind === "grid" ? null : wave.markAt(x, zoomed ? null : y);
     if (hit && !(open?.kind === "mark" && open.mark.kind === hit.kind && open.mark.slot === hit.slot)) {
       strip.open({ kind: "mark", deck: index, mark: { kind: hit.kind, slot: hit.slot } });
     }
-    if (!zoomed) return;
+    if (!zoomed) {
+      if (!hit && seekable && length > 0) strip.seek(index, (x / width) * length);
+      return;
+    }
     const from = target();
     if (from == null) return;
     const seen = wave.view();
@@ -193,10 +200,14 @@
   const SNAP_PX = 8;
 
   function waveMove(event: PointerEvent, zoomed: boolean) {
+    if (!zoomed) {
+      const { x, y } = offset(event);
+      overHead = overview?.markAt(x, y) != null;
+      return;
+    }
     if (!grab) {
-      const wave = zoomed ? detail : overview;
-      const overMark = !(zoomed && open?.kind === "grid") && wave?.markAt(offset(event).x);
-      cursor = overMark ? "pointer" : zoomed && target() != null ? "ew-resize" : "";
+      const overMark = open?.kind !== "grid" && detail?.markAt(offset(event).x);
+      cursor = overMark ? "pointer" : target() != null ? "ew-resize" : "";
       return;
     }
     const along = event.clientX - grab.x;
@@ -287,7 +298,7 @@
     <!-- svelte-ignore a11y_no_static_element_interactions -->
     <div
       class="wave"
-      style:cursor
+      style:cursor={overviewCursor}
       onpointerdown={(event) => waveDown(event, false)}
       onpointermove={(event) => waveMove(event, false)}
     >

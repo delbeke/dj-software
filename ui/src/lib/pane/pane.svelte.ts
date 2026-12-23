@@ -36,6 +36,8 @@ export type PaneHost = {
   onDecks: () => (number | null)[];
   /** The live feed's catalogue counter. A change means read again. */
   catalogue: () => number;
+  /** The deck plays and the load lock is on, so it takes no other track. */
+  refuses: (deck: number) => boolean;
   load: (deck: number, row: Row) => void;
   connection: (up: boolean) => void;
 };
@@ -361,6 +363,10 @@ export class Pane {
    */
   load(deck: number, row: Row) {
     if (row.missing) return;
+    if (this.host.refuses(deck)) {
+      this.say(`Deck ${deck + 1} is playing and keeps its track`);
+      return;
+    }
     this.host.load(deck, row);
     const key = rowKey(row);
     const current = this.cursorRow();

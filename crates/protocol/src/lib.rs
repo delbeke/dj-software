@@ -42,6 +42,9 @@ pub const PROTOCOL_VERSION: u32 = 1;
 /// `1` at the fast end. Times `LiveState::tempo_range`, plus one, it is a
 /// tempo. It is absent until the controller has reported the fader or it
 /// has moved.
+///
+/// `fader_down` is true while the channel fader is closed, so the deck cannot
+/// be heard on the main output. Only then does the host take a `Seek`.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DeckState {
@@ -62,6 +65,7 @@ pub struct DeckState {
     pub key_lock: bool,
     pub gliding: bool,
     pub fader: Option<f64>,
+    pub fader_down: bool,
 }
 
 /// A grid with one tempo. `origin` is the source frame of beat 1 of bar 1.
@@ -99,6 +103,7 @@ pub struct CuePoint {
 /// `master` is the deck that leads the mix, absent until one plays. `sync` is
 /// `off`, `semi`, or `on` for both decks.
 /// `crossfader` is whether the crossfader is in the mix, not where it stands.
+/// `load_lock` is whether a deck that plays refuses another track.
 /// `tempo_range` is half the travel of the tempo faders: `0.08` is ±8%.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -114,6 +119,7 @@ pub struct LiveState {
     pub quantize: Snap,
     pub fx: FxState,
     pub crossfader: bool,
+    pub load_lock: bool,
 }
 
 /// The effect, Low Cut Echo. `depth` is 0 for the original alone and 1 for the
@@ -162,6 +168,16 @@ pub enum Control {
     },
     Crossfader {
         on: bool,
+    },
+    /// Whether a deck that plays refuses another track.
+    LoadLock {
+        on: bool,
+    },
+    /// Move the playhead to `frame`. Dropped unless the channel fader is down.
+    Seek {
+        deck: u8,
+        track_id: i64,
+        frame: f64,
     },
     KeyLock {
         deck: u8,

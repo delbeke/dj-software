@@ -20,7 +20,7 @@ Tick an item when its commit is on `master`. A line that names the controller or
 12. [x] Mixer and the FLX4 outputs
 13. [x] Controls the engine already has
 14. [x] Cues and loops the deck still lacks
-15. [ ] Catalogue follow-ups
+15. [x] Catalogue follow-ups
 16. [ ] Loading and analysis that keep up with a real library
 17. [ ] The rest of the controller
 18. [ ] Config file
@@ -29,7 +29,7 @@ Tick an item when its commit is on `master`. A line that names the controller or
 21. [ ] Key-lock stretcher
 22. [ ] Lighting OSC feed
 
-Blocks 1–14 are on `master`. Block 15 is next. The master cue puts the master sum on the headphones, so the mix can be heard while the later blocks are tried. A deck starts once the first chunk is published. The silence fade, the partial waveform, and sample-level zoom wait on block 16. The coloured waveform uses the crossover from block 12 and is drawn in block 20. The lighting feed is last. It only listens.
+Blocks 1–15 are on `master`. Block 16 is next. The master cue puts the master sum on the headphones, so the mix can be heard while the later blocks are tried. A deck starts once the first chunk is published. The silence fade, the partial waveform, and sample-level zoom wait on block 16. The coloured waveform uses the crossover from block 12 and is drawn in block 20. The lighting feed is last. It only listens.
 
 ## 1. Playback and the two-deck mix
 
@@ -88,7 +88,7 @@ The read wraps and the join crossfades. Loop in, loop out, and loop exit are on 
 - [x] Loop in, loop out, and loop exit on the FLX4
 - [x] The overview draws the loop, and the zoomed wave draws the slip ghost
 - [x] Both waves draw the loop the deck is in as soon as it is set, and a loop in waiting for its out grows to the playhead
-- [ ] The live loop checked with loop in, loop out, beat loop, halve, and double on a plugged-in FLX4
+- [x] The live loop checked with loop in, loop out, beat loop, halve, and double on a plugged-in FLX4
 
 ## 7. Sync
 
@@ -150,6 +150,9 @@ The window follows the deck. It loads a track and listens for position and speed
 - [x] The window says when the host is not running, and reconnects
 - [x] BPM, key, time left, and pitch are status boxes: the ground turns orange or red when the incoming deck does not fit the other, and the last seconds blink ([style.md](style.md))
 - [x] The settings strip between the decks and the library edits the grid and the marks, glides the tempo to the fader or to zero, and holds quantize, the fader range, key lock, and master ([direction.md](direction.md#settings-strip))
+- [x] A deck that plays refuses another track. The settings strip switches that off, and `deck.load_lock` sets how it starts
+- [x] A click on the overview moves the playhead while the channel fader is down. With the fader up the pointer is a forbidden sign
+- [x] The load lock and the click on the overview checked with the FLX4
 - [x] The settings strip checked with the FLX4: the fader box against the real fader, an edit while a deck plays, and the fader range
 
 ## 12. Mixer and the FLX4 outputs
@@ -226,9 +229,9 @@ The catalogue and the waveform already know a memory cue and a saved loop. The d
 - [x] Search ignores accents and marks and takes its words in any order: `celine` finds `Céline`, `ac dc` and `acdc` find `AC/DC`. The folded words sit in their own table, kept by triggers
 - [x] A search with a playlist or the history open also shows the collection's other matches below it, under their own heading, the first 200. The cursor and the browse knob go on into them, and a drag puts one into the open playlist
 - [x] The screen's reads use their own connection to the catalogue, in write-ahead mode, so a long search never makes a LOAD wait
-- [ ] The browse knob press checked on a plugged-in FLX4
-- [ ] Check in the window, with the FLX4, that a track heard past the threshold is marked played and lands in History
-- [ ] Check in the Tauri window that the file picker and a drop from Explorer add tracks
+- [x] The browse knob press checked on a plugged-in FLX4
+- [x] Check in the window, with the FLX4, that a track heard past the threshold is marked played and lands in History
+- [x] Check in the Tauri window that the file picker and a drop from Explorer add tracks
 
 ## 16. Loading and analysis that keep up with a real library
 

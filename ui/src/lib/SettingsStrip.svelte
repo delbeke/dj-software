@@ -151,6 +151,16 @@
           off={strip.crossfader == null}
           press={() => strip.setCrossfader(!strip.crossfader)}
         />
+        <div class="lock" class:yields={strip.outOfLine[0] || strip.outOfLine[1]}>
+          <Key
+            text="Load lock"
+            small={strip.loadLock === false ? "Off" : "On"}
+            title="On keeps the track of a deck that plays"
+            on={strip.loadLock ?? false}
+            off={strip.loadLock == null}
+            press={() => strip.setLoadLock(!strip.loadLock)}
+          />
+        </div>
       </div>
       <div class="set end">
         {#each [0, 1] as number (number)}

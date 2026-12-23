@@ -19,6 +19,8 @@
 //! # A main or hot cue set this close to a beat, and an auto cue this close, go on
 //! # the beat. 0 keeps the exact playhead.
 //! cue_snap_ms = 50
+//! # A deck that plays refuses another track. The settings strip switches it.
+//! load_lock = true
 //!
 //! [mixer]
 //! # Whether the crossfader is in the mix when the app starts. Off holds both
@@ -74,6 +76,8 @@ pub struct DeckConfig {
     /// Milliseconds. A main or hot cue set, or a first sound found, this close to a
     /// beat of the grid is stored on that beat. 0 turns the snap off.
     pub cue_snap_ms: f64,
+    /// Whether a deck that plays refuses another track, at the start.
+    pub load_lock: bool,
 }
 
 impl Default for DeckConfig {
@@ -82,6 +86,7 @@ impl Default for DeckConfig {
             auto_cue: true,
             auto_cue_db: -60.0,
             cue_snap_ms: 50.0,
+            load_lock: true,
         }
     }
 }
@@ -208,6 +213,13 @@ mod tests {
         assert_eq!(off.deck.cue_snap_seconds(), 0.0);
         assert!(Config::parse("[deck]\ncue_snap_ms = -1\n").is_err());
         assert!(Config::parse("[deck]\ncue_snap_ms = 900\n").is_err());
+    }
+
+    #[test]
+    fn the_load_lock_is_on_and_can_start_off() {
+        assert!(Config::default().deck.load_lock);
+        let off = Config::parse("[deck]\nload_lock = false\n").unwrap();
+        assert!(!off.deck.load_lock);
     }
 
     #[test]
