@@ -994,7 +994,12 @@ button.status-box.open,
 }
 
 .badge.busy {
-  color: #e0b15a;
+  color: var(--idle-text);
+}
+
+.badge.failed {
+  color: var(--warn);
+  font-weight: 700;
 }
 
 .badge.waiting {
@@ -1066,6 +1071,24 @@ button.status-box.open,
   color: #f08a8a;
 }
 
+.analysing {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* The name gives way first in a narrow window. */
+.analysing .now {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.analysing button,
 .notice button {
   margin-left: 8px;
   border: 1px solid #3c4f70;

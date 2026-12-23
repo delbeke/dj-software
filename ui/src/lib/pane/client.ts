@@ -150,6 +150,11 @@ export function analyseTracks(trackIds: number[], force: boolean): Promise<unkno
   return send("POST", "/api/tracks/analyse", { trackIds, force });
 }
 
+/** Drop the tracks that wait. The one being measured is finished. */
+export function cancelAnalysis(): Promise<{ dropped: number }> {
+  return send("POST", "/api/analysis/cancel", {});
+}
+
 export function revealTrack(trackId: number): Promise<unknown> {
   return send("POST", `/api/tracks/${trackId}/reveal`, {});
 }

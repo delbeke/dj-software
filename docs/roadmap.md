@@ -217,7 +217,7 @@ The catalogue and the waveform already know a memory cue and a saved loop. The d
 - [x] Drag tracks onto a playlist, and folders and playlists around the tree
 - [x] One played flag per track, set when the track is heard on the main output for the time the config file names, and reset per track, playlist, or folder
 - [x] History: one session per run of the host, and a play or a whole session can be removed
-- [x] Right-click menus in the tree and the list: remove, played state, analyse, analyse again from scratch, rating, colour, edit
+- [x] Right-click menus in the tree and the list: remove, played state, analyse or reanalyse, whichever the track needs, rating, colour, edit
 - [x] Edit a track's title, artist, album, genre, label, year, key, comment, rating, and colour. The edit stays in the database, and a rescan or the analyser keeps an edited field
 - [x] Edit a playlist's name, notes, and colour, and lock it
 - [x] Smart playlists: a saved search by words, genre, key, tempo, and played state
@@ -244,6 +244,7 @@ Decode on a worker. The callback reads published chunks. Analysis stays off that
 - [x] AAC in an MP4 container (`.m4a`) plays and is analysed. Its hash covers the codec, channels, rate, and `mdat`, so a tag editor that rewrites the rest keeps the track
 - [x] Speed up the beat-grid estimate enough for a full library
 - [x] The loaded track is analysed before the batch queue
+- [x] The line under the list shows how far the analyser is, with a cancel, and a track that could not be analysed says why
 - [ ] Batch analysis yields to a playing deck
 - [x] Musical key
 - [x] Loudness (EBU R128) and peak, stored for replay gain

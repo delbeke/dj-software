@@ -149,7 +149,8 @@ pub fn serve(options: &ScreenOptions) -> Result<(), HostError> {
         let library = Arc::clone(&library);
         let threshold = config.library.played_after_seconds;
         let desk = Arc::clone(&desk);
-        thread::spawn(move || publish_loop(stage, clients, stop, library, threshold, desk))
+        let analysis = batch.clone();
+        thread::spawn(move || publish_loop(stage, clients, stop, library, threshold, desk, analysis))
     };
     let listener = TcpListener::bind(bind).map_err(|err| HostError::Library(err.to_string()))?;
     listener
@@ -376,6 +377,7 @@ fn publish_loop(
     library: Arc<Mutex<Library>>,
     played_after: f64,
     desk: Arc<Desk>,
+    analysis: Batch,
 ) {
     let mut watch = PlayWatch::new(played_after, 2);
     let mut session = None;
@@ -410,6 +412,10 @@ fn publish_loop(
         let mut live = serde_json::to_value(stage.snapshot()).unwrap_or_default();
         if let Some(object) = live.as_object_mut() {
             object.insert("catalogue".into(), crate::pane::catalogue_revision().into());
+            object.insert(
+                "analysis".into(),
+                serde_json::to_value(analysis.progress()).unwrap_or_default(),
+            );
         }
         let body = live.to_string();
         if let Ok(mut clients) = clients.lock() {
@@ -2202,7 +2208,7 @@ mod tests {
             let stop = Arc::clone(&stop);
             let library = Arc::clone(&library);
             let desk = Arc::clone(&desk);
-            thread::spawn(move || publish_loop(stage, clients, stop, library, 30.0, desk))
+            thread::spawn(move || publish_loop(stage, clients, stop, library, 30.0, desk, Batch::idle()))
         };
         let listener = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0))).unwrap();
         let address = listener.local_addr().unwrap();

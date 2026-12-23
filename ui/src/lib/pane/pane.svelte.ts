@@ -3,13 +3,14 @@
 // undo list. The edits are functions over it in trackActions.ts,
 // nodeActions.ts, and drop.ts, and the components only draw it.
 
-import { tick } from "svelte";
-import { CatalogueError, type CatalogueQuery } from "../api";
+import { tick, untrack } from "svelte";
+import { CatalogueError, type AnalysisLive, type CatalogueQuery } from "../api";
 import { readCollection, readRows, readTree } from "./client";
 import type { MenuItem } from "./ContextMenu.svelte";
 import {
   alsoFound,
   alsoLimit,
+  analysisLine,
   DEFAULT_VISIBLE,
   nextAfter,
   pinnedNodes,
@@ -36,6 +37,8 @@ export type PaneHost = {
   onDecks: () => (number | null)[];
   /** The live feed's catalogue counter. A change means read again. */
   catalogue: () => number;
+  /** The analyser's current run, from the live feed. */
+  analysis: () => AnalysisLive | null;
   /** The deck plays and the load lock is on, so it takes no other track. */
   refuses: (deck: number) => boolean;
   load: (deck: number, row: Row) => void;
@@ -156,6 +159,7 @@ export class Pane {
   readonly sum = $derived(totals(this.shown));
   readonly chosen = $derived(this.listed.filter((row) => this.selected.has(rowKey(row))));
   readonly chosenSum = $derived(totals(this.chosen));
+  readonly analysisLine = $derived.by(() => analysisLine(this.host.analysis()));
   readonly genres = $derived([...new Set(this.rows.map((row) => row.genre).filter(Boolean))].sort());
   readonly targets = $derived(playlistTargets(this.nodes));
   readonly pinned = $derived(pinnedNodes(this.nodes));
@@ -175,6 +179,7 @@ export class Pane {
   private alsoToken = 0;
   private down = false;
   private lastCatalogue = -1;
+  private analysing = false;
   private readonly undos: Undo[] = [];
   private noticeTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -208,6 +213,16 @@ export class Pane {
       if (first) return;
       const handle = setTimeout(() => void this.refresh(), 60);
       return () => clearTimeout(handle);
+    });
+
+    // Say it once when a run ends with tracks it could not measure.
+    $effect(() => {
+      const busy = this.analysisLine != null;
+      const failed = this.host.analysis()?.failed ?? 0;
+      if (this.analysing && !busy && failed) {
+        untrack(() => this.say(`${plural(failed, "track")} could not be analysed. Point at the ! in the list for the reason.`));
+      }
+      this.analysing = busy;
     });
 
     $effect(() => {

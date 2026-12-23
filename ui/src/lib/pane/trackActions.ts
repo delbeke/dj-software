@@ -3,6 +3,7 @@
 
 import {
   analyseTracks,
+  cancelAnalysis,
   createNode,
   deleteNode,
   editTracks,
@@ -144,9 +145,20 @@ export async function newPlaylistFrom(pane: Pane, list: Row[]) {
 
 export async function analyse(pane: Pane, list: Row[], force: boolean) {
   const ids = uniqueTracks(list);
+  // One that failed is measured in full: it may hold values from an earlier pass.
+  const failed = uniqueTracks(list.filter((row) => row.analysis === "failed"));
   await pane.act(async () => {
     await analyseTracks(ids, force);
-    pane.say(force ? `Measuring ${plural(ids.length, "track")} again` : `Analysing ${plural(ids.length, "track")}`);
+    if (!force && failed.length) await analyseTracks(failed, true);
+    pane.say(force ? `Reanalysing ${plural(ids.length, "track")}` : `Analysing ${plural(ids.length, "track")}`);
+  });
+}
+
+/** What is still missing is queued again when the host starts. */
+export async function stopAnalysis(pane: Pane) {
+  await pane.act(async () => {
+    const { dropped } = await cancelAnalysis();
+    pane.say(`${plural(dropped, "track")} taken off the queue`);
   });
 }
 

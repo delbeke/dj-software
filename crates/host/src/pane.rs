@@ -20,7 +20,7 @@
 //! `/api/tracks`, `/api/history`, and `/api/import`. They are listed in
 //! [`write`].
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
@@ -33,7 +33,7 @@ use dj_library::{
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use crate::analysis::Batch;
+use crate::analysis::{Batch, Failure};
 use crate::screen::{json_body, Reply};
 
 static CATALOGUE: AtomicU64 = AtomicU64::new(0);
@@ -53,6 +53,9 @@ pub(crate) fn catalogue_revision() -> u64 {
 pub(crate) struct AnalysisView {
     pub active: Option<i64>,
     pub queued: HashSet<i64>,
+    /// Asked for again, so what is stored does not make them done.
+    pub forced: HashSet<i64>,
+    pub failed: HashMap<i64, Failure>,
 }
 
 #[derive(Serialize)]
@@ -87,19 +90,30 @@ pub(crate) struct Row {
     play_count: i64,
     last_played_ms: Option<i64>,
     added_ms: Option<i64>,
-    /// `done`, `running`, `queued`, or `needed`.
+    /// `done`, `running`, `queued`, `failed`, or `needed`.
     analysis: &'static str,
+    /// Why it failed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    analysis_note: Option<String>,
     missing: bool,
 }
 
 impl Row {
     pub(crate) fn from_hit(hit: BrowseHit, analysis: &AnalysisView) -> Self {
-        let status = if analysed(&hit) {
+        let done = analysed(&hit) && !analysis.forced.contains(&hit.id);
+        // A beat or a key set by hand settles what the analyser did not find.
+        let failure = analysis
+            .failed
+            .get(&hit.id)
+            .filter(|failure| failure.unreadable || !done);
+        let status = if done && failure.is_none() {
             "done"
         } else if analysis.active == Some(hit.id) {
             "running"
         } else if analysis.queued.contains(&hit.id) {
             "queued"
+        } else if failure.is_some() {
+            "failed"
         } else {
             "needed"
         };
@@ -129,6 +143,9 @@ impl Row {
             last_played_ms: hit.last_played_ms,
             added_ms: hit.added_ms,
             analysis: status,
+            analysis_note: failure
+                .filter(|_| status == "failed")
+                .map(|failure| failure.reason.clone()),
             missing,
         }
     }
@@ -573,6 +590,7 @@ macro_rules! lock {
 /// | `POST /api/tracks/played` | `trackIds, played` | Set or clear the flag |
 /// | `POST /api/tracks/edit` | `trackIds, edit` | Write the fields in `edit` |
 /// | `POST /api/tracks/analyse` | `trackIds, force` | Analyse, or measure again |
+/// | `POST /api/analysis/cancel` | | Drop the tracks that wait for the analyser |
 /// | `POST /api/tracks/{id}/reveal` | | Show the file in the file manager |
 /// | `POST /api/history/remove` | `playIds` | Forget these plays |
 /// | `DELETE /api/history/{id}` | | Forget a session |
@@ -747,6 +765,10 @@ pub(crate) fn write(
         ("POST", ["api", "tracks", "analyse"]) => {
             let asked: Analyse = body!(body);
             Some(analyse(batch, &asked.track_ids, asked.force))
+        }
+        ("POST", ["api", "analysis", "cancel"]) => {
+            let dropped = batch.map_or(0, Batch::cancel);
+            Some(done(json!({ "dropped": dropped })))
         }
         ("POST", ["api", "tracks", _, "reveal"]) => {
             let track = id(2)?;
@@ -1130,6 +1152,61 @@ mod tests {
         let gone = write(&library, None, "DELETE", &format!("/api/history/{first}"), b"").unwrap();
         assert_eq!(gone.status, 404);
         call(&library, "DELETE", &format!("/api/history/{second}"), json!({}));
+    }
+
+    #[test]
+    fn a_row_says_where_its_track_stands_with_the_analyser() {
+        let look = |complete: bool, analysis: &AnalysisView| {
+            let hit = BrowseHit {
+                id: 7,
+                title: String::new(),
+                artist: String::new(),
+                album: String::new(),
+                musical_key: None,
+                duration_frames: None,
+                sample_rate: None,
+                bpm: None,
+                genre: String::new(),
+                year: None,
+                label: String::new(),
+                comment: String::new(),
+                rating: 0,
+                colour: None,
+                played: false,
+                play_count: 0,
+                last_played_ms: None,
+                added_ms: None,
+                stored: dj_library::StoredAnalysis {
+                    grid: complete,
+                    grid_analyser: None,
+                    wave_head: WAVEFORM_MAGIC.to_vec(),
+                    key: true,
+                    loudness: true,
+                },
+                path: None,
+            };
+            let row = Row::from_hit(hit, analysis);
+            (row.analysis, row.analysis_note)
+        };
+        let mut now = AnalysisView::default();
+        assert_eq!(look(true, &now), ("done", None));
+        assert_eq!(look(false, &now), ("needed", None));
+
+        // Measured again: what is stored does not hide that it waits or runs.
+        now.queued.insert(7);
+        assert_eq!(look(true, &now), ("done", None));
+        now.forced.insert(7);
+        assert_eq!(look(true, &now), ("queued", None));
+        now.active = Some(7);
+        assert_eq!(look(true, &now), ("running", None));
+
+        let mut after = AnalysisView::default();
+        let failure = |unreadable| Failure { reason: "why".into(), unreadable };
+        after.failed.insert(7, failure(false));
+        assert_eq!(look(false, &after), ("failed", Some("why".into())));
+        assert_eq!(look(true, &after), ("done", None), "a grid set by hand settles it");
+        after.failed.insert(7, failure(true));
+        assert_eq!(look(true, &after), ("failed", Some("why".into())));
     }
 
     /// Files the window adds go under the folder the DJ confirmed, into the

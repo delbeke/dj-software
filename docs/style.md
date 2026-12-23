@@ -118,6 +118,12 @@ In the 200 px column, BPM and time left are the wide boxes, and key and pitch ar
 
 The key is shown as the catalogue stores it, a note name such as `C#m`. The rule also reads `12A`.
 
+## Analysis in the list
+
+- While the analyser works, the line under the list reads `Analysing 14 of 60 · Tell Me Why · about 6 min left`, in the quiet text of that line, with a Cancel button. It is not a bar: nobody has to watch it. A message about an edit goes before it for a few seconds.
+- In the list, `·` waits, `◌` in the box ink is being measured, and an orange `!` could not be measured. The reason is on the `!` when the pointer is over it. A white `!` on red is a missing file.
+- A track that is measured again shows `·` and `◌` like a new one.
+
 ## In the code
 
 The colours are custom properties at the top of `ui/src/app.css`. The box is `ui/src/lib/StatusBox.svelte`, its numerals are `glyphs.ts`, and the rules above are `status.ts`. Use those. Do not write a hex value or a second box in a component. A state is worked out in a plain function with a test, and the component only draws it.

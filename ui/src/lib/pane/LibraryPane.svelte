@@ -2,6 +2,7 @@
   // The library pane: the tree on the left, the open list on the right. The
   // state is in pane.svelte.ts.
   import { onMount } from "svelte";
+  import type { AnalysisLive } from "../api";
   import { dragHandlers, droppedFiles, hoverFiles } from "./drop";
   import { treeKey, windowKey } from "./keys";
   import ListPane from "./ListPane.svelte";
@@ -16,6 +17,7 @@
   let {
     onDecks,
     catalogue,
+    analysis,
     refuses,
     onload,
     onconnection,
@@ -24,6 +26,8 @@
     onDecks: (number | null)[];
     /** The live feed's catalogue counter. A change means read again. */
     catalogue: number;
+    /** The analyser's current run. */
+    analysis: AnalysisLive | null;
     /** The deck plays and the load lock is on. */
     refuses: (deck: number) => boolean;
     onload: (deck: number, row: Row) => void;
@@ -33,6 +37,7 @@
   const pane = new Pane({
     onDecks: () => onDecks,
     catalogue: () => catalogue,
+    analysis: () => analysis,
     refuses: (deck) => refuses(deck),
     load: (deck, row) => onload(deck, row),
     connection: (up) => onconnection(up),

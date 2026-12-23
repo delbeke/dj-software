@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { DeckPlaying, loadDeck, loadTrack, readTrackView, watchDecks, type Control, type DeckLive, type DeskState, type LiveMessage, type LoadedTrack } from "./lib/api";
+  import { type AnalysisLive, DeckPlaying, loadDeck, loadTrack, readTrackView, watchDecks, type Control, type DeckLive, type DeskState, type LiveMessage, type LoadedTrack } from "./lib/api";
   import Deck from "./lib/Deck.svelte";
   import type { Row } from "./lib/pane/model";
   import LibraryPane from "./lib/pane/LibraryPane.svelte";
@@ -15,6 +15,7 @@
   let decks = $state<(LoadedTrack | null)[]>([null, null]);
   let revision = 0;
   let catalogue = $state(0);
+  let analysis = $state.raw<AnalysisLive | null>(null);
   const shown: (number | null)[] = [null, null];
   let live = $state<(DeckLive & { receivedAt: number })[]>([blank(), blank()]);
   let pane = $state<ReturnType<typeof LibraryPane> | null>(null);
@@ -170,6 +171,7 @@
     const feed = watchDecks(
       (message) => {
         if (message.catalogue != null) catalogue = message.catalogue;
+        analysis = message.analysis ?? null;
         followController(message);
         if (message.revision < revision) return;
         revision = message.revision;
@@ -208,6 +210,7 @@
     bind:this={pane}
     {onDecks}
     {catalogue}
+    {analysis}
     refuses={(deck) => (desk.loadLock ?? false) && live[deck].playing}
     onload={(deck, row) => void assign(deck, row)}
     onconnection={(up) => (hostDown = !up)}

@@ -95,8 +95,8 @@ function nodeItems(pane: Pane, node: NodeView): MenuItem[] {
   items.push(
     { separator: true },
     { label: "Reset played state", action: () => void resetPlayed(pane, { kind: "node", node }) },
-    { label: "Analyse all", action: () => void analyseAll(pane, node, false) },
-    { label: "Analyse all again from scratch", action: () => void analyseAll(pane, node, true) },
+    { label: "Analyse what is missing", action: () => void analyseAll(pane, node, false) },
+    { label: "Reanalyse all", action: () => void analyseAll(pane, node, true) },
   );
   if (node.kind !== "folder") {
     items.push({ label: "Export as M3U…", action: () => void exportPlaylist(pane, node) });
