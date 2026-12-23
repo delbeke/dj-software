@@ -101,6 +101,7 @@ The wave is three bands, split where the deck EQ splits them, so a colour is the
 - The mids cover 75% of what is behind them and the highs 70%, so a band keeps showing where another lies over it.
 - The overview draws no peak. A column there covers hundreds of slices, and its loudest sample would be a solid bar.
 - While a deck waits to [start on the next cue](direction.md#start-on-next-cue), the zoomed wave of the master has a thick mint line along the bottom, 8% of its height, from the playhead to the cue that will start it. A cue outside the window takes the line to the right edge. It is the colour of that cue's mark, `#73f2b8`, at 30%, and it shortens as the cue comes near.
+- The overview gives up 20 px at the top for the gain, at the right end: `Gain −1.1 dB  Auto −3.1  Trim +2.0`, plain 11 px text, the words quiet and the numbers in the normal text colour. It is not a box, because nobody has to act on it. A mix that is too loud is the limiter's box. `guess` follows the auto gain of a track that is not analysed, `Off` replaces it once auto gain is switched off and the deck has let go of it, and TRIM fully left reads `−∞`. An empty deck shows nothing there. The same 20 px stay free below the overview, so the centre lines of both waves are level.
 - The pointer over the overview is a hand where a click does something: on a cue's head, or anywhere while the channel fader is down. With the fader up it is the forbidden sign.
 - A picture analysed before the bands is drawn in the old grey-blue until the analyser measures it again.
 

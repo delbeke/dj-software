@@ -503,6 +503,36 @@ button.status-box.open,
   height: 100%;
 }
 
+/* The left wave gives up a line for the gain, in plain small text, and as much
+   below, so its centre stays level with the right wave's. */
+.overview {
+  display: grid;
+  grid-template-rows: 20px minmax(0, 1fr) 20px;
+  min-width: 0;
+  min-height: 0;
+}
+
+.gain {
+  display: flex;
+  justify-content: flex-end;
+  gap: 16px;
+  overflow: hidden;
+  color: var(--text-quiet);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  line-height: 20px;
+  white-space: nowrap;
+}
+
+/* Wide enough for `−12.5`, so the line does not shift while a knob turns. */
+.gain b {
+  display: inline-block;
+  min-width: 28px;
+  color: var(--text);
+  font-weight: 400;
+  text-align: right;
+}
+
 /* Cue heads and numbered flags, over the wave. */
 .wave canvas.marks {
   pointer-events: none;

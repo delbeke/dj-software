@@ -86,6 +86,28 @@ export function timeStatus(left: number | null, playing: boolean, looping: boole
   return { state, blink: playing && !looping && left > 0 && left < BLINK_S };
 }
 
+/** A gain in dB with its sign, `−3.1`. Null is silence. */
+export function decibels(db: number | null): string {
+  if (db == null) return "−∞";
+  const text = Math.abs(db).toFixed(1);
+  return text === "0.0" ? text : `${db < 0 ? "−" : "+"}${text}`;
+}
+
+export type GainFacts = { value: string; auto: string; trim: string; guess: boolean };
+
+/** `on` is the auto gain switch. A deck that plays keeps its gain after it is
+ * switched off, so the number stays until that gain is gone. */
+export function gainStatus(gain: { auto: number | null; trim: number | null; measured: boolean } | null, on: boolean): GainFacts {
+  if (!gain) return { value: "—", auto: "—", trim: "—", guess: false };
+  const off = !on && gain.auto === 0;
+  return {
+    value: decibels(gain.auto == null || gain.trim == null ? null : gain.auto + gain.trim),
+    auto: off ? "Off" : decibels(gain.auto),
+    trim: decibels(gain.trim),
+    guess: !gain.measured && !off,
+  };
+}
+
 /** `3:07`, or `0:07.4` with tenths. Rounds down, so it never shows time that is gone. */
 export function clock(seconds: number | null, tenths = false): string {
   if (seconds == null || !Number.isFinite(seconds)) return "—";

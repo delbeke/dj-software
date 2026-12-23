@@ -20,7 +20,7 @@ use cpal::StreamConfig;
 use dj_engine::{
     Audio, BeatGrid, Command, CueSlot, Division, Engine, LoadEpoch, LoadSlot, LoadTicket, MEMORY_CUES, Quantize, SyncMode,
 };
-use dj_protocol::{CuePoint, DeckState, GridPoint, LiveState};
+use dj_protocol::{CuePoint, DeckState, GainState, GridPoint, LiveState};
 use rtrb::Consumer;
 
 use crate::library::{CueMirror, Pad};
@@ -40,6 +40,8 @@ pub struct Prepared {
     pub grid: Option<BeatGrid>,
     /// The gain that brings the track to the common loudness.
     pub gain: f32,
+    /// Whether `gain` comes from the track, not from what most tracks are.
+    pub measured: bool,
     pub main: Option<f64>,
     pub hot: [Option<Pad>; 8],
     pub memory: [Option<f64>; MEMORY_CUES],
@@ -72,6 +74,9 @@ pub struct Stage {
     firing_cue: [AtomicU64; DECKS],
     /// BPM and origin of each deck's grid. A BPM of 0 is no grid.
     grid: [[AtomicU64; 2]; DECKS],
+    /// The auto gain heard on each deck, and whether it was measured.
+    auto_gain: [AtomicU64; DECKS],
+    measured: [AtomicBool; DECKS],
     /// Bit 0 is key lock, bit 1 a glide.
     flags: [AtomicU8; DECKS],
     /// The deck that leads the mix. [`NO_MASTER`] until one plays.
@@ -110,6 +115,8 @@ impl Stage {
             firing_on: std::array::from_fn(|_| AtomicU8::new(0)),
             firing_cue: std::array::from_fn(|_| AtomicU64::new(0)),
             grid: std::array::from_fn(|_| std::array::from_fn(|_| AtomicU64::new(0))),
+            auto_gain: std::array::from_fn(|_| AtomicU64::new(1f64.to_bits())),
+            measured: std::array::from_fn(|_| AtomicBool::new(false)),
             flags: std::array::from_fn(|_| AtomicU8::new(0)),
             master: AtomicU8::new(NO_MASTER),
             quantize: AtomicU32::new(pack_quantize(Quantize::default())),
@@ -200,6 +207,7 @@ impl Stage {
                 }
             }
             engine.set_auto_gain(index, load.gain);
+            self.measured[index].store(load.measured, Ordering::Relaxed);
             engine.loaded(index);
             self.track[index].store(load.track_id, Ordering::Release);
             self.revision.fetch_add(1, Ordering::Release);
@@ -260,6 +268,8 @@ impl Stage {
             let (bpm, origin) = deck.grid().map_or((0.0, 0.0), |grid| (grid.bpm, grid.origin));
             self.grid[index][0].store(bpm.to_bits(), Ordering::Relaxed);
             self.grid[index][1].store(origin.to_bits(), Ordering::Relaxed);
+            let gain = f64::from(engine.auto_gain(index));
+            self.auto_gain[index].store(gain.to_bits(), Ordering::Relaxed);
             let flags = u8::from(deck.key_lock())
                 | (u8::from(deck.is_gliding()) << 1);
             self.flags[index].store(flags, Ordering::Relaxed);
@@ -306,6 +316,11 @@ impl Stage {
                 gliding: flags & 2 != 0,
                 fader: self.panel.tempo_fader(index as u8),
                 fader_down: self.fader_down(index as u8),
+                gain: GainState {
+                    auto: decibels(f64::from_bits(self.auto_gain[index].load(Ordering::Relaxed))),
+                    trim: decibels(State::trim(&*self.panel, index as u8)),
+                    measured: self.measured[index].load(Ordering::Relaxed),
+                },
             });
         }
         LiveState {
@@ -404,6 +419,11 @@ impl Drop for Stage {
     fn drop(&mut self) {
         self.drain();
     }
+}
+
+/// A gain in dB, or nothing for silence.
+fn decibels(gain: f64) -> Option<f64> {
+    (gain > 0.0).then(|| 20.0 * gain.log10())
 }
 
 const DIVISIONS: [Division; 9] = [
@@ -875,6 +895,7 @@ mod tests {
                     origin: 10.0,
                 }),
                 gain: 1.0,
+                measured: true,
                 main: Some(50.0),
                 hot,
                 memory,
@@ -919,6 +940,7 @@ mod tests {
                 audio: Audio::from_frames(48_000, vec![[0.0, 0.0]; 48_000]),
                 grid: None,
                 gain: 1.0,
+                measured: true,
                 main: None,
                 hot: [None; 8],
                 memory: [None; MEMORY_CUES],
@@ -980,6 +1002,7 @@ mod tests {
                     origin: 0.0,
                 }),
                 gain: 1.0,
+                measured: true,
                 main: None,
                 hot: [None; 8],
                 memory: [None; MEMORY_CUES],
@@ -1037,6 +1060,7 @@ mod tests {
                     origin: 0.0,
                 }),
                 gain: 1.0,
+                measured: true,
                 main: None,
                 hot: [None; 8],
                 memory: [None; MEMORY_CUES],
@@ -1084,6 +1108,7 @@ mod tests {
                     origin: 0.0,
                 }),
                 gain: 1.0,
+                measured: true,
                 main: Some(10_000.0),
                 hot,
                 memory: [None; MEMORY_CUES],
@@ -1100,6 +1125,7 @@ mod tests {
                     origin: 0.0,
                 }),
                 gain: 1.0,
+                measured: true,
                 main: Some(100.0),
                 hot: [None; 8],
                 memory: [None; MEMORY_CUES],
@@ -1271,14 +1297,20 @@ mod tests {
         stage.offer(1, Prepared { gain: 0.5, ..silent(3, current_ticket()) });
         service(&mut engine, &stage, &mut consumer, &mut data, 2);
         assert_eq!((engine.auto_gain(0), engine.auto_gain(1)), (1.0, 0.5));
+        let gain = stage.snapshot().decks[1].gain;
+        assert!((gain.auto.unwrap() + 6.0206).abs() < 1e-3);
+        assert_eq!((gain.trim, gain.measured), (Some(0.0), true));
         assert!(stage.snapshot().auto_gain);
         assert_eq!(stage.snapshot().limit_db, 0.0);
 
-        let command = Command::SetAutoGainOn(false);
-        producer.push(Directed { deck: 0, command }).unwrap();
+        for (deck, command) in [(0, Command::SetAutoGainOn(false)), (1, Command::SetTrim(0.0))] {
+            producer.push(Directed { deck, command }).unwrap();
+        }
         service(&mut engine, &stage, &mut consumer, &mut data, 2);
         assert_eq!(engine.auto_gain(1), 1.0);
         assert!(!stage.snapshot().auto_gain);
+        let gain = stage.snapshot().decks[1].gain;
+        assert_eq!((gain.auto, gain.trim), (Some(0.0), None), "TRIM fully left is silence");
     }
 
     fn silent(track_id: i64, ticket: dj_engine::LoadTicket) -> Prepared {
@@ -1287,6 +1319,7 @@ mod tests {
             audio: Audio::from_frames(48_000, vec![[0.0, 0.0]; 64]),
             grid: None,
             gain: 1.0,
+            measured: true,
             main: None,
             hot: [None; 8],
             memory: [None; MEMORY_CUES],

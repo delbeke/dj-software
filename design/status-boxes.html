@@ -70,6 +70,11 @@ button,input,select{font:inherit;color:inherit}
 .boxes{flex:1;display:grid;gap:4px;grid-template-columns:2fr 1fr;grid-template-rows:1fr 1fr}
 .waves{display:grid;grid-template-columns:1fr 1fr;gap:12px;padding:0 16px}
 .waves canvas{width:100%;height:167px;display:block;background:#12141a}
+/* The left wave gives up a line for the gain, and as much below, so both centres are level. */
+.gain{display:flex;justify-content:flex-end;gap:16px;height:20px;overflow:hidden;color:#8b909a;font-size:11px;line-height:20px;white-space:nowrap;font-variant-numeric:tabular-nums}
+.gain b{display:inline-block;min-width:28px;color:#e7e8ec;font-weight:400;text-align:right}
+.waves .gain+canvas{height:127px}
+[data-layout=strip] .waves .gain+canvas{height:81px}
 [data-layout=squares] .deck{grid-template-columns:322px minmax(0,1fr)}
 [data-layout=squares] .boxes{grid-template:72px/repeat(4,72px);align-content:end}
 [data-layout=squares] .boxes{--h:25px}
@@ -242,7 +247,7 @@ const inner = f => `${f.drain != null ? `<i class="drain" style="width:${(f.drai
 const box = (f, cls = "") => `<div class="box ${cls} ${f.blink && set.blink !== "0" ? "blink" : ""}" data-s="${f.s}">${inner(f)}</div>`;
 
 /* ---- drawing ---- */
-$("decks").innerHTML = [0, 1].map(i => `<div class="deck"><div class="facts"><div class="name"><div class="title"></div><div class="artist"></div></div><div class="boxes"></div></div><div class="waves"><canvas></canvas><canvas></canvas></div></div>`).join("");
+$("decks").innerHTML = [0, 1].map(i => `<div class="deck"><div class="facts"><div class="name"><div class="title"></div><div class="artist"></div></div><div class="boxes"></div></div><div class="waves"><div><div class="gain"></div><canvas></canvas></div><canvas></canvas></div></div>`).join("");
 const strips = [...document.querySelectorAll(".deck")].map(el => ({el, q:s => el.querySelector(s), box:"", c:[...el.querySelectorAll("canvas")]}));
 const level = (seed, x) => { const n = Math.sin(x * 12.9898 + seed) * 43758.5453; return n - Math.floor(n); };
 function wave(canvas, d, detail, seed) {
@@ -272,6 +277,7 @@ function draw() {
     if (html !== s.box) s.q(".boxes").innerHTML = s.box = html;
     const title = d.t?.title ?? `Deck ${i + 1}`;
     if (s.q(".title").textContent !== title) s.q(".title").textContent = title;
+    s.q(".gain").innerHTML = d.t ? `<span>Gain <b>${i ? "−1.6" : "−3.1"}</b> dB</span><span>Auto <b>${i ? "−3.6" : "−3.1"}</b>${d.t.bpm ? "" : " guess"}</span><span>Trim <b>${i ? "+2.0" : "0.0"}</b></span>` : "";
     s.q(".artist").textContent = d.t?.artist ?? "Empty";
     s.q(".facts").style.setProperty("--track", d.t?.colour || "transparent");
     const seed = (d.t?.dur ?? 1) * .37;

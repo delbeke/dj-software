@@ -322,6 +322,7 @@ Our own phase vocoder replaced the overlap-add, which lost the bass and played a
 - [x] Auto gain from the stored loudness and peak, switched in the settings strip and set in `dj.toml`
 - [x] The TRIM knobs of the FLX4
 - [x] The channel level meters of the FLX4, checked on the unit
+- [x] The screen shows auto gain, TRIM, and their total for each deck
 - [ ] Auto gain, TRIM, and the limiter checked with the FLX4
 - [ ] Later, if a 96 kHz card is ever used: scale the grain lengths with the card's rate. The pitch is already right there, but the grains last half as long and the band splits land twice as high (`NOMINAL_RATE` in `keylock.rs`)
 

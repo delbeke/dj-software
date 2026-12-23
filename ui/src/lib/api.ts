@@ -177,6 +177,15 @@ export type DeckLive = {
   fader?: number | null;
   /** The channel fader is closed. Only then does the host take a seek. */
   faderDown?: boolean;
+  gain?: DeckGain;
+};
+
+/** What is added before the channel fader, in dB. Null is silence. */
+export type DeckGain = {
+  auto: number | null;
+  trim: number | null;
+  /** False while the track is not analysed and `auto` is a guess. */
+  measured: boolean;
 };
 
 /** The quantize settings. `division` is in beats and 0 is off. */

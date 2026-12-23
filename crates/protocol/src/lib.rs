@@ -66,6 +66,18 @@ pub struct DeckState {
     pub gliding: bool,
     pub fader: Option<f64>,
     pub fader_down: bool,
+    pub gain: GainState,
+}
+
+/// What is added to a deck before its channel fader, in dB. `auto` brings the
+/// track to the common loudness, and is 0 while auto gain is off. `trim` is
+/// the TRIM knob, absent when it is fully left and the deck is silent.
+/// `measured` is false while the track is not analysed and `auto` is a guess.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct GainState {
+    pub auto: Option<f64>,
+    pub trim: Option<f64>,
+    pub measured: bool,
 }
 
 /// A grid with one tempo. `origin` is the source frame of beat 1 of bar 1.

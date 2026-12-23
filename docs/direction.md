@@ -63,7 +63,7 @@ Each deck is one horizontal strip. The strips are stacked, one above the other. 
 └───────────────────────────────────────────────────────┘
 ```
 
-The left column stays small: title, artist, BPM, key, time. Cues and loops are marks on the waveform, not a second widget. The library fills whatever is left under the decks. No EQ, no crossfader, no pad grid, no transport row.
+The left column stays small: title, artist, BPM, key, time, and pitch. Cues and loops are marks on the waveform, not a second widget. The library fills whatever is left under the decks. No EQ, no crossfader, no pad grid, no transport row.
 
 Zoom, search, and loading a track still need a way to happen from the laptop when a hand is not on the controller. Those are keyboard shortcuts and direct manipulation of the waveform and the list, not a copied mixer.
 
@@ -210,6 +210,7 @@ Three stages, in this order: auto gain and TRIM on each deck, and a limiter at t
 - It is on by default. The settings strip switches it. `mixer.auto_gain` and `mixer.auto_gain_lufs` in the config file are the state at the start and the target.
 - A deck that plays keeps its gain when auto gain is switched. It follows once it stops, so the room hears no step.
 - TRIM is the manual gain on top. 12 o'clock leaves the deck as it is, fully right is +9 dB, and fully left is silence. It belongs to the channel, so another track does not reset it.
+- A small line above each deck's overview shows the total in dB and its two parts, so it is clear why a track is louder or quieter.
 - Both come before the channel fader and the headphone cue, so what is matched in the headphones is matched in the room. TRIM counts when the engine decides which deck is louder, and auto gain does not.
 - The level meters on the controller show each deck before its channel fader, with auto gain, TRIM, and EQ in it. The top is full scale and the bottom is 30 dB under it. The screen does not repeat them.
 - The limiter is always on. It looks 3 ms ahead and turns the mix down before a peak, so nothing passes -1 dBFS and nothing is clipped. The headphones have their own. A mix under that level passes unchanged, 3 ms later.
