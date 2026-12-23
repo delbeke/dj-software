@@ -1,5 +1,5 @@
 import type { DeckLive } from "./api.ts";
-import { BAND_GAIN, column, isHotLoop, liveLoop, loopKey, NO_LOOP, readWaveform, sliceWindow } from "./waveform.ts";
+import { BAND_GAIN, column, isHotLoop, leadIn, liveLoop, loopKey, NO_LOOP, readWaveform, sliceWindow } from "./waveform.ts";
 
 function check(name: string, ok: boolean) {
   if (!ok) throw new Error(name);
@@ -150,4 +150,14 @@ const quietThenLoud = readWaveform(
 check(
   "a column over a quiet and a loud slice is their RMS, not the loud one",
   Math.abs(column(quietThenLoud, 0, 2)[0] - Math.round(((160 / 255) ** 2 * BAND_GAIN.low * 255) / Math.SQRT2)) <= 1,
+);
+
+// The zoomed window shows 0.4 to 0.6 with the playhead at its centre.
+const seen = { origin: 0.4, span: 0.2 };
+const near = leadIn(0.5, 0.55, seen);
+check("the line runs from the playhead to the cue", near?.from.toFixed(6) === "0.500000" && near.to.toFixed(6) === "0.750000");
+check("a cue past the window takes the line to the edge", leadIn(0.5, 0.9, seen)?.to === 1);
+check(
+  "no line without an armed cue, with one behind, or without a track",
+  [leadIn(0.5, -1, seen), leadIn(0.5, 0.45, seen), leadIn(-1, 0.5, seen)].every((line) => line === null),
 );

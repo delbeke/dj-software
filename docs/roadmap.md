@@ -178,6 +178,7 @@ Each of these already changes the engine. The map has no action for it, or the c
 - [x] The arm reads the master's cues again as it plays, so a jump, a moved cue, or another track does not launch the deck in the wrong place. It is dropped when the deck is started by hand or takes another track
 - [x] Shift and CUE checked on a plugged-in FLX4
 - [x] The live state names the cue that will fire, and the screen marks it
+- [x] A line along the bottom of the zoomed wave leads from the playhead to that cue
 
 ## 14. Cues and loops the deck still lacks
 

@@ -63,6 +63,21 @@ export const BAND_OPACITY = { mid: 0.75, high: 0.7 } as const;
  * show around the mids, and the highs are a core inside them. */
 export const BAND_GAIN = { low: 2.2, mid: 2.0, high: 1.4 } as const;
 
+/** The cue that will start the armed deck, and the line that leads to it. */
+const FIRING = [0.45, 0.95, 0.72] as const;
+
+/**
+ * The line from the playhead to the cue that will start the armed deck, as
+ * parts of the visible window. A cue past the window takes it to the edge.
+ * Null while nothing is armed, or when the cue is not ahead.
+ */
+export function leadIn(playhead: number, firing: number, view: View): { from: number; to: number } | null {
+  if (playhead < 0 || firing <= playhead || view.span <= 0) return null;
+  const from = Math.max(0, (playhead - view.origin) / view.span);
+  const to = Math.min(1, (firing - view.origin) / view.span);
+  return to > from ? { from, to } : null;
+}
+
 const VERT = `#version 300 es
 layout(location = 0) in vec2 position;
 out vec2 uv;
@@ -95,6 +110,8 @@ uniform float pendingIn;
 uniform float playhead;
 uniform float ghost;
 uniform float firing;
+uniform float leadFrom;
+uniform float leadTo;
 uniform float sampleAt;
 uniform float sampleSpan;
 uniform float detailView;
@@ -218,12 +235,16 @@ void main() {
     float line = smoothstep(px * wide, px * (wide - 1.0), cueDist) * onTrack;
     shade = mix(shade, mark, line * mix(0.8, 1.0, inMargin));
   }
+  // The way to the cue that will start the armed deck, along the bottom.
+  if (leadTo > leadFrom && uv.x >= leadFrom && uv.x <= leadTo && uv.y <= 0.08) {
+    shade = mix(shade, ${glsl(FIRING)}, 0.3);
+  }
   if (firing >= 0.0) {
     float x = clamp(firing, 0.002, 0.998);
     float fired = abs(uv.x - x);
     float glow = smoothstep(0.007, 0.0, fired);
     float core = smoothstep(0.002, 0.0, fired);
-    shade = mix(shade, vec3(0.45, 0.95, 0.72), glow * 0.9);
+    shade = mix(shade, ${glsl(FIRING)}, glow * 0.9);
     shade = mix(shade, vec3(0.92, 1.0, 0.96), core);
   }
   if (ghost >= 0.0) {
@@ -419,6 +440,10 @@ export function attachWaveform(
     gl.uniform1f(gl.getUniformLocation(program, "playhead"), needle());
     gl.uniform1f(gl.getUniformLocation(program, "ghost"), ghostNeedle());
     gl.uniform1f(gl.getUniformLocation(program, "firing"), firingNeedle());
+    // Only in the zoomed wave. The overview keeps the mark alone.
+    const lead = detail ? leadIn(playAt, firingAt, { origin: viewOrigin, span: viewSpan }) : null;
+    gl.uniform1f(gl.getUniformLocation(program, "leadFrom"), lead?.from ?? 0);
+    gl.uniform1f(gl.getUniformLocation(program, "leadTo"), lead?.to ?? 0);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
     paintOverlay();
   }
