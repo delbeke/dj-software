@@ -12,7 +12,7 @@
 
 use std::fs::File;
 use std::io::{Read, Write};
-use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream};
+use std::net::{IpAddr, Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
@@ -261,6 +261,11 @@ fn library_error(err: dj_library::Error) -> HostError {
 }
 
 fn session(mut stream: TcpStream, catalogue: Catalogue, gate: Option<Gate>) {
+    // On Windows an accepted socket does not block when its listener does not.
+    // A read before the request has arrived would then end the session.
+    if stream.set_nonblocking(false).is_err() {
+        return;
+    }
     let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
     let Some((request, body)) = read_message(&mut stream) else {
@@ -1395,7 +1400,20 @@ fn write_reply(stream: &mut TcpStream, reply: &Reply) -> std::io::Result<()> {
     head.push_str("\r\n");
     stream.write_all(head.as_bytes())?;
     stream.write_all(&reply.body)?;
+    finish(stream);
     Ok(())
+}
+
+/// Ends the reply and takes in what the other side still sends. Closing a
+/// socket with unread input resets it, and a reset can lose the reply.
+fn finish(stream: &mut TcpStream) {
+    if stream.shutdown(Shutdown::Write).is_err() {
+        return;
+    }
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
+    let until = Instant::now() + Duration::from_secs(2);
+    let mut rest = [0u8; 8192];
+    while Instant::now() < until && matches!(stream.read(&mut rest), Ok(count) if count > 0) {}
 }
 
 #[derive(Serialize)]
@@ -2122,6 +2140,120 @@ mod tests {
         assert_eq!(playlist.status, 200);
         assert_eq!(ids(&playlist.body), vec![cold, warm, other]);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A host that accepts the way [`serve`] does, from a listener that does
+    /// not block, with one track whose waveform is `peaks`.
+    fn with_waveform_host(name: &str, peaks: &[u8], check: impl FnOnce(SocketAddr, i64)) {
+        let dir = std::env::temp_dir().join(format!("dj-{name}-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        std::fs::write(dir.join("warm.wav"), wav(&[1, 2, 3, 4])).unwrap();
+        let mut library = Library::open(dir.join("library.sqlite")).unwrap();
+        let root = library.add_root(&dir).unwrap();
+        let draft = TrackDraft {
+            title: "Warm",
+            artist: "Ada",
+            album: "",
+            duration_frames: Some(4),
+            sample_rate: Some(48_000),
+        };
+        let id = library.import(root, "warm.wav", draft).unwrap();
+        library.set_waveform(id, peaks).unwrap();
+        let catalogue = Catalogue::one(Arc::new(Mutex::new(library)));
+        let listener = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0))).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let address = listener.local_addr().unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let accepting = {
+            let stop = Arc::clone(&stop);
+            thread::spawn(move || {
+                while !stop.load(Ordering::Acquire) {
+                    match listener.accept() {
+                        Ok((stream, _)) => {
+                            let catalogue = catalogue.clone();
+                            thread::spawn(move || session(stream, catalogue, None));
+                        }
+                        Err(_) => thread::sleep(Duration::from_millis(1)),
+                    }
+                }
+            })
+        };
+        check(address, id);
+        stop.store(true, Ordering::Release);
+        let _ = accepting.join();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Asks for a waveform, with a pause between connecting and asking and
+    /// another before reading. The answer is the body.
+    fn waveform(address: SocketAddr, id: i64, ask: Duration, read: Duration) -> Result<Vec<u8>, String> {
+        let mut client = TcpStream::connect(address).map_err(|err| err.to_string())?;
+        client.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        thread::sleep(ask);
+        client
+            .write_all(format!("GET /api/tracks/{id}/waveform HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n").as_bytes())
+            .map_err(|err| err.to_string())?;
+        thread::sleep(read);
+        let mut received = Vec::new();
+        client.read_to_end(&mut received).map_err(|err| err.to_string())?;
+        if !received.starts_with(b"HTTP/1.1 200 OK") {
+            return Err(format!("{} bytes and no status", received.len()));
+        }
+        let head = received.windows(4).position(|bytes| bytes == b"\r\n\r\n").unwrap();
+        Ok(received.split_off(head + 4))
+    }
+
+    #[test]
+    fn a_request_that_comes_after_the_connection_is_answered() {
+        with_waveform_host("late", &[0, 10, 255], |address, id| {
+            let answer = waveform(address, id, Duration::from_millis(100), Duration::ZERO);
+            assert_eq!(answer, Ok(vec![0, 10, 255]));
+        });
+    }
+
+    #[test]
+    fn a_long_reply_reaches_a_reader_that_starts_late() {
+        let peaks = vec![7u8; 16 << 20];
+        with_waveform_host("long", &peaks, |address, id| {
+            let answer = waveform(address, id, Duration::ZERO, Duration::from_millis(200));
+            assert_eq!(answer.map(|body| body.len()), Ok(peaks.len()));
+        });
+    }
+
+    #[test]
+    fn many_short_requests_are_all_answered() {
+        let peaks = vec![7u8; 40_000];
+        with_waveform_host("many", &peaks, |address, id| {
+            let ask = || waveform(address, id, Duration::ZERO, Duration::ZERO).map(|body| body.len());
+            for _ in 0..50 {
+                assert_eq!(ask(), Ok(peaks.len()));
+            }
+            let answers: Vec<_> = thread::scope(|scope| {
+                let asking: Vec<_> = (0..8)
+                    .map(|_| scope.spawn(|| (0..25).map(|_| ask()).collect::<Vec<_>>()))
+                    .collect();
+                asking.into_iter().flat_map(|thread| thread.join().unwrap()).collect()
+            });
+            let failed: Vec<_> = answers.iter().filter(|answer| **answer != Ok(peaks.len())).collect();
+            assert!(failed.is_empty(), "{} of {}: {failed:?}", failed.len(), answers.len());
+        });
+    }
+
+    #[test]
+    fn a_reply_survives_input_the_host_did_not_read() {
+        with_waveform_host("unread", &[1], |address, _| {
+            let mut client = TcpStream::connect(address).unwrap();
+            client.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            // Longer than the host takes in for one request.
+            let length = (4 << 20) + 50_000;
+            let head = format!("POST /api/playlists HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: {length}\r\n\r\n");
+            client.write_all(head.as_bytes()).unwrap();
+            client.write_all(&vec![b'x'; length]).unwrap();
+            thread::sleep(Duration::from_millis(200));
+            let mut received = Vec::new();
+            client.read_to_end(&mut received).unwrap();
+            assert!(received.starts_with(b"HTTP/1.1 4"), "{} bytes", received.len());
+        });
     }
 
     fn exchange(address: SocketAddr, request: &[u8]) -> String {
