@@ -4,6 +4,7 @@
   import Deck from "./lib/Deck.svelte";
   import type { Row } from "./lib/pane/model";
   import LibraryPane from "./lib/pane/LibraryPane.svelte";
+  import { keepReading } from "./lib/retry";
   import SettingsStrip from "./lib/SettingsStrip.svelte";
   import { Strip } from "./lib/strip.svelte";
   import { leadingDeck, type Running } from "./lib/status";
@@ -101,15 +102,32 @@
     return { bpm: heardBpm(bpm, tempo), key: view.musicalKey };
   });
 
+  const UNREAD = "That track could not be read.";
+
+  /** Puts a track the host holds on the screen. A read that fails is tried again for as long as the deck has that track. */
+  async function show(deck: number, id: number) {
+    shown[deck] = id;
+    const loaded = await keepReading(
+      () => loadTrack(id),
+      () => shown[deck] === id,
+      // One lost request is back before anyone could read about it.
+      (tries) => {
+        if (tries > 1) notice = UNREAD;
+      },
+    );
+    if (!loaded) return;
+    decks = decks.map((current, index) => (index === deck ? loaded : current));
+    if (notice === UNREAD) notice = "";
+  }
+
   async function assign(deck: number, row: Row) {
     shown[deck] = row.id;
     try {
       const result = await loadDeck(deck, row.id);
       revision = Math.max(revision, result.revision);
-      const loaded = await loadTrack(row.id);
       if (shown[deck] !== row.id) return;
-      decks = decks.map((current, index) => (index === deck ? loaded : current));
       notice = "";
+      void show(deck, row.id);
     } catch (error) {
       if (shown[deck] !== row.id) return;
       notice = error instanceof DeckPlaying ? `Deck ${deck + 1} is playing and keeps its track.` : "That track could not be loaded.";
@@ -130,15 +148,7 @@
         continue;
       }
       if (id === shown[index]) continue;
-      shown[index] = id;
-      void loadTrack(id)
-        .then((loaded) => {
-          if (shown[index] !== id) return;
-          decks = decks.map((current, place) => (place === index ? loaded : current));
-        })
-        .catch(() => {
-          notice = "That track could not be read.";
-        });
+      void show(index, id);
     }
   }
 
