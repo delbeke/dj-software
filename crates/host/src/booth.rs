@@ -2,10 +2,9 @@
 //!
 //! The audio callback is the only owner of the engine. A worker decodes the
 //! file and publishes chunks into one [`Audio`]. The first chunk is what
-//! [`Stage::offer`] hands over. A newer load accepts a new ticket first, so
-//! a chunk, a finish, or an install from the older decode does not land.
-//! The callback swaps a current ticket in at the start of a buffer and reads
-//! the chunks already published. The box the file came in carries the previous
+//! [`Stage::offer`] hands over. When loads overlap, the newest wins; see
+//! [`crate::handover`]. The callback takes the file at the start of a buffer
+//! and reads the chunks already published. The box the file came in carries the previous
 //! file back, so the callback neither allocates nor frees. Position
 //! and speed leave the callback as atomics. A later thread sends them to the
 //! window.
@@ -19,11 +18,12 @@ use std::time::Duration;
 use cpal::traits::{DeviceTrait, StreamTrait};
 use cpal::StreamConfig;
 use dj_engine::{
-    Audio, BeatGrid, Command, CueSlot, Division, Engine, LoadEpoch, LoadSlot, LoadTicket, MEMORY_CUES, Quantize, SyncMode,
+    Audio, BeatGrid, Command, CueSlot, Division, Engine, MEMORY_CUES, Quantize, SyncMode,
 };
 use dj_protocol::{CuePoint, DeckState, GainState, GridPoint, LiveState};
 use rtrb::Consumer;
 
+use crate::handover::{Handover, LoadTicket};
 use crate::library::{CueMirror, Pad};
 use crate::output::{render_engine, Directed};
 use crate::panel::Panel;
@@ -48,20 +48,17 @@ pub struct Prepared {
     pub main: Option<f64>,
     pub hot: [Option<Pad>; 8],
     pub memory: [Option<f64>; MEMORY_CUES],
-    /// The load this file belongs to. A newer accept makes it stale.
-    pub ticket: LoadTicket,
 }
 
 /// Shared with the callback. Every field is an atomic or a pointer the
 /// callback only swaps.
 pub struct Stage {
     output_rate: AtomicU32,
-    pending: [LoadSlot<Prepared>; DECKS],
+    pending: [Handover<Prepared>; DECKS],
     /// Loads the callback is done with, each with the file it replaced.
     retired: [AtomicPtr<Prepared>; RETIRED],
     retired_at: AtomicU64,
     track: [AtomicI64; DECKS],
-    epoch: [Arc<LoadEpoch>; DECKS],
     revision: AtomicU64,
     position: [AtomicU64; DECKS],
     speed: [AtomicU64; DECKS],
@@ -99,11 +96,10 @@ impl Stage {
     pub fn new() -> Arc<Self> {
         Arc::new(Self {
             output_rate: AtomicU32::new(48_000),
-            pending: std::array::from_fn(|_| LoadSlot::new()),
+            pending: std::array::from_fn(|_| Handover::new()),
             retired: std::array::from_fn(|_| AtomicPtr::new(std::ptr::null_mut())),
             retired_at: AtomicU64::new(0),
             track: std::array::from_fn(|_| AtomicI64::new(-1)),
-            epoch: std::array::from_fn(|_| LoadEpoch::new()),
             revision: AtomicU64::new(0),
             position: std::array::from_fn(|_| AtomicU64::new(0)),
             speed: std::array::from_fn(|_| AtomicU64::new(0)),
@@ -134,27 +130,18 @@ impl Stage {
         self.output_rate.store(rate.max(1), Ordering::Relaxed);
     }
 
-    /// The next load on `deck`. An older decode's ticket is no longer current,
-    /// and a file still waiting here is dropped on this thread.
+    /// The next load on `deck`. It replaces one that is still being opened or
+    /// waits here. The track on the deck stays until this load is installed.
     pub fn accept(&self, deck: usize) -> Option<LoadTicket> {
-        let epoch = self.epoch.get(deck)?;
-        let ticket = epoch.accept();
-        // The bump already made a waiting file stale. Drop it here, off the
-        // callback, so the offer that follows cannot be freed by the one
-        // this accept replaced.
-        self.pending[deck].clear();
-        Some(ticket)
+        Some(self.pending.get(deck)?.accept())
     }
 
-    /// Hand a decoded file to the callback. An older offer does not free a
-    /// newer file that is already waiting: the check runs after `drain`,
-    /// which is the gap a second load can offer into.
-    pub fn offer(&self, deck: usize, load: Prepared) {
-        if deck >= DECKS {
-            return;
+    /// Hand a decoded file to the callback, unless `ticket` was replaced.
+    pub fn offer(&self, deck: usize, ticket: &LoadTicket, load: Prepared) {
+        if let Some(slot) = self.pending.get(deck) {
+            self.drain();
+            slot.offer(ticket, load);
         }
-        self.drain();
-        self.pending[deck].offer(load, |item| &item.ticket);
     }
 
     pub fn track(&self, deck: usize) -> i64 {
@@ -168,8 +155,7 @@ impl Stage {
         self.revision.load(Ordering::Acquire)
     }
 
-    /// Take a file whose load is still the newest. Called at the start of the buffer.
-    /// An older decode's install is retired and does not replace the deck.
+    /// Put a file that waits on its deck. Called at the start of the buffer.
     pub fn install(&self, engine: &mut Engine) {
         for index in 0..DECKS {
             let Some(mut load) = self.pending[index].take() else {
@@ -179,14 +165,7 @@ impl Stage {
                 self.retire(load);
                 continue;
             };
-            match deck.load_latest(&load.ticket, audio) {
-                Ok(previous) => load.audio = previous,
-                Err(audio) => {
-                    load.audio = Some(audio);
-                    self.retire(load);
-                    continue;
-                }
-            }
+            load.audio = deck.load(audio);
             deck.set_grid(load.grid);
             deck.apply(Command::ClearCue(CueSlot::Main));
             for slot in 0..8u8 {
@@ -407,7 +386,7 @@ impl Stage {
     }
 
     /// Leave a load for [`Self::drain`]. The whole box goes, because freeing
-    /// it or its ticket here would run on the callback.
+    /// it here would run on the callback.
     fn retire(&self, load: Box<Prepared>) {
         let index = (self.retired_at.fetch_add(1, Ordering::Relaxed) as usize) % RETIRED;
         let previous = self.retired[index].swap(Box::into_raw(load), Ordering::AcqRel);
@@ -811,11 +790,13 @@ fn open_device(query: Option<&str>) -> Result<Opened, HostError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dj_engine::{Audio, LoadEpoch};
+    use dj_engine::Audio;
     use rtrb::RingBuffer;
 
-    fn current_ticket() -> dj_engine::LoadTicket {
-        LoadEpoch::new().accept()
+    /// The whole of a load that nothing else gets in the way of.
+    fn put(stage: &Stage, deck: usize, load: Prepared) {
+        let ticket = stage.accept(deck).expect("a deck");
+        stage.offer(deck, &ticket, load);
     }
 
     #[test]
@@ -845,7 +826,7 @@ mod tests {
         let (mut producer, commands) = RingBuffer::<Directed>::new(16);
         let mut output = Output::idle(Arc::clone(&stage), commands);
         let audio = Audio::from_frames(44_100, vec![[0.5, 0.5]; 44_100]);
-        stage.offer(0, Prepared { audio: Some(audio), ..silent(7, current_ticket()) });
+        put(&stage, 0, Prepared { audio: Some(audio), ..silent(7) });
         let mut data = vec![0.0f32; 512];
         let mut lent = output.lend(48_000).unwrap();
         lent.service(&stage, &output.cues, &mut data, 2);
@@ -889,7 +870,8 @@ mod tests {
         hot[5] = Some(Pad::hot_loop(100.0, 200.0));
         let mut memory = [None; MEMORY_CUES];
         memory[0] = Some(30.0);
-        stage.offer(
+        put(
+            &stage,
             0,
             Prepared {
                 track_id: 7,
@@ -903,7 +885,6 @@ mod tests {
                 main: Some(50.0),
                 hot,
                 memory,
-                ticket: current_ticket(),
             },
         );
         let mut data = vec![0.0f32; 64];
@@ -937,7 +918,8 @@ mod tests {
         assert!(json[1].get("endFrame").is_none());
         assert!(stage.snapshot().decks[1].cues.is_empty());
 
-        stage.offer(
+        put(
+            &stage,
             0,
             Prepared {
                 track_id: 8,
@@ -948,7 +930,6 @@ mod tests {
                 main: None,
                 hot: [None; 8],
                 memory: [None; MEMORY_CUES],
-                ticket: current_ticket(),
             },
         );
         service(&mut engine, &stage, &mut consumer, &mut data, 2);
@@ -996,7 +977,8 @@ mod tests {
         let mut engine = Engine::new(48_000);
         let (mut producer, mut consumer) = RingBuffer::<Directed>::new(16);
         let beat = 48_000.0 * 60.0 / 120.0;
-        stage.offer(
+        put(
+            &stage,
             0,
             Prepared {
                 track_id: 3,
@@ -1010,7 +992,6 @@ mod tests {
                 main: None,
                 hot: [None; 8],
                 memory: [None; MEMORY_CUES],
-                ticket: current_ticket(),
             },
         );
         let mut install = vec![0.0f32; 64];
@@ -1054,7 +1035,8 @@ mod tests {
         stage.set_output_rate(48_000);
         let mut engine = Engine::new(48_000);
         let (mut producer, mut consumer) = RingBuffer::<Directed>::new(16);
-        stage.offer(
+        put(
+            &stage,
             0,
             Prepared {
                 track_id: 4,
@@ -1068,7 +1050,6 @@ mod tests {
                 main: None,
                 hot: [None; 8],
                 memory: [None; MEMORY_CUES],
-                ticket: current_ticket(),
             },
         );
         let mut data = vec![0.0f32; 64];
@@ -1102,7 +1083,8 @@ mod tests {
         let mut hot = [None; 8];
         hot[2] = Some(Pad::cue(cue));
         let audio = Audio::from_frames(48_000, vec![[0.0, 0.0]; 48_000 * 4]);
-        stage.offer(
+        put(
+            &stage,
             0,
             Prepared {
                 track_id: 4,
@@ -1116,10 +1098,10 @@ mod tests {
                 main: Some(10_000.0),
                 hot,
                 memory: [None; MEMORY_CUES],
-                ticket: current_ticket(),
             },
         );
-        stage.offer(
+        put(
+            &stage,
             1,
             Prepared {
                 track_id: 5,
@@ -1133,7 +1115,6 @@ mod tests {
                 main: Some(100.0),
                 hot: [None; 8],
                 memory: [None; MEMORY_CUES],
-                ticket: current_ticket(),
             },
         );
         let mut data = vec![0.0f32; 64];
@@ -1258,16 +1239,16 @@ mod tests {
 
         let first = stage.accept(0).expect("deck 0");
         let newer = stage.accept(0).expect("deck 0");
-        stage.offer(0, silent(1, first));
+        stage.offer(0, &first, silent(1));
         service(&mut engine, &stage, &mut consumer, &mut data, 2);
         assert_eq!(stage.track(0), -1, "the older install must not land");
 
-        stage.offer(0, silent(2, newer));
+        stage.offer(0, &newer, silent(2));
         service(&mut engine, &stage, &mut consumer, &mut data, 2);
         assert_eq!(stage.track(0), 2);
 
         let queued = stage.accept(0).expect("deck 0");
-        stage.offer(0, silent(3, queued));
+        stage.offer(0, &queued, silent(3));
         let latest = stage.accept(0).expect("deck 0");
         service(&mut engine, &stage, &mut consumer, &mut data, 2);
         assert_eq!(
@@ -1275,14 +1256,14 @@ mod tests {
             2,
             "a file still waiting is dropped when a newer load is accepted"
         );
-        stage.offer(0, silent(4, latest));
+        stage.offer(0, &latest, silent(4));
         service(&mut engine, &stage, &mut consumer, &mut data, 2);
         assert_eq!(stage.track(0), 4);
 
         let older = stage.accept(0).expect("deck 0");
         let newer_waiting = stage.accept(0).expect("deck 0");
-        stage.offer(0, silent(5, newer_waiting));
-        stage.offer(0, silent(6, older));
+        stage.offer(0, &newer_waiting, silent(5));
+        stage.offer(0, &older, silent(6));
         service(&mut engine, &stage, &mut consumer, &mut data, 2);
         assert_eq!(
             stage.track(0),
@@ -1298,7 +1279,7 @@ mod tests {
         let mut engine = Engine::new(48_000);
         let (mut producer, mut consumer) = rtrb::RingBuffer::<Directed>::new(4);
         let mut data = vec![0.0f32; 512];
-        stage.offer(1, Prepared { gain: 0.5, ..silent(3, current_ticket()) });
+        put(&stage, 1, Prepared { gain: 0.5, ..silent(3) });
         service(&mut engine, &stage, &mut consumer, &mut data, 2);
         assert_eq!((engine.auto_gain(0), engine.auto_gain(1)), (1.0, 0.5));
         let gain = stage.snapshot().decks[1].gain;
@@ -1328,23 +1309,14 @@ mod tests {
         };
         // An empty deck, and then a deck whose file is replaced.
         for track in [1, 2] {
-            let ticket = stage.accept(0).unwrap();
-            let mut load = silent(track, ticket);
+            let mut load = silent(track);
             load.main = Some(10.0);
             load.hot[0] = Some(Pad::hot_loop(10.0, 20.0));
             load.grid = Some(BeatGrid { bpm: 120.0, origin: 0.0 });
-            stage.offer(0, load);
+            put(&stage, 0, load);
             assert_eq!(serve(&stage), 0, "track {track}");
             assert_eq!(stage.track(0), track);
         }
-        // A load that went stale while it waited. The box holds the last copy
-        // of its ticket.
-        let epoch = LoadEpoch::new();
-        stage.offer(0, silent(3, epoch.accept()));
-        epoch.accept();
-        drop(epoch);
-        assert_eq!(serve(&stage), 0, "a stale load");
-        assert_eq!(stage.track(0), 2);
         let left = |stage: &Stage| {
             let held = |slot: &&AtomicPtr<Prepared>| !slot.load(Ordering::Acquire).is_null();
             stage.retired.iter().filter(held).count()
@@ -1354,7 +1326,7 @@ mod tests {
         assert_eq!(left(&stage), 0);
     }
 
-    fn silent(track_id: i64, ticket: dj_engine::LoadTicket) -> Prepared {
+    fn silent(track_id: i64) -> Prepared {
         Prepared {
             track_id,
             audio: Some(Audio::from_frames(48_000, vec![[0.0, 0.0]; 64])),
@@ -1364,7 +1336,6 @@ mod tests {
             main: None,
             hot: [None; 8],
             memory: [None; MEMORY_CUES],
-            ticket,
         }
     }
 }
