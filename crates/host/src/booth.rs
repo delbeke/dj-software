@@ -5,7 +5,8 @@
 //! [`Stage::offer`] hands over. A newer load accepts a new ticket first, so
 //! a chunk, a finish, or an install from the older decode does not land.
 //! The callback swaps a current ticket in at the start of a buffer and reads
-//! the chunks already published. It does not free the previous file. Position
+//! the chunks already published. The box the file came in carries the previous
+//! file back, so the callback neither allocates nor frees. Position
 //! and speed leave the callback as atomics. A later thread sends them to the
 //! window.
 
@@ -36,7 +37,9 @@ const NO_MASTER: u8 = u8::MAX;
 /// A file ready for one deck. Built off the audio thread.
 pub struct Prepared {
     pub track_id: i64,
-    pub audio: Audio,
+    /// Never empty in an offer. The callback takes it out, and leaves the file
+    /// it replaced here to be freed off the callback.
+    pub audio: Option<Audio>,
     pub grid: Option<BeatGrid>,
     /// The gain that brings the track to the common loudness.
     pub gain: f32,
@@ -54,7 +57,8 @@ pub struct Prepared {
 pub struct Stage {
     output_rate: AtomicU32,
     pending: [LoadSlot<Prepared>; DECKS],
-    retired: [AtomicPtr<Audio>; RETIRED],
+    /// Loads the callback is done with, each with the file it replaced.
+    retired: [AtomicPtr<Prepared>; RETIRED],
     retired_at: AtomicU64,
     track: [AtomicI64; DECKS],
     epoch: [Arc<LoadEpoch>; DECKS],
@@ -168,20 +172,21 @@ impl Stage {
     /// An older decode's install is retired and does not replace the deck.
     pub fn install(&self, engine: &mut Engine) {
         for index in 0..DECKS {
-            let Some(load) = self.pending[index].take() else {
+            let Some(mut load) = self.pending[index].take() else {
                 continue;
             };
-            let Some(deck) = engine.deck_mut(index) else {
-                self.retire(Some(load.audio));
+            let (Some(deck), Some(audio)) = (engine.deck_mut(index), load.audio.take()) else {
+                self.retire(load);
                 continue;
             };
-            let previous = match deck.load_latest(&load.ticket, load.audio) {
-                Ok(previous) => previous,
+            match deck.load_latest(&load.ticket, audio) {
+                Ok(previous) => load.audio = previous,
                 Err(audio) => {
-                    self.retire(Some(audio));
+                    load.audio = Some(audio);
+                    self.retire(load);
                     continue;
                 }
-            };
+            }
             deck.set_grid(load.grid);
             deck.apply(Command::ClearCue(CueSlot::Main));
             for slot in 0..8u8 {
@@ -211,7 +216,7 @@ impl Stage {
             engine.loaded(index);
             self.track[index].store(load.track_id, Ordering::Release);
             self.revision.fetch_add(1, Ordering::Release);
-            self.retire(previous);
+            self.retire(load);
         }
     }
 
@@ -395,18 +400,17 @@ impl Stage {
         for slot in &self.retired {
             let ptr = slot.swap(std::ptr::null_mut(), Ordering::AcqRel);
             if !ptr.is_null() {
-                // SAFETY: `retire` allocated this box, and the swap took the only copy.
+                // SAFETY: `retire` gave up this box, and the swap took the only copy.
                 drop(unsafe { Box::from_raw(ptr) });
             }
         }
     }
 
-    fn retire(&self, audio: Option<Audio>) {
-        let Some(audio) = audio else {
-            return;
-        };
+    /// Leave a load for [`Self::drain`]. The whole box goes, because freeing
+    /// it or its ticket here would run on the callback.
+    fn retire(&self, load: Box<Prepared>) {
         let index = (self.retired_at.fetch_add(1, Ordering::Relaxed) as usize) % RETIRED;
-        let previous = self.retired[index].swap(Box::into_raw(Box::new(audio)), Ordering::AcqRel);
+        let previous = self.retired[index].swap(Box::into_raw(load), Ordering::AcqRel);
         if !previous.is_null() {
             // SAFETY: the slot held a box from an earlier `retire`. Freeing it
             // here would run on the callback, so the allocation is leaked.
@@ -841,7 +845,7 @@ mod tests {
         let (mut producer, commands) = RingBuffer::<Directed>::new(16);
         let mut output = Output::idle(Arc::clone(&stage), commands);
         let audio = Audio::from_frames(44_100, vec![[0.5, 0.5]; 44_100]);
-        stage.offer(0, Prepared { audio, ..silent(7, current_ticket()) });
+        stage.offer(0, Prepared { audio: Some(audio), ..silent(7, current_ticket()) });
         let mut data = vec![0.0f32; 512];
         let mut lent = output.lend(48_000).unwrap();
         lent.service(&stage, &output.cues, &mut data, 2);
@@ -889,7 +893,7 @@ mod tests {
             0,
             Prepared {
                 track_id: 7,
-                audio: Audio::from_frames(48_000, vec![[0.0, 0.0]; 48_000]),
+                audio: Some(Audio::from_frames(48_000, vec![[0.0, 0.0]; 48_000])),
                 grid: Some(BeatGrid {
                     bpm: 120.0,
                     origin: 10.0,
@@ -937,7 +941,7 @@ mod tests {
             0,
             Prepared {
                 track_id: 8,
-                audio: Audio::from_frames(48_000, vec![[0.0, 0.0]; 48_000]),
+                audio: Some(Audio::from_frames(48_000, vec![[0.0, 0.0]; 48_000])),
                 grid: None,
                 gain: 1.0,
                 measured: true,
@@ -996,7 +1000,7 @@ mod tests {
             0,
             Prepared {
                 track_id: 3,
-                audio: Audio::from_frames(48_000, vec![[0.0, 0.0]; 48_000 * 8]),
+                audio: Some(Audio::from_frames(48_000, vec![[0.0, 0.0]; 48_000 * 8])),
                 grid: Some(BeatGrid {
                     bpm: 120.0,
                     origin: 0.0,
@@ -1054,7 +1058,7 @@ mod tests {
             0,
             Prepared {
                 track_id: 4,
-                audio: Audio::from_frames(48_000, vec![[0.0, 0.0]; 48_000 * 8]),
+                audio: Some(Audio::from_frames(48_000, vec![[0.0, 0.0]; 48_000 * 8])),
                 grid: Some(BeatGrid {
                     bpm: 120.0,
                     origin: 0.0,
@@ -1102,7 +1106,7 @@ mod tests {
             0,
             Prepared {
                 track_id: 4,
-                audio: audio.clone(),
+                audio: Some(audio.clone()),
                 grid: Some(BeatGrid {
                     bpm: 120.0,
                     origin: 0.0,
@@ -1119,7 +1123,7 @@ mod tests {
             1,
             Prepared {
                 track_id: 5,
-                audio,
+                audio: Some(audio),
                 grid: Some(BeatGrid {
                     bpm: 120.0,
                     origin: 0.0,
@@ -1313,10 +1317,47 @@ mod tests {
         assert_eq!((gain.auto, gain.trim), (Some(0.0), None), "TRIM fully left is silence");
     }
 
+    #[test]
+    fn a_load_does_not_touch_the_heap_on_the_callback() {
+        let stage = Stage::new();
+        let mut engine = Engine::new(48_000);
+        let (_producer, mut consumer) = RingBuffer::<Directed>::new(4);
+        let mut data = vec![0.0f32; 512];
+        let mut serve = |stage: &Stage| {
+            crate::heap::counted(|| service(&mut engine, stage, &mut consumer, &mut data, 2))
+        };
+        // An empty deck, and then a deck whose file is replaced.
+        for track in [1, 2] {
+            let ticket = stage.accept(0).unwrap();
+            let mut load = silent(track, ticket);
+            load.main = Some(10.0);
+            load.hot[0] = Some(Pad::hot_loop(10.0, 20.0));
+            load.grid = Some(BeatGrid { bpm: 120.0, origin: 0.0 });
+            stage.offer(0, load);
+            assert_eq!(serve(&stage), 0, "track {track}");
+            assert_eq!(stage.track(0), track);
+        }
+        // A load that went stale while it waited. The box holds the last copy
+        // of its ticket.
+        let epoch = LoadEpoch::new();
+        stage.offer(0, silent(3, epoch.accept()));
+        epoch.accept();
+        drop(epoch);
+        assert_eq!(serve(&stage), 0, "a stale load");
+        assert_eq!(stage.track(0), 2);
+        let left = |stage: &Stage| {
+            let held = |slot: &&AtomicPtr<Prepared>| !slot.load(Ordering::Acquire).is_null();
+            stage.retired.iter().filter(held).count()
+        };
+        assert!(left(&stage) > 0, "the boxes wait for another thread");
+        stage.drain();
+        assert_eq!(left(&stage), 0);
+    }
+
     fn silent(track_id: i64, ticket: dj_engine::LoadTicket) -> Prepared {
         Prepared {
             track_id,
-            audio: Audio::from_frames(48_000, vec![[0.0, 0.0]; 64]),
+            audio: Some(Audio::from_frames(48_000, vec![[0.0, 0.0]; 64])),
             grid: None,
             gain: 1.0,
             measured: true,

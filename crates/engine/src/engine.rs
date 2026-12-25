@@ -17,6 +17,8 @@ const CHUNK: usize = 256;
 const CROSSFADER_SWITCH_SECONDS: f64 = 0.01;
 /// How long a turn of TRIM takes to be heard in full, so it does not crackle.
 const TRIM_SECONDS: f64 = 0.01;
+/// How long a move of a channel fader or the crossfader takes to be heard in full.
+const FADER_SECONDS: f64 = 0.01;
 
 /// How slowly a level meter falls, about 29 dB in a second. It rises at once.
 const METER_SECONDS: f64 = 0.3;
@@ -51,11 +53,12 @@ impl Strip {
 pub struct Engine {
     pub(crate) decks: Vec<Deck>,
     buffers: Vec<Vec<[f32; 2]>>,
-    gains: Vec<f32>,
+    /// The channel faders. A move glides, so it does not click.
+    gains: Vec<Glide>,
     strips: Vec<Strip>,
     auto_gain_on: bool,
     /// 0 is all deck 0, 1 is all deck 1. Ignored when there is only one deck.
-    crossfader: f32,
+    crossfader: Glide,
     /// Whether the crossfader is in the mix.
     crossfader_on: bool,
     /// 1 while the crossfader is in the mix and 0 while it is not. The switch
@@ -105,11 +108,11 @@ impl Engine {
         }
         Self {
             buffers: (0..count).map(|_| vec![[0.0; 2]; CHUNK]).collect(),
-            gains: vec![1.0; count],
+            gains: (0..count).map(|_| Glide::at(1.0)).collect(),
             strips: (0..count).map(|_| Strip::new()).collect(),
             auto_gain_on: true,
             decks,
-            crossfader: 0.5,
+            crossfader: Glide::at(0.5),
             crossfader_on: true,
             crossfader_in: Glide::at(1.0),
             cue_mix: 0.0,
@@ -138,6 +141,10 @@ impl Engine {
         for left in self.pending_plays.iter_mut().flatten() {
             *left *= scale;
         }
+        for gain in &mut self.gains {
+            *gain = Glide::at(gain.target);
+        }
+        self.crossfader = Glide::at(self.crossfader.target);
         self.crossfader_in = Glide::at(self.crossfader_in.target);
         self.echo = self.echo.at_rate(rate);
         self.limiters = [Limiter::new(rate), Limiter::new(rate)];
@@ -157,16 +164,28 @@ impl Engine {
     }
 
     /// Channel fader for deck `index`. `0` is silence and `1` is unity.
-    /// Negative values stop at 0; an unknown deck is ignored.
+    /// Negative values stop at 0; an unknown deck, and a value that is not a
+    /// number, are ignored. It applies at once. [`Command::SetGain`] glides.
     pub fn set_gain(&mut self, index: usize, gain: f32) {
-        if let Some(slot) = self.gains.get_mut(index) {
-            *slot = gain.max(0.0);
+        if let Some(slot) = self.gains.get_mut(index).filter(|_| gain.is_finite()) {
+            *slot = Glide::at(gain.max(0.0));
         }
+    }
+
+    fn move_gain(&mut self, index: usize, gain: f32) {
+        let frames = self.fader_frames();
+        if let Some(slot) = self.gains.get_mut(index).filter(|_| gain.is_finite()) {
+            slot.aim(gain.max(0.0), frames);
+        }
+    }
+
+    fn fader_frames(&self) -> u32 {
+        (f64::from(self.output_rate) * FADER_SECONDS) as u32
     }
 
     /// Channel fader for deck `index`, or unity for a deck that does not exist.
     pub fn gain(&self, index: usize) -> f32 {
-        self.gains.get(index).copied().unwrap_or(1.0)
+        self.gains.get(index).map_or(1.0, |gain| gain.target)
     }
 
     /// See [`Command::SetTrim`].
@@ -220,15 +239,23 @@ impl Engine {
     }
 
     /// `0` is all deck 0, `1` is all deck 1. A value that is not a number is ignored.
+    /// It applies at once. [`Command::SetCrossfader`] glides.
     pub fn set_crossfader(&mut self, position: f32) {
         if position.is_finite() {
-            self.crossfader = position.clamp(0.0, 1.0);
+            self.crossfader = Glide::at(position.clamp(0.0, 1.0));
+        }
+    }
+
+    fn move_crossfader(&mut self, position: f32) {
+        let frames = self.fader_frames();
+        if position.is_finite() {
+            self.crossfader.aim(position.clamp(0.0, 1.0), frames);
         }
     }
 
     /// Where the crossfader stands, also while it is switched off.
     pub fn crossfader(&self) -> f32 {
-        self.crossfader
+        self.crossfader.target
     }
 
     /// See [`Command::SetCrossfaderOn`].
@@ -384,7 +411,7 @@ impl Engine {
     /// need the master.
     pub fn apply(&mut self, deck: usize, command: Command) {
         if let Command::SetCrossfader(position) = command {
-            self.set_crossfader(position);
+            self.move_crossfader(position);
             return;
         }
         if let Command::SetCrossfaderOn(on) = command {
@@ -404,7 +431,7 @@ impl Engine {
             return;
         }
         if let Command::SetGain(gain) = command {
-            self.set_gain(deck, gain);
+            self.move_gain(deck, gain);
             return;
         }
         match command {
@@ -615,13 +642,13 @@ impl Engine {
         }
     }
 
-    /// What the crossfader leaves of deck 0 and of deck 1, with this much of
-    /// it in the mix.
-    fn crossfade(&self, present: f32) -> (f32, f32) {
+    /// What a crossfader at `at` leaves of deck 0 and of deck 1, with this
+    /// much of it in the mix.
+    fn crossfade(&self, at: f32, present: f32) -> (f32, f32) {
         if self.decks.len() < 2 {
             return (1.0, 1.0);
         }
-        let position = 0.5 + (self.crossfader - 0.5) * present;
+        let position = 0.5 + (at - 0.5) * present;
         let angle = position * std::f32::consts::FRAC_PI_2;
         (angle.cos(), angle.sin())
     }
@@ -629,7 +656,7 @@ impl Engine {
     /// How loud `deck` is in the mix: its TRIM, its fader, and its side of the
     /// crossfader. Auto gain is left out: it is what makes two tracks equal.
     pub(crate) fn level(&self, deck: usize) -> f32 {
-        let (deck0, deck1) = self.crossfade(self.crossfader_in.target);
+        let (deck0, deck1) = self.crossfade(self.crossfader.target, self.crossfader_in.target);
         self.gain(deck)
             * self.trim(deck)
             * match deck {
@@ -658,11 +685,13 @@ impl Engine {
         let bpm = self.fx_bpm();
         let echoing = self.echo.aim(bpm);
         let fall = (-1.0 / (f64::from(self.output_rate) * METER_SECONDS)).exp() as f32;
-        let (mut deck0, mut deck1) = self.crossfade(self.crossfader_in.now);
+        let (mut deck0, mut deck1) = self.crossfade(self.crossfader.now, self.crossfader_in.now);
         for (index, frame) in master.iter_mut().enumerate() {
-            if self.crossfader_in.now != self.crossfader_in.target {
-                let present = self.crossfader_in.next();
-                (deck0, deck1) = self.crossfade(present);
+            if self.crossfader.now != self.crossfader.target
+                || self.crossfader_in.now != self.crossfader_in.target
+            {
+                let (at, present) = (self.crossfader.next(), self.crossfader_in.next());
+                (deck0, deck1) = self.crossfade(at, present);
             }
             let mut mixed = [0.0f32; 2];
             let mut cued = [0.0f32; 2];
@@ -674,7 +703,7 @@ impl Engine {
                 strip.level = (strip.level * fall)
                     .max(sample[0].abs())
                     .max(sample[1].abs());
-                let mut gain = self.gains[deck];
+                let mut gain = self.gains[deck].next();
                 if deck == 0 {
                     gain *= deck0;
                 } else if deck == 1 {

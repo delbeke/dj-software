@@ -550,58 +550,13 @@ fn library_error(err: dj_library::Error) -> HostError {
 
 #[cfg(test)]
 mod tests {
-    use std::alloc::{GlobalAlloc, Layout, System};
-    use std::cell::Cell;
     use std::sync::atomic::{AtomicU64, Ordering};
 
     use dj_engine::{Audio, Command, CueSlot};
     use dj_library::{CueKind, Grid, Library, TrackDraft};
 
     use super::*;
-
-    struct Counting;
-
-    thread_local! {
-        static COUNTING: Cell<bool> = const { Cell::new(false) };
-        static ALLOCATIONS: Cell<usize> = const { Cell::new(0) };
-    }
-
-    unsafe impl GlobalAlloc for Counting {
-        unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-            note_allocation();
-            unsafe { System.alloc(layout) }
-        }
-
-        unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-            note_allocation();
-            unsafe { System.dealloc(ptr, layout) }
-        }
-
-        unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-            note_allocation();
-            unsafe { System.realloc(ptr, layout, new_size) }
-        }
-    }
-
-    fn note_allocation() {
-        // `try_with` because the allocator also runs while thread locals are torn down.
-        let _ = COUNTING.try_with(|counting| {
-            if counting.get() {
-                let _ = ALLOCATIONS.try_with(|count| count.set(count.get() + 1));
-            }
-        });
-    }
-
-    #[global_allocator]
-    static GLOBAL: Counting = Counting;
-
-    fn counted(work: impl FnOnce()) -> usize {
-        ALLOCATIONS.with(|count| count.set(0));
-        COUNTING.with(|counting| counting.set(true));
-        work();
-        COUNTING.with(|counting| counting.set(false));
-        ALLOCATIONS.with(Cell::get)
-    }
+    use crate::heap::counted;
 
     #[test]
     fn a_click_track_keeps_its_tempo_in_the_catalogue() {

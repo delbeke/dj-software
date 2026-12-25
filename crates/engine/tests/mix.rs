@@ -30,6 +30,8 @@ fn a_channel_fader_at_zero_silences_that_deck() {
     engine.set_crossfader(0.0);
     engine.apply(0, Command::SetGain(0.0));
 
+    // The fader glides to zero in 10 ms.
+    engine.process(&mut vec![[0.0; 2]; 480]);
     let mut output = vec![[0.0; 2]; 200];
     engine.process(&mut output);
     assert!(output.iter().all(|frame| *frame == [0.0, 0.0]));
@@ -482,6 +484,76 @@ fn a_loop_roll_returns_to_the_unheard_playhead() {
     );
 }
 
+/// Four seconds at 120 BPM, playing from one beat in, with a two-beat loop on.
+fn looping() -> (Deck, (f64, f64)) {
+    let rate = 48_000u32;
+    let mut deck = Deck::new();
+    deck.load(tone(440.0, rate, rate * 4));
+    deck.set_grid(Some(grid(120.0)));
+    deck.seek_frames(24_000.0);
+    deck.play();
+    deck.apply(Command::BeatLoop(2.0));
+    let before = deck.loop_region().unwrap();
+    (deck, before)
+}
+
+#[test]
+fn a_seek_ends_a_held_roll_and_leaves_no_roll_loop() {
+    // Inside the roll, outside it but inside the loop, and outside both.
+    for (target, kept) in [(26_000.0, true), (60_000.0, true), (150_000.0, false)] {
+        let (mut deck, before) = looping();
+        deck.apply(Command::LoopRoll(0.5));
+        assert_ne!(deck.loop_region(), Some(before));
+        deck.apply(Command::SeekFrames(target));
+        for _ in 0..2 {
+            assert!(!deck.is_rolling());
+            assert_eq!(deck.slip_position(), None);
+            assert_eq!(deck.loop_region(), kept.then_some(before), "{target}");
+            assert_eq!(deck.stored_loop(), kept.then_some(before), "{target}");
+            assert_eq!(deck.position_frames(), target);
+            deck.apply(Command::LoopRollRelease);
+        }
+    }
+}
+
+#[test]
+fn the_cue_button_coming_up_ends_a_held_roll() {
+    let rate = 48_000u32;
+    let mut deck = Deck::new();
+    deck.load(tone(440.0, rate, rate * 4));
+    deck.set_grid(Some(grid(120.0)));
+    deck.restore_cue(CueSlot::Main, 24_000.0);
+    deck.seek_frames(24_000.0);
+    deck.apply(Command::CuePress);
+    deck.apply(Command::LoopRoll(1.0));
+    assert!(deck.is_rolling());
+    deck.apply(Command::CueRelease);
+    deck.apply(Command::LoopRollRelease);
+    assert_eq!((deck.loop_region(), deck.stored_loop()), (None, None));
+    assert_eq!(deck.position_frames(), 24_000.0);
+}
+
+#[test]
+fn a_roll_that_does_not_fit_changes_nothing() {
+    let (mut deck, before) = looping();
+    deck.apply(Command::LoopRoll(64.0));
+    for _ in 0..2 {
+        assert!(!deck.is_rolling());
+        assert_eq!(deck.slip_position(), None);
+        assert_eq!(deck.loop_region(), Some(before));
+        assert_eq!(deck.position_frames(), 24_000.0);
+        deck.apply(Command::LoopRollRelease);
+    }
+    // While another roll is held, that one goes on.
+    deck.apply(Command::LoopRoll(0.5));
+    let held = deck.loop_region();
+    deck.apply(Command::LoopRoll(64.0));
+    assert!(deck.is_rolling());
+    assert_eq!(deck.loop_region(), held);
+    deck.apply(Command::LoopRollRelease);
+    assert_eq!(deck.loop_region(), Some(before));
+}
+
 #[test]
 fn a_second_roll_pad_keeps_the_first_return_point() {
     let rate = 48_000u32;
@@ -917,7 +989,7 @@ fn a_headphone_cue_sums_that_deck_before_the_fader() {
     // Hard left, and deck 0's fader closed, so the master is silence while
     // deck 1 is off the crossfader entirely.
     engine.set_crossfader(0.0);
-    engine.apply(0, Command::SetGain(0.0));
+    engine.set_gain(0, 0.0);
     engine.apply(0, Command::SetHeadphoneCue(true));
     engine.apply(9, Command::SetHeadphoneCue(true));
 

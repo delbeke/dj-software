@@ -40,6 +40,7 @@ The callback owns playback. Play, the channel faders, and the crossfader are on 
 - [x] Two decks summed with an equal-power crossfader and a gain per deck
 - [x] Play on the FLX4
 - [x] Channel faders and the crossfader on the FLX4
+- [x] A move of a channel fader or the crossfader glides, so it does not click
 
 ## 2. Tempo, pitch, and key lock
 
@@ -84,6 +85,7 @@ The read wraps and the join crossfades. Loop in, loop out, and loop exit are on 
 - [x] Loop in and loop out snap to the grid
 - [x] Setting a loop never moves the playhead: loop in and loop out take a beat only within the cue snap, an out point just behind the playhead sends it round as a lap, and a beat loop or roll starts on the division at or before the playhead
 - [x] Loop roll with slip returns to the unheard playhead
+- [x] A seek ends a held roll and leaves the loop from before it, and a roll that does not fit in the track changes nothing
 - [x] Beat jump
 - [x] Loop in, loop out, and loop exit on the FLX4
 - [x] The overview draws the loop, and the zoomed wave draws the slip ghost
@@ -240,6 +242,7 @@ Decode on a worker. The callback reads published chunks. Analysis stays off that
 
 - [x] Decode on a worker and publish chunks, so a deck starts before the whole file is read
 - [x] A newer load on the same deck wins over a load still decoding
+- [x] A load does not allocate or free on the callback, also when it is stale
 - [x] A decoded chunk that is not ready yet plays as silence with a fade
 - [x] An MP3 frame that fails to decode plays as silence of its own length, so the file keeps its timeline. A stream where almost nothing decodes is refused
 - [x] AAC in an MP4 container (`.m4a`) plays and is analysed. Its hash covers the codec, channels, rate, and `mdat`, so a tag editor that rewrites the rest keeps the track

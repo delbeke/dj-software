@@ -8,6 +8,9 @@ pub mod config;
 mod controller;
 mod desk;
 mod gain;
+#[cfg(test)]
+#[path = "../../engine/tests/heap/mod.rs"]
+mod heap;
 mod library;
 mod midi;
 mod mix;

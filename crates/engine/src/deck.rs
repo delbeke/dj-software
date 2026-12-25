@@ -251,8 +251,7 @@ impl Deck {
             Command::Play => self.play(),
             Command::Pause => self.pause(),
             Command::SeekFrames(frames) => {
-                self.slip = None;
-                self.rolling = false;
+                self.drop_roll();
                 self.seek_frames(frames);
             }
             Command::SetTempo(tempo) => self.set_tempo(tempo),
@@ -1291,8 +1290,7 @@ impl Deck {
             self.pause();
             return;
         };
-        self.slip = None;
-        self.rolling = false;
+        self.drop_roll();
         self.seek_frames(cue);
         self.pause();
     }
@@ -1360,14 +1358,32 @@ impl Deck {
         let Some((start, end)) = self.beats_region(beats) else {
             return;
         };
+        let (previous, position) = (self.loop_region, self.position);
+        // A roll that does not fit in the track is no roll, so its release
+        // has nothing to undo.
+        if !self.set_loop(start, end) {
+            return;
+        }
         // A second roll pad while one is held changes the size. The loop to
         // restore and the unheard playhead still belong to the first press.
         if !self.rolling {
-            self.roll_previous = Some(self.loop_region);
-            self.slip = Some(self.position);
+            self.roll_previous = Some(previous);
+            self.slip = Some(position);
             self.rolling = true;
         }
-        let _ = self.set_loop(start, end);
+    }
+
+    /// End a held roll for a seek that comes next. The loop from before the
+    /// roll is back, and the seek drops it when it lands outside. The release
+    /// that follows has nothing left to undo.
+    fn drop_roll(&mut self) {
+        if !self.rolling {
+            return;
+        }
+        self.rolling = false;
+        self.slip = None;
+        self.loop_region = self.roll_previous.take().flatten();
+        self.loop_in = None;
     }
 
     /// A beat loop stays up after the command. A roll that was held is dropped
