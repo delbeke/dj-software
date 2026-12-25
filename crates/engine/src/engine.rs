@@ -410,59 +410,19 @@ impl Engine {
     /// Sync, play, cue jumps, and the arm go through the engine because they
     /// need the master.
     pub fn apply(&mut self, deck: usize, command: Command) {
-        if let Command::SetCrossfader(position) = command {
-            self.move_crossfader(position);
-            return;
-        }
-        if let Command::SetCrossfaderOn(on) = command {
-            self.set_crossfader_on(on);
-            return;
-        }
-        if let Command::SetMasterCue(enabled) = command {
-            self.set_master_cue(enabled);
-            return;
-        }
-        if let Command::SetHeadphoneCue(enabled) = command {
-            self.set_headphone_cue(deck, enabled);
-            return;
-        }
-        if let Command::SetCueMix(position) = command {
-            self.set_cue_mix(position);
-            return;
-        }
-        if let Command::SetGain(gain) = command {
-            self.move_gain(deck, gain);
-            return;
-        }
         match command {
-            Command::SetTrim(trim) => {
-                self.set_trim(deck, trim);
-                return;
-            }
-            Command::SetAutoGainOn(on) => {
-                self.set_auto_gain_on(on);
-                return;
-            }
-            Command::SetFx(on) => {
-                self.echo.on = on;
-                return;
-            }
-            Command::SetFxDepth(depth) => {
-                self.echo.set_depth(depth);
-                return;
-            }
-            Command::SetFxFeedback(feedback) => {
-                self.echo.set_feedback(feedback);
-                return;
-            }
-            Command::SetFxBeats(beats) => {
-                self.echo.set_beats(beats);
-                return;
-            }
-            Command::StepFxBeats(steps) => {
-                self.echo.step_beats(steps);
-                return;
-            }
+            Command::SetCrossfader(position) => self.move_crossfader(position),
+            Command::SetCrossfaderOn(on) => self.set_crossfader_on(on),
+            Command::SetMasterCue(enabled) => self.set_master_cue(enabled),
+            Command::SetHeadphoneCue(enabled) => self.set_headphone_cue(deck, enabled),
+            Command::SetCueMix(position) => self.set_cue_mix(position),
+            Command::SetGain(gain) => self.move_gain(deck, gain),
+            Command::SetTrim(trim) => self.set_trim(deck, trim),
+            Command::SetAutoGainOn(on) => self.set_auto_gain_on(on),
+            Command::SetFx(on) => self.echo.on = on,
+            Command::SetFxDepth(depth) => self.echo.set_depth(depth),
+            Command::SetFxFeedback(feedback) => self.echo.set_feedback(feedback),
+            Command::StepFxBeats(steps) => self.echo.step_beats(steps),
             Command::SetFxTarget(target) => {
                 let exists = match target {
                     FxTarget::Deck(deck) => usize::from(deck) < self.decks.len(),
@@ -471,26 +431,14 @@ impl Engine {
                 if exists {
                     self.echo.target = target;
                 }
-                return;
             }
-            _ => {}
-        }
-        if let Command::SetMaster = command {
-            self.set_master((deck < self.decks.len()).then_some(deck));
-            return;
-        }
-        if let Command::ArmStartOnNextCue = command {
-            let _ = self.arm_start_on_next_cue(deck);
-            return;
-        }
-        if let Command::ClearStartOnNextCue = command {
-            self.clear_start_on_next_cue();
-            return;
-        }
-        if deck >= self.decks.len() {
-            return;
-        }
-        match command {
+            Command::SetMaster => self.set_master((deck < self.decks.len()).then_some(deck)),
+            Command::ArmStartOnNextCue => {
+                let _ = self.arm_start_on_next_cue(deck);
+            }
+            Command::ClearStartOnNextCue => self.clear_start_on_next_cue(),
+            // Everything below is for a deck that exists.
+            _ if deck >= self.decks.len() => {}
             Command::Sync => self.press_sync(deck),
             Command::SetTempo(_) | Command::GlideTempo { .. } => self.change_tempo(deck, command),
             Command::StopGlide => {
@@ -545,8 +493,9 @@ impl Engine {
                 if self.decks[deck].cue(CueSlot::Main).is_none() {
                     return;
                 }
+                // The deck stops exactly on its cue. The next start finds the beat.
                 self.pending_plays[deck] = None;
-                self.return_to_cue(deck);
+                self.decks[deck].return_to_cue();
             }
             Command::SetQuantize(quantize) => self.set_quantize(quantize),
             Command::SetCueSnap(seconds) => {
@@ -735,15 +684,7 @@ impl Engine {
         };
         let snap = self.decks[deck].quantize().cue_jump;
         let target = self.in_phase(deck, target, self.decks[deck].wait_frames(snap));
-        self.decks[deck].call_cue(slot, target, snap);
-    }
-
-    /// The deck stops exactly on its cue. The next start finds the beat.
-    fn return_to_cue(&mut self, deck: usize) {
-        if let Some(target) = self.decks[deck].cue(CueSlot::Main) {
-            let snap = self.decks[deck].quantize().cue_jump;
-            self.decks[deck].jump_then_pause(target, snap);
-        }
+        self.decks[deck].call_cue(slot, target);
     }
 
     /// Without sync, a play press in the second half of the master's division

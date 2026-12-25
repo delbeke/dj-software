@@ -987,9 +987,10 @@ fn tempo_throw(tempo: f64, range: f64, invert: bool) -> f64 {
 
 #[cfg(test)]
 mod tests {
-    use dj_engine::{Audio, Deck};
+    use dj_engine::Audio;
 
     use super::*;
+    use crate::solo::Deck;
 
     /// The engine as the old closures described it: playing, tempo, gain,
     /// headphone cue, and the crossfader.

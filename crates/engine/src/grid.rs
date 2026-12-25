@@ -161,15 +161,6 @@ pub fn octave_ratio(leader_bpm: f64, follower_bpm: f64) -> f64 {
     best
 }
 
-/// Fader value that puts the follower on the leader's octave.
-pub fn matched_tempo(leader_bpm: f64, leader_tempo: f64, follower_bpm: f64) -> f64 {
-    if follower_bpm <= 0.0 {
-        return 1.0;
-    }
-    let heard = leader_bpm * leader_tempo;
-    heard * octave_ratio(heard, follower_bpm) / follower_bpm
-}
-
 /// Where a deck is, for comparing two of them without a long argument list.
 pub struct Playhead<'a> {
     pub grid: &'a BeatGrid,

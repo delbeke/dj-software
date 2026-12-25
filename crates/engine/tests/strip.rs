@@ -1,9 +1,12 @@
 //! What the settings strip asks of a deck: marks put by hand, a grid edited
 //! while the deck plays, a tempo that glides, and a loop that starts itself.
 
+mod solo;
+
 use std::f64::consts::PI;
 
-use dj_engine::{Audio, BeatGrid, Command, CueSlot, Deck, Engine, SyncMode};
+use dj_engine::{Audio, BeatGrid, Command, CueSlot, Engine, SyncMode};
+use solo::Deck;
 
 const RATE: u32 = 48_000;
 /// One beat at 120 BPM.
@@ -72,8 +75,8 @@ fn a_mark_goes_where_it_is_put_and_the_playhead_stays() {
     deck.apply(place(BEAT + 100.5, None, false));
     assert_eq!(deck.cue(PAD), Some(BEAT + 100.5), "nothing snaps");
     deck.apply(place(BEAT, Some(BEAT * 3.0), true));
-    assert_eq!(deck.hot_loop_end(2), Some(BEAT * 3.0));
-    assert!(deck.hot_loop_auto(2));
+    assert_eq!(deck.pad(2).and_then(|pad| pad.end), Some(BEAT * 3.0));
+    assert!(deck.pad(2).is_some_and(|pad| pad.auto));
     assert_eq!(deck.position_frames(), 5_000.0);
     assert!(deck.loop_region().is_none());
 
@@ -81,10 +84,10 @@ fn a_mark_goes_where_it_is_put_and_the_playhead_stays() {
         deck.apply(place(start, end, false));
     }
     assert_eq!(deck.cue(PAD), Some(BEAT), "a bad range changes nothing");
-    assert_eq!(deck.hot_loop_end(2), Some(BEAT * 3.0));
+    assert_eq!(deck.pad(2).and_then(|pad| pad.end), Some(BEAT * 3.0));
 
     deck.apply(place(BEAT, None, true));
-    assert!(deck.hot_loop_end(2).is_none() && !deck.hot_loop_auto(2));
+    assert!(deck.pad(2).and_then(|pad| pad.end).is_none() && !deck.pad(2).is_some_and(|pad| pad.auto));
     deck.apply(Command::ClearCue(PAD));
     assert!(deck.cue(PAD).is_none());
 }

@@ -1,9 +1,12 @@
 //! The engine is driven here the way the sound card will drive it later:
 //! hand it a buffer, check the samples. No device is opened.
 
+mod solo;
+
 use std::f64::consts::PI;
 
-use dj_engine::{decode, Audio, BeatGrid, Command, Deck};
+use dj_engine::{decode, Audio, BeatGrid, Command};
+use solo::Deck;
 
 fn sine(frequency: f64, sample_rate: u32, frames: u32) -> Audio {
     let frames = frames as usize;
@@ -124,7 +127,7 @@ fn key_lock_after_unity_tempo_plays_from_the_playhead() {
     deck.play();
     render_buffers(&mut deck, rate / 4, rate);
 
-    // Unity runs on the linear reader and walks into the 880 Hz half.
+    // Unity runs on the plain reader and walks into the 880 Hz half.
     deck.set_tempo(1.0);
     render_buffers(&mut deck, rate * 3 / 2, rate);
 
@@ -666,18 +669,19 @@ fn scratch_plays_the_record_at_the_platter_speed() {
     deck.set_key_lock(true);
     deck.apply(Command::Scratch(2.0));
 
-    let out = render(&mut deck, 4_800, rate);
+    // One chunk of the engine, which is the longest buffer a deck gets.
+    let out = render(&mut deck, 256, rate);
     let sample = |index: usize| (2.0 * PI * 880.0 * index as f64 / rate as f64).sin() as f32;
     assert!(
         (out[10][0] - sample(10)).abs() < 1e-5,
         "sample 10 should be the 880 Hz recording, got {}",
         out[10][0]
     );
-    // Decay runs once, after the buffer. A fade inside this call would miss.
+    // Decay runs once, after the chunk. A fade inside it would miss.
     assert!(
-        (out[4_000][0] - sample(4_000)).abs() < 1e-4,
+        (out[250][0] - sample(250)).abs() < 1e-4,
         "the buffer should stay at scratch speed, got {}",
-        out[4_000][0]
+        out[250][0]
     );
 }
 

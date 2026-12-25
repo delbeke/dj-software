@@ -1,6 +1,6 @@
 //! Time stretch that keeps the recorded pitch while the tempo fader moves.
 //!
-//! Unity tempo does not come through here: the linear reader already keeps
+//! Unity tempo does not come through here: the plain reader already keeps
 //! pitch when the fader is at 1, and it copies the file exactly.
 //!
 //! This is a phase vocoder that reads the file at random instead of as a
@@ -67,9 +67,6 @@ const ONSETS: usize = 4;
 const RISE: f32 = 1.4;
 /// Frames over which a grain is split in front of an attack.
 const SPLIT: usize = 64;
-/// The new sound joins the old once the attack is this share of a grain
-/// behind the centre.
-const HOLD: f64 = 0.0;
 /// Output rate the grain lengths and the splits were chosen for. They are the
 /// same number of frames at 44.1 kHz, which is close enough.
 const NOMINAL_RATE: f32 = 48_000.0;
@@ -659,7 +656,7 @@ impl Band {
     fn choose_split(&mut self, onsets: &[Onset; ONSETS]) {
         let size = self.size as f64;
         let inside =
-            |onset: &Onset| onset.live && onset.at < size / 2.0 && onset.at >= -HOLD * size;
+            |onset: &Onset| onset.live && onset.at < size / 2.0 && onset.at >= 0.0;
         let split = (0..ONSETS)
             .filter(|slot| inside(&onsets[*slot]))
             .max_by(|a, b| onsets[*a].at.total_cmp(&onsets[*b].at));

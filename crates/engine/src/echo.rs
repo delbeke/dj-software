@@ -116,17 +116,6 @@ impl Echo {
         FX_BEATS[self.step]
     }
 
-    /// The listed length nearest to `beats`.
-    pub fn set_beats(&mut self, beats: f64) {
-        if !beats.is_finite() || beats <= 0.0 {
-            return;
-        }
-        let far = |step: usize| (FX_BEATS[step] / beats).log2().abs();
-        self.step = (0..FX_BEATS.len())
-            .min_by(|a, b| far(*a).total_cmp(&far(*b)))
-            .unwrap_or(ONE_BEAT);
-    }
-
     /// Go `steps` places along [`FX_BEATS`], and stop at its ends.
     pub fn step_beats(&mut self, steps: i8) {
         self.step = self

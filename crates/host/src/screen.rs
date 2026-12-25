@@ -19,7 +19,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use dj_engine::Command;
+use dj_engine::{Command, Pad};
 use dj_library::{CueKind, Error as LibraryError, Grid, Library, Query};
 use rtrb::RingBuffer;
 use serde::{Deserialize, Serialize};
@@ -29,7 +29,7 @@ use crate::booth::{Output as DeckOutput, Prepared, Stage};
 use crate::handover::LoadTicket;
 use crate::config::{config_path, Config};
 use crate::desk::{Desk, OnDeck};
-use crate::library::{database_path, engine_grid, memory_frames, Pad};
+use crate::library::{database_path, engine_grid, memory_frames, pad_of};
 use crate::output::Directed;
 use crate::played::{crossfader_gain, DeckSample, PlayWatch};
 use crate::plug::Plug;
@@ -756,7 +756,7 @@ fn lookup(library: &Mutex<Library>, track_id: i64) -> Result<LookedUp, Reply> {
             CueKind::Main => main = Some(cue.position_frame),
             CueKind::Hot(slot) => {
                 if let Some(place) = hot.get_mut(slot as usize) {
-                    *place = Some(Pad::of(cue));
+                    *place = Some(pad_of(cue));
                 }
             }
             // Packed below. This arm keeps a new kind from disappearing here.
@@ -2427,7 +2427,7 @@ mod tests {
             .unwrap()
             .push(Directed {
                 deck: 0,
-                command: Command::SetCue(dj_engine::CueSlot::Hot(6)),
+                command: Command::ToggleCue(dj_engine::CueSlot::Hot(6)),
             })
             .unwrap();
         thread::sleep(Duration::from_millis(60));

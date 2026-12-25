@@ -18,13 +18,14 @@ use std::time::Duration;
 use cpal::traits::{DeviceTrait, StreamTrait};
 use cpal::StreamConfig;
 use dj_engine::{
-    Audio, BeatGrid, Command, CueSlot, Division, Engine, MEMORY_CUES, Quantize, SyncMode,
+    Audio, BeatGrid, CueSlot, Division, Engine, Pad, Quantize, SyncMode, HOT_CUES,
+    MEMORY_CUES,
 };
 use dj_protocol::{CuePoint, DeckState, GainState, GridPoint, LiveState};
 use rtrb::Consumer;
 
 use crate::handover::{Handover, LoadTicket};
-use crate::library::{CueMirror, Pad};
+use crate::library::CueMirror;
 use crate::output::{render_engine, Directed};
 use crate::panel::Panel;
 use crate::{f32_config, find_device, HostError};
@@ -46,7 +47,7 @@ pub struct Prepared {
     /// Whether `gain` comes from the track, not from what most tracks are.
     pub measured: bool,
     pub main: Option<f64>,
-    pub hot: [Option<Pad>; 8],
+    pub hot: [Option<Pad>; HOT_CUES],
     pub memory: [Option<f64>; MEMORY_CUES],
 }
 
@@ -167,12 +168,12 @@ impl Stage {
             };
             load.audio = deck.load(audio);
             deck.set_grid(load.grid);
-            deck.apply(Command::ClearCue(CueSlot::Main));
-            for slot in 0..8u8 {
-                deck.apply(Command::ClearCue(CueSlot::Hot(slot)));
+            deck.clear_cue(CueSlot::Main);
+            for slot in 0..HOT_CUES as u8 {
+                deck.clear_cue(CueSlot::Hot(slot));
             }
             for slot in 0..MEMORY_CUES as u8 {
-                deck.apply(Command::ClearCue(CueSlot::Memory(slot)));
+                deck.clear_cue(CueSlot::Memory(slot));
             }
             // The deck waits on its main cue, so the first press of play or
             // CUE starts there. Without one it waits at the start.
@@ -182,7 +183,7 @@ impl Stage {
             }
             for (slot, pad) in load.hot.iter().enumerate() {
                 if let Some(pad) = pad {
-                    pad.restore(deck, slot as u8);
+                    deck.set_pad(slot as u8, *pad);
                 }
             }
             for (slot, frame) in load.memory.iter().enumerate() {
@@ -790,7 +791,7 @@ fn open_device(query: Option<&str>) -> Result<Opened, HostError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dj_engine::Audio;
+    use dj_engine::Command;
     use rtrb::RingBuffer;
 
     /// The whole of a load that nothing else gets in the way of.
@@ -911,7 +912,7 @@ mod tests {
                 ("memory", Some(0), 30.0, None),
             ]
         );
-        assert_eq!(deck.hot_loop_end(5), Some(200.0));
+        assert_eq!(deck.pad(5).and_then(|pad| pad.end), Some(200.0));
         assert!(deck.loop_region().is_none(), "loading does not arm a hot loop");
         let json = serde_json::to_value(&cues).unwrap();
         assert_eq!(json[2]["endFrame"], 200.0);

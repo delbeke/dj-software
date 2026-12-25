@@ -62,10 +62,17 @@ fn steepest(samples: &[f32]) -> f32 {
         .fold(0.0, f32::max)
 }
 
+/// Step the effect to one of the lengths in [`FX_BEATS`], from the shortest.
+fn set_beats(engine: &mut Engine, beats: f64) {
+    let steps = FX_BEATS.iter().position(|&listed| listed == beats).unwrap();
+    engine.apply(0, Command::StepFxBeats(i8::MIN));
+    engine.apply(0, Command::StepFxBeats(steps as i8));
+}
+
 fn echo(engine: &mut Engine, target: FxTarget, depth: f32, beats: f64) {
     engine.apply(0, Command::SetFxTarget(target));
     engine.apply(0, Command::SetFxDepth(depth));
-    engine.apply(0, Command::SetFxBeats(beats));
+    set_beats(engine, beats);
     engine.apply(0, Command::SetFx(true));
 }
 
@@ -216,7 +223,7 @@ fn an_old_echo_does_not_come_back() {
     run(&mut engine, BEAT);
     engine.apply(0, Command::SetFx(false));
     run(&mut engine, 8 * BEAT);
-    engine.apply(0, Command::SetFxBeats(16.0));
+    set_beats(&mut engine, 16.0);
     engine.apply(0, Command::SetFx(true));
     assert!(rms(&run(&mut engine, 20 * BEAT)) < 1e-6);
 }
@@ -229,7 +236,7 @@ fn a_longer_length_after_the_switch_does_not_bring_the_music_back() {
     engine.apply(0, Command::SetGain(0.0));
     engine.apply(0, Command::SetFx(false));
     run(&mut engine, 6 * BEAT);
-    engine.apply(0, Command::SetFxBeats(8.0));
+    set_beats(&mut engine, 8.0);
     assert!(rms(&run(&mut engine, 8 * BEAT)) < 1e-4);
 }
 

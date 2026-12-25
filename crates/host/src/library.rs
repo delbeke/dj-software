@@ -7,7 +7,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, AtomicU64, Ordering};
 
-use dj_engine::{BeatGrid, Command, CueSlot, Deck, MEMORY_CUES};
+use dj_engine::{BeatGrid, CueSlot, Deck, Pad, HOT_CUES, MEMORY_CUES};
 use dj_library::{Cue, CueKind, Grid, Library, Query};
 
 pub use crate::analysis::analyse;
@@ -104,12 +104,12 @@ pub fn recall(deck: &mut Deck, db: &Path, file: &Path) -> bool {
         return true;
     };
     for slot in 0..MEMORY_CUES as u8 {
-        deck.apply(Command::ClearCue(CueSlot::Memory(slot)));
+        deck.clear_cue(CueSlot::Memory(slot));
     }
     for cue in &cues {
         match cue.kind {
             CueKind::Main => deck.restore_cue(CueSlot::Main, cue.position_frame),
-            CueKind::Hot(slot) => Pad::of(cue).restore(deck, slot),
+            CueKind::Hot(slot) => deck.set_pad(slot, pad_of(cue)),
             // Packed by `memory_frames` below, so a new kind is not silent here.
             CueKind::Memory => {}
         }
@@ -152,53 +152,12 @@ pub(crate) fn engine_grid(grid: &Grid) -> Option<BeatGrid> {
     }
 }
 
-/// What one performance pad holds: a cue, or a loop when `end` is set.
-/// `frame` is the cue, or the loop's in point.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Pad {
-    pub frame: f64,
-    pub end: Option<f64>,
-    /// The loop turns on when the playhead reaches its in point.
-    pub auto: bool,
-}
-
-impl Pad {
-    #[cfg(test)]
-    pub fn cue(frame: f64) -> Self {
-        Self {
-            frame,
-            end: None,
-            auto: false,
-        }
-    }
-
-    #[cfg(test)]
-    pub fn hot_loop(start: f64, end: f64) -> Self {
-        Self {
-            frame: start,
-            end: Some(end),
-            auto: false,
-        }
-    }
-
-    pub(crate) fn of(cue: &Cue) -> Self {
-        Self {
-            frame: cue.position_frame,
-            end: cue.end_frame,
-            auto: cue.auto,
-        }
-    }
-
-    /// Put this pad on the deck. A loop end that does not run forward is
-    /// dropped, and the pad keeps its cue.
-    pub fn restore(self, deck: &mut Deck, slot: u8) {
-        match kept_loop(self.end.map(|end| (self.frame, end))) {
-            Some((start, end)) => {
-                deck.restore_hot_loop(slot, start, end);
-                deck.set_hot_loop_auto(slot, self.auto);
-            }
-            None => deck.restore_cue(CueSlot::Hot(slot), self.frame),
-        }
+/// What a pad holds for a stored cue.
+pub(crate) fn pad_of(cue: &Cue) -> Pad {
+    Pad {
+        frame: cue.position_frame,
+        end: cue.end_frame,
+        auto: cue.auto,
     }
 }
 
@@ -210,7 +169,7 @@ impl Pad {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct DeckCues {
     pub main: Option<f64>,
-    pub hot: [Option<Pad>; 8],
+    pub hot: [Option<Pad>; HOT_CUES],
     pub memory: [Option<f64>; MEMORY_CUES],
     /// Inclusive start and exclusive end, in source frames.
     pub loop_region: Option<(f64, f64)>,
@@ -218,21 +177,13 @@ pub struct DeckCues {
 
 impl DeckCues {
     pub fn from_deck(deck: &Deck) -> Self {
-        let mut hot = [None; 8];
-        for slot in 0..8u8 {
-            hot[slot as usize] = kept_cue(deck.cue(CueSlot::Hot(slot))).map(|frame| Pad {
-                frame,
-                end: kept_loop(deck.hot_loop_end(slot).map(|end| (frame, end))).map(|(_, end)| end),
-                auto: deck.hot_loop_auto(slot),
-            });
-        }
         let mut memory = [None; MEMORY_CUES];
         for (index, slot) in memory.iter_mut().enumerate() {
             *slot = kept_cue(deck.cue(CueSlot::Memory(index as u8)));
         }
         Self {
             main: kept_cue(deck.cue(CueSlot::Main)),
-            hot,
+            hot: std::array::from_fn(|slot| deck.pad(slot as u8)),
             memory,
             loop_region: kept_loop(deck.stored_loop()),
         }
@@ -557,6 +508,7 @@ mod tests {
 
     use super::*;
     use crate::heap::counted;
+    use crate::solo::Deck;
 
     #[test]
     fn a_click_track_keeps_its_tempo_in_the_catalogue() {
@@ -872,7 +824,7 @@ mod tests {
 
         deck.apply(Command::ClearCue(CueSlot::Memory(0)));
         deck.seek_frames(44.0);
-        deck.apply(Command::SetCue(CueSlot::Memory(0)));
+        deck.apply(Command::ToggleCue(CueSlot::Memory(0)));
         assert_eq!(deck.cue(CueSlot::Memory(0)), Some(44.0));
         assert_eq!(deck.cue(CueSlot::Memory(1)), Some(90.0));
         assert!(deck.loop_region().is_none());
@@ -1064,8 +1016,10 @@ mod tests {
         assert!(deck.set_loop(1_000.0, 13_000.0));
         deck.apply(Command::ToggleCue(CueSlot::Hot(3)));
         deck.restore_cue(CueSlot::Hot(4), 500.0);
-        deck.set_hot_loop_auto(3, true);
-        deck.set_hot_loop_auto(4, true);
+        for slot in [3, 4] {
+            let pad = deck.pad(slot).unwrap();
+            deck.set_pad(slot, Pad { auto: true, ..pad });
+        }
         let mirror = CueMirror::new();
         mirror.publish(&deck);
         let cues = mirror.load().unwrap();
@@ -1092,9 +1046,9 @@ mod tests {
         fresh.load(Audio::from_frames(48_000, vec![[0.0, 0.0]; 48_000]));
         assert!(recall(&mut fresh, &db, &file));
         assert_eq!(fresh.cue(CueSlot::Hot(3)), Some(1_000.0));
-        assert_eq!(fresh.hot_loop_end(3), Some(13_000.0));
-        assert!(fresh.hot_loop_auto(3), "auto comes back with the loop");
-        assert_eq!(fresh.hot_loop_end(4), None);
+        assert_eq!(fresh.pad(3).and_then(|pad| pad.end), Some(13_000.0));
+        assert!(fresh.pad(3).is_some_and(|pad| pad.auto), "auto comes back with the loop");
+        assert_eq!(fresh.pad(4).and_then(|pad| pad.end), None);
         assert!(fresh.loop_region().is_none(), "loading does not arm a hot loop");
 
         // The pad turned back into a plain cue writes over the loop.

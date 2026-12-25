@@ -479,7 +479,7 @@ mod tests {
             origin: 0.0,
         }));
         engine.apply(0, Command::BeatLoop(4.0));
-        engine.apply(0, Command::SetCue(CueSlot::Hot(2)));
+        engine.apply(0, Command::ToggleCue(CueSlot::Hot(2)));
         engine.apply(0, Command::SetEq(EqBand::High, 0.0));
         engine.apply(0, Command::SetFilter(0.2));
         engine.apply(0, Command::SetCueMix(0.75));

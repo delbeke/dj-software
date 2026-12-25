@@ -373,7 +373,7 @@ mod tests {
         assert_eq!(audio.published_frames(), samples.len() as u64);
         assert_eq!(deck.duration_frames(), samples.len() as f64);
         for (index, frame) in whole.frames.iter().enumerate() {
-            assert_eq!(audio.sample_at(index as f64), *frame, "frame {index}");
+            assert_eq!(audio.frame_at(index as u64), *frame, "frame {index}");
         }
     }
 
