@@ -10,6 +10,42 @@
 /// stops.
 pub const MEMORY_CUES: usize = 32;
 
+/// Performance pads on a deck.
+pub const HOT_CUES: usize = 8;
+
+/// What one performance pad holds: a cue, or a loop when `end` is set.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Pad {
+    /// The cue, or the in point of the loop, in source frames.
+    pub frame: f64,
+    pub end: Option<f64>,
+    /// The loop turns on when the playhead reaches its in point.
+    pub auto: bool,
+}
+
+impl Pad {
+    pub fn cue(frame: f64) -> Self {
+        Self {
+            frame,
+            end: None,
+            auto: false,
+        }
+    }
+
+    pub fn hot_loop(start: f64, end: f64) -> Self {
+        Self {
+            frame: start,
+            end: Some(end),
+            auto: false,
+        }
+    }
+
+    /// The loop the pad holds: inclusive start and exclusive end.
+    pub fn region(&self) -> Option<(f64, f64)> {
+        self.end.map(|end| (self.frame, end))
+    }
+}
+
 /// Which stored point a cue command talks about.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CueSlot {
@@ -63,11 +99,6 @@ pub enum Command {
     StopGlide,
     /// When on, a tempo other than 1 keeps the recorded pitch.
     SetKeyLock(bool),
-    /// Store the playhead in `slot`. The sample saved is the playhead itself.
-    /// Quantize decides *when* a late press is accepted, not a later rewrite.
-    /// A pad set while a loop is on stores the loop, and calling the pad
-    /// turns it back on. A roll is a hold, so a pad set during one is a cue.
-    SetCue(CueSlot),
     /// Jump to the cue in `slot`. A press in the second half of the division
     /// waits for that boundary. The deck keeps playing. A pad that holds a
     /// loop jumps to its in point and turns the loop on.
@@ -84,10 +115,13 @@ pub enum Command {
     /// goes back to it and pauses. Play or pause pressed during the hold
     /// keeps the deck playing instead. Otherwise nothing happens.
     CueRelease,
-    /// Store the playhead in `slot` when it is empty, as [`Command::SetCue`],
-    /// and empty it when it holds a cue, as [`Command::ClearCue`]. This is
-    /// shift and a pad: the pad alone only jumps. A pad set while a loop is
-    /// on stores that loop instead, at once and exact.
+    /// Store the playhead in `slot` when it is empty, and empty it when it
+    /// holds a cue, as [`Command::ClearCue`]. This is shift and a pad: the pad
+    /// alone only jumps. The sample saved is the playhead itself, or the beat
+    /// within the cue snap ([`Command::SetCueSnap`]). Quantize decides *when* a
+    /// late press is accepted. A pad set while a loop is on stores that loop
+    /// instead, at once and exact, and calling the pad turns it back on. A roll
+    /// is a hold, so a pad set during one is a cue.
     ToggleCue(CueSlot),
     /// Empty `slot`. Takes effect at once, whatever the quantize setting.
     ClearCue(CueSlot),
@@ -228,9 +262,7 @@ pub enum Command {
     /// How much of each repeat of the echo comes back in the next one. `0` is a
     /// single repeat, and it stops at 0.9. A value that is not a number is ignored.
     SetFxFeedback(f32),
-    /// Effect length: the nearest of [`crate::FX_BEATS`].
-    SetFxBeats(f64),
-    /// Go this many places along [`crate::FX_BEATS`]. It stops at the ends.
+    /// Effect length: go this many places along [`crate::FX_BEATS`]. It stops at the ends.
     StepFxBeats(i8),
     /// Choose what the effect is on. A deck that does not exist is ignored.
     /// Repeats of the channel it leaves ring out.

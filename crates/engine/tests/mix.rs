@@ -1,8 +1,11 @@
 //! Two decks, heard from the outside: a buffer in, a buffer out.
 
+mod solo;
+
 use std::f64::consts::PI;
 
-use dj_engine::{phase_error, Audio, BeatGrid, Command, CueSlot, Deck, Engine, Playhead, SyncMode};
+use dj_engine::{phase_error, Audio, BeatGrid, Command, CueSlot, Engine, Playhead, SyncMode, Pad};
+use solo::Deck;
 
 fn tone(frequency: f64, sample_rate: u32, frames: u32) -> Audio {
     let mut samples = Vec::with_capacity(frames as usize);
@@ -81,11 +84,11 @@ fn a_cue_stores_the_playhead_and_a_late_press_waits() {
     deck.set_grid(Some(grid(120.0)));
 
     deck.seek_frames(1_234.0);
-    deck.apply(Command::SetCue(CueSlot::Main));
+    deck.apply(Command::ToggleCue(CueSlot::Main));
     assert_eq!(deck.cue(CueSlot::Main), Some(1_234.0));
 
     deck.seek_frames(100.0);
-    deck.apply(Command::SetCue(CueSlot::Hot(0)));
+    deck.apply(Command::ToggleCue(CueSlot::Hot(0)));
     deck.seek_frames(18_000.0);
     deck.play();
     deck.apply(Command::JumpCue(CueSlot::Hot(0)));
@@ -119,7 +122,7 @@ fn the_cue_button_returns_and_pauses_when_the_jump_lands() {
     deck.load(tone(440.0, rate, rate * 2));
     deck.set_grid(Some(grid(120.0)));
     deck.seek_frames(1_234.0);
-    deck.apply(Command::SetCue(CueSlot::Main));
+    deck.apply(Command::ToggleCue(CueSlot::Main));
 
     deck.seek_frames(1_000.0);
     deck.play();
@@ -161,13 +164,13 @@ fn a_memory_cue_sets_clears_and_jumps() {
     deck.set_grid(Some(grid(120.0)));
 
     deck.seek_frames(1_234.0);
-    deck.apply(Command::SetCue(CueSlot::Memory(0)));
+    deck.apply(Command::ToggleCue(CueSlot::Memory(0)));
     assert_eq!(deck.cue(CueSlot::Memory(0)), Some(1_234.0));
 
     deck.seek_frames(4_000.0);
-    deck.apply(Command::SetCue(CueSlot::Memory(1)));
+    deck.apply(Command::ToggleCue(CueSlot::Memory(1)));
     assert_eq!(deck.cue(CueSlot::Memory(1)), Some(4_000.0));
-    deck.apply(Command::SetCue(CueSlot::Memory(
+    deck.apply(Command::ToggleCue(CueSlot::Memory(
         dj_engine::MEMORY_CUES as u8,
     )));
     assert_eq!(deck.cue(CueSlot::Memory(0)), Some(1_234.0));
@@ -215,7 +218,7 @@ fn a_late_cue_set_stores_the_playhead_at_the_beat() {
     deck.seek_frames(18_000.0);
     deck.play();
 
-    deck.apply(Command::SetCue(CueSlot::Hot(2)));
+    deck.apply(Command::ToggleCue(CueSlot::Hot(2)));
     assert_eq!(deck.cue(CueSlot::Hot(2)), None, "a late press waits");
     let mut out = vec![[0.0; 2]; 7_000];
     deck.process(&mut out, rate);
@@ -323,7 +326,7 @@ fn a_hot_loop_pad_sent_through_the_engine_turns_the_loop_on() {
     let deck = engine.deck_mut(0).unwrap();
     deck.load(tone(440.0, rate, rate * 8));
     deck.set_grid(Some(grid(120.0)));
-    deck.restore_hot_loop(0, 48_000.0, 96_000.0);
+    deck.set_pad(0, Pad::hot_loop(48_000.0, 96_000.0));
     deck.seek_frames(200_000.0);
     deck.play();
     // On a beat, so quantize does not wait.
@@ -377,7 +380,7 @@ fn a_pad_set_during_a_loop_holds_the_loop_and_calls_it_back() {
     deck.apply(Command::LoopOut);
     deck.apply(Command::ToggleCue(CueSlot::Hot(2)));
     assert_eq!(deck.cue(CueSlot::Hot(2)), Some(24_000.0));
-    assert_eq!(deck.hot_loop_end(2), Some(72_000.0));
+    assert_eq!(deck.pad(2).and_then(|pad| pad.end), Some(72_000.0));
 
     deck.apply(Command::ClearLoop);
     deck.seek_frames(150_000.0);
@@ -401,7 +404,7 @@ fn a_hot_loop_called_inside_another_loop_replaces_it() {
     let rate = 48_000;
     let mut deck = Deck::new();
     deck.load(tone(440.0, rate, rate * 8));
-    deck.restore_hot_loop(0, 96_000.0, 120_000.0);
+    deck.set_pad(0, Pad::hot_loop(96_000.0, 120_000.0));
     assert!(deck.set_loop(0.0, 48_000.0));
     deck.seek_frames(10_000.0);
     deck.apply(Command::JumpCue(CueSlot::Hot(0)));
@@ -414,17 +417,20 @@ fn a_pad_set_with_no_loop_is_a_plain_cue_and_clearing_drops_the_loop_end() {
     let rate = 48_000;
     let mut deck = Deck::new();
     deck.load(tone(440.0, rate, rate * 4));
-    deck.restore_hot_loop(1, 1_000.0, 2_000.0);
-    deck.restore_hot_loop(1, 3_000.0, 3_000.0);
-    assert_eq!(deck.hot_loop_end(1), Some(2_000.0), "a backward range is refused");
+    deck.set_pad(1, Pad::hot_loop(1_000.0, 2_000.0));
+    deck.set_pad(1, Pad::hot_loop(3_000.0, 3_000.0));
+    assert_eq!(deck.pad(1), Some(Pad::cue(3_000.0)), "a backward range is a cue");
+    deck.set_pad(1, Pad::cue(f64::NAN));
+    assert_eq!(deck.pad(1), Some(Pad::cue(3_000.0)), "no frame, no change");
+    deck.set_pad(1, Pad::hot_loop(1_000.0, 2_000.0));
     deck.apply(Command::ToggleCue(CueSlot::Hot(1)));
     assert_eq!(deck.cue(CueSlot::Hot(1)), None);
-    assert_eq!(deck.hot_loop_end(1), None);
+    assert_eq!(deck.pad(1).and_then(|pad| pad.end), None);
 
     deck.seek_frames(5_000.0);
     deck.apply(Command::ToggleCue(CueSlot::Hot(1)));
     assert_eq!(deck.cue(CueSlot::Hot(1)), Some(5_000.0));
-    assert_eq!(deck.hot_loop_end(1), None);
+    assert_eq!(deck.pad(1).and_then(|pad| pad.end), None);
     deck.apply(Command::JumpCue(CueSlot::Hot(1)));
     assert_eq!(deck.loop_region(), None);
 }
@@ -440,7 +446,7 @@ fn a_pad_set_during_a_roll_is_a_plain_cue() {
     deck.apply(Command::LoopRoll(1.0));
     assert!(deck.is_rolling());
     deck.apply(Command::ToggleCue(CueSlot::Hot(4)));
-    assert_eq!(deck.hot_loop_end(4), None);
+    assert_eq!(deck.pad(4).and_then(|pad| pad.end), None);
     assert!(deck.cue(CueSlot::Hot(4)).is_some());
 }
 
@@ -867,8 +873,7 @@ fn sync_without_a_master_grid_keeps_a_waiting_cue_jump() {
     engine.deck_mut(0).unwrap().play();
     let follower = engine.deck_mut(1).unwrap();
     follower.set_grid(Some(grid(120.0)));
-    follower.seek_frames(100.0);
-    follower.apply(Command::SetCue(CueSlot::Hot(0)));
+    follower.restore_cue(CueSlot::Hot(0), 100.0);
     follower.seek_frames(18_000.0);
     follower.play();
 
@@ -896,18 +901,12 @@ fn start_on_next_cue_launches_the_other_deck() {
     engine.deck_mut(1).unwrap().set_grid(Some(grid(120.0)));
 
     engine.deck_mut(0).unwrap().seek_frames(1_000.0);
-    engine
-        .deck_mut(0)
-        .unwrap()
-        .apply(Command::SetCue(CueSlot::Main));
+    engine.apply(0, Command::ToggleCue(CueSlot::Main));
     engine.deck_mut(0).unwrap().seek_frames(0.0);
     engine.deck_mut(0).unwrap().play();
 
     engine.deck_mut(1).unwrap().seek_frames(500.0);
-    engine
-        .deck_mut(1)
-        .unwrap()
-        .apply(Command::SetCue(CueSlot::Main));
+    engine.apply(1, Command::ToggleCue(CueSlot::Main));
     engine.deck_mut(1).unwrap().seek_frames(0.0);
 
     engine.set_master(Some(0));
@@ -1490,7 +1489,7 @@ fn a_main_or_hot_cue_set_near_a_beat_is_stored_on_it_and_nothing_else_moves() {
     engine.apply(0, Command::CueRelease);
 
     engine.deck_mut(0).unwrap().seek_frames(25_500.0);
-    engine.apply(0, Command::SetCue(CueSlot::Memory(0)));
+    engine.apply(0, Command::ToggleCue(CueSlot::Memory(0)));
     assert_eq!(engine.deck(0).unwrap().cue(CueSlot::Memory(0)), Some(25_500.0), "a memory cue is exact");
 
     engine.deck_mut(0).unwrap().restore_cue(CueSlot::Hot(3), 25_500.0);

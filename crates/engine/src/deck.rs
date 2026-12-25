@@ -3,7 +3,7 @@
 //! every deck at once.
 
 use crate::audio::{Audio, GAP_FADE_FRAMES};
-use crate::command::{Command, CueSlot, EqBand, MEMORY_CUES};
+use crate::command::{Command, CueSlot, EqBand, Pad, HOT_CUES, MEMORY_CUES};
 use crate::eq::Tone;
 use crate::grid::{BeatGrid, Quantize};
 use crate::keylock::KeyLock;
@@ -19,9 +19,9 @@ const LOOP_FADE_SECONDS: f64 = 0.006;
 const STRETCH_MIN: f64 = 0.25;
 const STRETCH_MAX: f64 = 4.0;
 
-/// A tempo this close to 1 is played by the linear reader, which is exact.
+/// A tempo this close to 1 is played by the plain reader, which is exact.
 const UNITY: f64 = 0.001;
-/// Seconds the stretcher keeps playing at unity before the linear reader
+/// Seconds the stretcher keeps playing at unity before the plain reader
 /// takes over, so sync bending across 1 does not swap the two back and forth.
 const UNITY_LINGER: f64 = 1.0;
 
@@ -29,8 +29,6 @@ const UNITY_LINGER: f64 = 1.0;
 /// A fast platter seek moves by the distance one such fade would cover,
 /// so one tick is that far and the playhead then stays put.
 const GESTURE_TAU: f64 = 0.05;
-
-const HOT_CUES: usize = 8;
 
 /// The out point a loop join is already blending from.
 ///
@@ -42,6 +40,15 @@ const HOT_CUES: usize = 8;
 struct Join {
     end: f64,
     fade: f64,
+}
+
+/// A loop roll that is held.
+#[derive(Debug, Clone, Copy)]
+struct Roll {
+    /// The loop that was on before the press. It comes back at the end.
+    previous: Option<(f64, f64)>,
+    /// Where the track would be without the roll. The release seeks there.
+    slip: f64,
 }
 
 /// A tempo on its way to another, in source seconds.
@@ -109,7 +116,7 @@ pub struct Deck {
     /// published. A miss under the playhead pulls it down across
     /// [`GAP_FADE_FRAMES`], and the next published frames bring it back up
     /// the same way. A seek sets it to the landing frame, so a jump is not
-    /// a ramp. The linear reader fades ahead of the edge. The stretcher
+    /// a ramp. The plain reader fades ahead of the edge. The stretcher
     /// fades after it, over sound it makes from the frames before the edge.
     gap_gain: f32,
     /// Inclusive start, exclusive end, in source frames.
@@ -118,21 +125,15 @@ pub struct Deck {
     /// inside the join that was blending from the old one.
     join: Option<Join>,
     loop_in: Option<f64>,
-    rolling: bool,
-    roll_previous: Option<Option<(f64, f64)>>,
-    /// Where the track would be if the current trick had not happened.
-    slip: Option<f64>,
+    /// Set while a roll is held. [`Self::loop_region`] is then the roll.
+    roll: Option<Roll>,
     grid: Option<BeatGrid>,
     quantize: Quantize,
     main_cue: Option<f64>,
     /// CUE is held on a paused deck that sat on its main cue, so the deck
     /// plays until the release takes it back there.
     cue_preview: bool,
-    hot_cues: [Option<f64>; HOT_CUES],
-    /// The out point of a pad that holds a loop. The pad's cue is the in point.
-    hot_loop_ends: [Option<f64>; HOT_CUES],
-    /// One bit per pad whose loop turns on when the playhead reaches it.
-    hot_auto: u8,
+    pads: [Option<Pad>; HOT_CUES],
     /// A main or hot cue set this many seconds or less from a beat is stored on it.
     cue_snap: f64,
     /// Exact frames, packed from index 0. Empty slots stay empty.
@@ -166,16 +167,12 @@ impl Deck {
             loop_region: None,
             join: None,
             loop_in: None,
-            rolling: false,
-            roll_previous: None,
-            slip: None,
+            roll: None,
             grid: None,
             quantize: Quantize::default(),
             main_cue: None,
             cue_preview: false,
-            hot_cues: [None; HOT_CUES],
-            hot_loop_ends: [None; HOT_CUES],
-            hot_auto: 0,
+            pads: [None; HOT_CUES],
             cue_snap: 0.0,
             memory_cues: [None; MEMORY_CUES],
             scheduled: None,
@@ -192,9 +189,7 @@ impl Deck {
         self.loop_region = None;
         self.join = None;
         self.loop_in = None;
-        self.rolling = false;
-        self.roll_previous = None;
-        self.slip = None;
+        self.roll = None;
         self.scheduled = None;
         self.cue_preview = false;
         self.rate_bend = 1.0;
@@ -205,9 +200,9 @@ impl Deck {
         previous
     }
 
-    /// Apply a command from the audio thread. Callers outside that thread
-    /// enqueue the command instead of calling this.
-    pub fn apply(&mut self, command: Command) {
+    /// The part of a command that needs only this deck. [`crate::Engine::apply`]
+    /// is the way in, and it handles what depends on the mix or the master.
+    pub(crate) fn apply(&mut self, command: Command) {
         match command {
             Command::Play if self.cue_preview => self.cue_preview = false,
             Command::Pause if self.cue_preview => self.cue_preview = false,
@@ -219,9 +214,6 @@ impl Deck {
             }
             Command::SetTempo(tempo) => self.set_tempo(tempo),
             Command::SetKeyLock(enabled) => self.set_key_lock(enabled),
-            Command::SetCue(slot) => self.set_cue(slot),
-            Command::JumpCue(slot) => self.jump_cue(slot),
-            Command::ReturnToCue => self.return_to_cue(),
             Command::CuePress => self.cue_press(),
             Command::CueRelease => self.cue_release(),
             Command::ClearCue(slot) => self.clear_cue(slot),
@@ -242,7 +234,6 @@ impl Deck {
                 end,
                 auto,
             } => self.place_cue(slot, start, end, auto),
-            Command::SetGrid(grid) => self.set_grid(grid),
             Command::GlideTempo { to, beats } => self.glide_tempo(to, beats),
             Command::StopGlide => self.glide = None,
             Command::Nudge(amount) => {
@@ -276,7 +267,13 @@ impl Deck {
             Command::Scan(rate) => self.scan(rate),
             Command::SetEq(band, gain) => self.set_eq(band, gain),
             Command::SetFilter(position) => self.set_filter(position),
+            // The engine answers these itself. They are listed, so a new
+            // command does not compile until it has a place.
             Command::Sync
+            | Command::JumpCue(_)
+            | Command::ReturnToCue
+            | Command::SetGrid(_)
+            | Command::SetQuantize(_)
             | Command::SetMaster
             | Command::ArmStartOnNextCue
             | Command::ClearStartOnNextCue
@@ -288,13 +285,11 @@ impl Deck {
             | Command::SetFx(_)
             | Command::SetFxDepth(_)
             | Command::SetFxFeedback(_)
-            | Command::SetFxBeats(_)
             | Command::StepFxBeats(_)
             | Command::SetFxTarget(_)
             | Command::SetGain(_)
             | Command::SetTrim(_)
             | Command::SetAutoGainOn(_) => {}
-            Command::SetQuantize(quantize) => self.quantize = quantize,
             Command::SetCueSnap(seconds) => {
                 self.cue_snap = if seconds.is_finite() { seconds.max(0.0) } else { 0.0 };
             }
@@ -591,11 +586,7 @@ impl Deck {
         self.loop_region = None;
         self.join = None;
         self.loop_in = None;
-        if self.rolling {
-            self.rolling = false;
-            self.slip = None;
-            self.roll_previous = None;
-        }
+        self.roll = None;
     }
 
     /// The active loop as inclusive start and exclusive end, in source frames.
@@ -623,21 +614,20 @@ impl Deck {
     /// [`Self::loop_region`] during that hold is the temporary roll. A roll
     /// that started clear answers nothing.
     pub fn stored_loop(&self) -> Option<(f64, f64)> {
-        if self.rolling {
-            self.roll_previous.flatten()
-        } else {
-            self.loop_region
+        match self.roll {
+            Some(roll) => roll.previous,
+            None => self.loop_region,
         }
     }
 
     /// True while a loop roll is held.
     pub fn is_rolling(&self) -> bool {
-        self.rolling
+        self.roll.is_some()
     }
 
     /// Where the track would be without the roll in progress, in source frames.
     pub fn slip_position(&self) -> Option<f64> {
-        self.slip
+        self.roll.map(|roll| roll.slip)
     }
 
     /// The stored source frame for `slot`. A hot cue past the eighth pad, or a
@@ -645,32 +635,29 @@ impl Deck {
     pub fn cue(&self, slot: CueSlot) -> Option<f64> {
         match slot {
             CueSlot::Main => self.main_cue,
-            CueSlot::Hot(index) => self.hot_cues.get(index as usize).copied().flatten(),
+            CueSlot::Hot(index) => self.pad(index).map(|pad| pad.frame),
             CueSlot::Memory(index) => self.memory_cues.get(index as usize).copied().flatten(),
         }
     }
 
-    /// The out point of the loop a pad holds. A pad that holds a plain cue,
-    /// or no cue, answers nothing. Its in point is [`Self::cue`].
-    pub fn hot_loop_end(&self, index: u8) -> Option<f64> {
-        self.hot_loop_ends.get(index as usize).copied().flatten()
+    /// What pad `index` holds. A pad past the eighth is empty.
+    pub fn pad(&self, index: u8) -> Option<Pad> {
+        self.pads.get(index as usize).copied().flatten()
     }
 
-    /// The loop on pad `index` turns on when the playhead reaches it.
-    pub fn hot_loop_auto(&self, index: u8) -> bool {
-        self.hot_loop_end(index).is_some() && self.hot_auto & (1 << index) != 0
-    }
-
-    /// Let the loop on pad `index` turn itself on, or not. A pad without a
-    /// loop stays a plain cue.
-    pub fn set_hot_loop_auto(&mut self, index: u8, auto: bool) {
-        if self.hot_loop_end(index).is_none() {
+    /// Put `pad` on pad `index`, exact. An out point that does not come after
+    /// the in point is left out, and what remains is a plain cue.
+    pub fn set_pad(&mut self, index: u8, pad: Pad) {
+        if !pad.frame.is_finite() || pad.frame < 0.0 {
             return;
         }
-        if auto {
-            self.hot_auto |= 1 << index;
-        } else {
-            self.hot_auto &= !(1 << index);
+        if let Some(slot) = self.pads.get_mut(index as usize) {
+            let end = pad.end.filter(|end| end.is_finite() && *end > pad.frame);
+            *slot = Some(Pad {
+                end,
+                auto: pad.auto && end.is_some(),
+                ..pad
+            });
         }
     }
 
@@ -687,17 +674,20 @@ impl Deck {
         if !end.is_finite() || end <= start || !inside(end) || index as usize >= HOT_CUES {
             return;
         }
-        let held = self.cue(slot).zip(self.hot_loop_end(index));
-        let sounding = !self.rolling && held.is_some() && self.loop_region == held;
-        self.restore_hot_loop(index, start, end);
-        self.set_hot_loop_auto(index, auto);
+        let held = self.pad(index).and_then(|pad| pad.region());
+        let sounding = self.roll.is_none() && held.is_some() && self.loop_region == held;
+        let pad = Pad {
+            auto,
+            ..Pad::hot_loop(start, end)
+        };
+        self.set_pad(index, pad);
         if let (true, Some((from, to))) = (sounding && held != Some((start, end)), held) {
             if from == start {
                 self.resize_loop((end - start) / (to - from));
                 // Dividing and multiplying can miss by a rounding error. The
                 // two have to stay equal for the next edit to find the loop.
-                if let Some((_, out)) = self.loop_region {
-                    self.hot_loop_ends[index as usize] = Some(out);
+                if let (Some((_, out)), Some(pad)) = (self.loop_region, &mut self.pads[index as usize]) {
+                    pad.end = Some(out);
                 }
             }
         }
@@ -706,20 +696,12 @@ impl Deck {
     /// Turn on an auto loop whose in point the playhead just passed, coming
     /// from `before`. The playhead is already inside and does not move.
     fn catch_auto_loop(&mut self, before: f64) {
-        if self.hot_auto == 0
-            || self.loop_region.is_some()
-            || !self.playing
-            || self.scratch.is_some()
-        {
+        if self.loop_region.is_some() || !self.playing || self.scratch.is_some() {
             return;
         }
         let mut caught: Option<(f64, f64)> = None;
-        for index in 0..HOT_CUES as u8 {
-            if !self.hot_loop_auto(index) {
-                continue;
-            }
-            let Some((start, end)) = self.cue(CueSlot::Hot(index)).zip(self.hot_loop_end(index))
-            else {
+        for pad in self.pads.iter().flatten().filter(|pad| pad.auto) {
+            let Some((start, end)) = pad.region() else {
                 continue;
             };
             let passed = before <= start && start < self.position;
@@ -743,20 +725,6 @@ impl Deck {
         self.rejoin(end);
     }
 
-    /// Put a stored hot loop on a pad, exact. A range that does not run
-    /// forward leaves the pad as it was.
-    pub fn restore_hot_loop(&mut self, index: u8, start: f64, end: f64) {
-        if !(start.is_finite() && end.is_finite() && start >= 0.0 && end > start) {
-            return;
-        }
-        let i = index as usize;
-        if i < HOT_CUES {
-            self.hot_cues[i] = Some(start);
-            self.hot_loop_ends[i] = Some(end);
-            self.hot_auto &= !(1 << i);
-        }
-    }
-
     /// The earliest stored cue strictly after `position`.
     ///
     /// Main, hot, and memory cues all count. Nothing ahead stays empty; the
@@ -766,7 +734,7 @@ impl Deck {
         for cue in self
             .main_cue
             .into_iter()
-            .chain(self.hot_cues.into_iter().flatten())
+            .chain(self.pads.into_iter().flatten().map(|pad| pad.frame))
             .chain(self.memory_cues.into_iter().flatten())
         {
             if cue > position + 1e-6 {
@@ -829,7 +797,7 @@ impl Deck {
             }
             self.process_stretched(output, output_rate);
         } else {
-            self.process_linear(output, output_rate);
+            self.process_plain(output, output_rate);
             // The stretcher's last sound fades into the plain file.
             self.key.reset();
             self.key.fade_tail(output);
@@ -887,7 +855,7 @@ impl Deck {
         self.playing || self.scratch.is_some() || self.jog.abs() > 1e-4
     }
 
-    fn process_linear(&mut self, output: &mut [[f32; 2]], output_rate: u32) {
+    fn process_plain(&mut self, output: &mut [[f32; 2]], output_rate: u32) {
         let step = self.playback_step(output_rate);
         for frame in output.iter_mut() {
             // A touched platter moves even while the deck is paused. Play is
@@ -988,8 +956,8 @@ impl Deck {
         }
         let advance = end - start;
         self.position = end;
-        if let Some(slip) = &mut self.slip {
-            *slip += advance;
+        if let Some(roll) = &mut self.roll {
+            roll.slip += advance;
         }
         self.catch_auto_loop(start);
         self.wrap_or_stop();
@@ -1018,8 +986,8 @@ impl Deck {
     fn advance(&mut self, step: f64) {
         let before = self.position;
         self.position += step;
-        if let Some(slip) = &mut self.slip {
-            *slip += step;
+        if let Some(roll) = &mut self.roll {
+            roll.slip += step;
         }
         self.catch_auto_loop(before);
         self.wrap_or_stop();
@@ -1060,8 +1028,6 @@ impl Deck {
         }
     }
 
-    /// Run `action` now, or at the next division boundary when `snap` is on
-    /// and the press is in the second half of the division.
     /// Frames a gesture pressed now waits for its boundary. 0 when it does not.
     pub(crate) fn wait_frames(&self, snap: bool) -> f64 {
         if !self.should_wait(snap) {
@@ -1070,6 +1036,8 @@ impl Deck {
         self.next_boundary().map_or(0.0, |at| at - self.position)
     }
 
+    /// Run `action` now, or at the next division boundary when `snap` is on
+    /// and the press is in the second half of the division.
     fn run_quantized(&mut self, snap: bool, action: ScheduledAction) {
         if self.should_wait(snap) {
             if let Some(at) = self.next_boundary() {
@@ -1117,10 +1085,8 @@ impl Deck {
     fn set_cue(&mut self, slot: CueSlot) {
         // A pad set while a loop is on keeps that loop. The loop is already
         // placed, so there is no division to wait for.
-        if let (CueSlot::Hot(index), Some((start, end)), false) =
-            (slot, self.loop_region, self.rolling)
-        {
-            self.restore_hot_loop(index, start, end);
+        if let (CueSlot::Hot(index), Some((start, end)), None) = (slot, self.loop_region, self.roll) {
+            self.set_pad(index, Pad::hot_loop(start, end));
             return;
         }
         self.run_quantized(self.quantize.cue_set, ScheduledAction::StoreCue(slot));
@@ -1150,13 +1116,7 @@ impl Deck {
     fn store_cue(&mut self, slot: CueSlot, position: f64) {
         match slot {
             CueSlot::Main => self.main_cue = Some(position),
-            CueSlot::Hot(index) => {
-                if let Some(slot) = self.hot_cues.get_mut(index as usize) {
-                    *slot = Some(position);
-                    self.hot_loop_ends[index as usize] = None;
-                    self.hot_auto &= !(1 << index);
-                }
-            }
+            CueSlot::Hot(index) => self.set_pad(index, Pad::cue(position)),
             CueSlot::Memory(index) => {
                 if let Some(slot) = self.memory_cues.get_mut(index as usize) {
                     *slot = Some(position);
@@ -1165,14 +1125,13 @@ impl Deck {
         }
     }
 
-    fn clear_cue(&mut self, slot: CueSlot) {
+    /// Empty `slot`, whatever it holds.
+    pub fn clear_cue(&mut self, slot: CueSlot) {
         match slot {
             CueSlot::Main => self.main_cue = None,
             CueSlot::Hot(index) => {
-                if let Some(slot) = self.hot_cues.get_mut(index as usize) {
+                if let Some(slot) = self.pads.get_mut(index as usize) {
                     *slot = None;
-                    self.hot_loop_ends[index as usize] = None;
-                    self.hot_auto &= !(1 << index);
                 }
             }
             CueSlot::Memory(index) => {
@@ -1181,31 +1140,27 @@ impl Deck {
                 }
             }
         }
-    }
-
-    fn jump_cue(&mut self, slot: CueSlot) {
-        let Some(target) = self.cue(slot) else {
-            return;
-        };
-        self.call_cue(slot, target, self.quantize.cue_jump);
     }
 
     /// Land on `landing` for the cue in `slot`. The landing is the cue
     /// itself, or the cue slid onto the master's phase. A pad that holds a
     /// loop turns that loop on as well, and a landing outside it is wrapped
     /// in by whole laps, so the phase stays.
-    pub fn call_cue(&mut self, slot: CueSlot, landing: f64, snap: bool) {
-        if let CueSlot::Hot(index) = slot {
-            if let (Some(start), Some(end)) = (self.cue(slot), self.hot_loop_end(index)) {
-                let len = end - start;
-                let inside = start + (landing - start).rem_euclid(len);
+    pub(crate) fn call_cue(&mut self, slot: CueSlot, landing: f64) {
+        let snap = self.quantize.cue_jump;
+        let region = match slot {
+            CueSlot::Hot(index) => self.pad(index).and_then(|pad| pad.region()),
+            _ => None,
+        };
+        let action = match region {
+            Some((start, end)) => {
+                let inside = start + (landing - start).rem_euclid(end - start);
                 let landing = if inside.is_finite() { inside } else { start };
-                self.run_quantized(snap, ScheduledAction::HotLoop(start, end, landing));
-                return;
+                ScheduledAction::HotLoop(start, end, landing)
             }
-        }
-        let target = landing;
-        self.jump_to(target, self.quantize.cue_jump);
+            None => ScheduledAction::Jump(landing),
+        };
+        self.run_quantized(snap, action);
     }
 
     /// True while CUE is held on the main cue and the deck plays from it.
@@ -1219,12 +1174,9 @@ impl Deck {
             .is_some_and(|cue| (self.position - cue).abs() < 0.5)
     }
 
-    /// The CUE button going down, CDJ style.
+    /// The CUE button going down on a paused deck, CDJ style. On a playing one
+    /// the engine makes it a [`Command::ReturnToCue`].
     fn cue_press(&mut self) {
-        if self.playing && !self.cue_preview {
-            self.return_to_cue();
-            return;
-        }
         if self.playing {
             return;
         }
@@ -1260,21 +1212,10 @@ impl Deck {
 
     /// The cue button while the deck is playing. The landing is the main cue,
     /// and the deck is paused once it is there. A late press still waits.
-    fn return_to_cue(&mut self) {
-        let Some(target) = self.cue(CueSlot::Main) else {
-            return;
-        };
-        self.jump_then_pause(target, self.quantize.cue_jump);
-    }
-
-    pub(crate) fn jump_then_pause(&mut self, target: f64, snap: bool) {
-        self.run_quantized(snap, ScheduledAction::JumpThenPause(target));
-    }
-
-    /// Jump to `target`. When `snap` is on and the press is in the second half
-    /// of the division, the current audio keeps playing until that boundary.
-    pub fn jump_to(&mut self, target: f64, snap: bool) {
-        self.run_quantized(snap, ScheduledAction::Jump(target));
+    pub(crate) fn return_to_cue(&mut self) {
+        if let Some(target) = self.main_cue {
+            self.run_quantized(self.quantize.cue_jump, ScheduledAction::JumpThenPause(target));
+        }
     }
 
     fn beat_jump(&mut self, beats: f64) {
@@ -1329,24 +1270,20 @@ impl Deck {
         }
         // A second roll pad while one is held changes the size. The loop to
         // restore and the unheard playhead still belong to the first press.
-        if !self.rolling {
-            self.roll_previous = Some(previous);
-            self.slip = Some(position);
-            self.rolling = true;
-        }
+        self.roll.get_or_insert(Roll {
+            previous,
+            slip: position,
+        });
     }
 
     /// End a held roll for a seek that comes next. The loop from before the
     /// roll is back, and the seek drops it when it lands outside. The release
     /// that follows has nothing left to undo.
     fn drop_roll(&mut self) {
-        if !self.rolling {
-            return;
+        if let Some(roll) = self.roll.take() {
+            self.loop_region = roll.previous;
+            self.loop_in = None;
         }
-        self.rolling = false;
-        self.slip = None;
-        self.loop_region = self.roll_previous.take().flatten();
-        self.loop_in = None;
     }
 
     /// A beat loop stays up after the command. A roll that was held is dropped
@@ -1355,12 +1292,9 @@ impl Deck {
         let Some((start, end)) = self.beats_region(beats) else {
             return;
         };
-        if !self.set_loop(start, end) {
-            return;
+        if self.set_loop(start, end) {
+            self.roll = None;
         }
-        self.rolling = false;
-        self.slip = None;
-        self.roll_previous = None;
     }
 
     /// Move the out point. The in point stays. A deck with no loop, and a
@@ -1450,24 +1384,19 @@ impl Deck {
     }
 
     fn loop_roll_release(&mut self) {
-        if !self.rolling {
+        let Some(roll) = self.roll.take() else {
             return;
-        }
-        self.rolling = false;
-        let slip = self.slip.take();
-        let previous = self.roll_previous.take().flatten();
+        };
         if let Some((_, end)) = self.loop_region {
             self.rejoin(end);
         }
         self.loop_region = None;
         self.join = None;
         self.loop_in = None;
-        if let Some((start, end)) = previous {
+        if let Some((start, end)) = roll.previous {
             let _ = self.set_loop(start, end);
         }
-        if let Some(position) = slip {
-            self.seek_frames(position);
-        }
+        self.seek_frames(roll.slip);
     }
 
     fn should_wait(&self, enabled: bool) -> bool {
@@ -1546,9 +1475,12 @@ fn read_between(audio: &Audio, sinc: &Sinc, position: f64) -> [f32; 2] {
     // Scale by the distance to the published edge, so the last published
     // frames decay instead of stepping. A finished file stays at unity.
     let gain = audio.unread_gain(position);
+    if gain == 0.0 {
+        return [0.0, 0.0];
+    }
     let whole = position.floor();
-    if position == whole || gain == 0.0 {
-        return scale(audio.sample_at(position), gain);
+    if position == whole {
+        return scale(audio.frame_at(position.max(0.0) as u64), gain);
     }
     let first = whole - (HALF as f64 - 1.0);
     let around = std::array::from_fn(|index| audio.frame_near(first + index as f64));

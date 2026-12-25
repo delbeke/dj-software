@@ -104,10 +104,7 @@ impl Audio {
         let end = upto.min(self.published_frames());
         let mut index = from;
         while index < end {
-            let frame = match &self.live {
-                Some(live) => live.sample_at(index as f64),
-                None => self.frames[index as usize],
-            };
+            let frame = self.frame_at(index);
             if frame[0].abs() >= level || frame[1].abs() >= level {
                 return (Some(index), index);
             }
@@ -133,7 +130,7 @@ impl Audio {
     /// across those frames, and it is `0` on a frame that is not published.
     /// A finished buffer, and a live file whose end is already published,
     /// stay at `1`: there is no gap to fade. The raw sample is
-    /// [`Self::sample_at`]; the deck turns this into the ramp, and a rising
+    /// [`Self::frame_at`]; the deck turns this into the ramp, and a rising
     /// edge after a miss does not snap.
     pub(crate) fn unread_gain(&self, position: f64) -> f32 {
         if self.live.is_none() {
@@ -158,28 +155,21 @@ impl Audio {
         (ahead / GAP_FADE_FRAMES as f64) as f32
     }
 
-    /// One stereo frame at `position`. A live file plays silence where the
-    /// frame, or the next frame a fraction would need, is not published yet.
-    /// That is a miss, not a blend into the hole, and not a wait. The deck
-    /// ramps playback across the edge; this read stays a hard silence.
-    pub(crate) fn sample_at(&self, position: f64) -> [f32; 2] {
-        if let Some(live) = &self.live {
-            return live.sample_at(position);
+    /// The frame at `index`, or the last one past the end of the track. A live
+    /// file plays silence where the frame is not published yet. The deck ramps
+    /// playback across that edge; this read stays a hard silence.
+    pub(crate) fn frame_at(&self, index: u64) -> [f32; 2] {
+        let last = |length: u64| index.min(length.saturating_sub(1));
+        match &self.live {
+            Some(live) => {
+                let index = live.resolved().map_or(index, last);
+                live.frame(index, live.observe_published())
+            }
+            None => {
+                let index = last(self.frames.len() as u64) as usize;
+                self.frames.get(index).copied().unwrap_or_default()
+            }
         }
-        let frames = &self.frames;
-        if frames.is_empty() {
-            return [0.0, 0.0];
-        }
-        let last = frames.len() - 1;
-        if position <= 0.0 {
-            return frames[0];
-        }
-        if position >= last as f64 {
-            return frames[last];
-        }
-        let index = position.floor() as usize;
-        let fraction = (position - index as f64) as f32;
-        lerp(frames[index], frames[index + 1], fraction)
     }
 
     /// The frame nearest to `position`, for a read that looks past the
@@ -206,10 +196,6 @@ impl Audio {
             .checked_sub(index + 1)
             .map_or([0.0, 0.0], |mirrored| live.frame(mirrored, published))
     }
-}
-
-fn lerp(a: [f32; 2], b: [f32; 2], t: f32) -> [f32; 2] {
-    [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]
 }
 
 /// The length word of a file whose length is not known yet.
@@ -310,50 +296,6 @@ impl LiveAudio {
         read_extra(page, index - self.slots.len())
     }
 
-    fn sample_at(&self, position: f64) -> [f32; 2] {
-        let published = self.observe_published();
-        if published == 0 || !position.is_finite() {
-            return [0.0, 0.0];
-        }
-        if position <= 0.0 {
-            return self.frame(0, published);
-        }
-        let index_f = position.floor();
-        if index_f < 0.0 || index_f > u64::MAX as f64 {
-            return [0.0, 0.0];
-        }
-        let index = index_f as u64;
-        if let Some(total) = self.resolved() {
-            if total == 0 {
-                return [0.0, 0.0];
-            }
-            let last = total - 1;
-            if index >= last {
-                return if last < published {
-                    self.frame(last, published)
-                } else {
-                    [0.0, 0.0]
-                };
-            }
-        }
-        if index >= published {
-            return [0.0, 0.0];
-        }
-        let here = self.frame(index, published);
-        let fraction = (position - index_f) as f32;
-        if fraction == 0.0 {
-            return here;
-        }
-        let next = index + 1;
-        if self.resolved().is_some_and(|total| next >= total) {
-            return here;
-        }
-        if next >= published {
-            return [0.0, 0.0];
-        }
-        lerp(here, self.frame(next, published), fraction)
-    }
-
     /// Header length, or the count finish stored. Absent while both are still open.
     fn resolved(&self) -> Option<u64> {
         Some(self.length.load(Ordering::Acquire)).filter(|frames| *frames != OPEN)
@@ -436,22 +378,26 @@ mod tests {
         let live = LiveAudio::new(48_000, Some(100));
         live.publish(0, vec![[0.25, -0.5]; 8]);
         let audio = live.handle(48_000);
-        assert_eq!(audio.sample_at(0.0), [0.25, -0.5]);
-        assert_eq!(audio.sample_at(7.0), [0.25, -0.5]);
-        // The next frame is not published. Silence, not a blend toward it.
-        assert_eq!(audio.sample_at(7.5), [0.0, 0.0]);
-        assert_eq!(audio.sample_at(8.0), [0.0, 0.0]);
+        assert_eq!(audio.frame_at(0), [0.25, -0.5]);
+        assert_eq!(audio.frame_at(7), [0.25, -0.5]);
+        assert_eq!(audio.frame_at(8), [0.0, 0.0]);
         assert_eq!(audio.duration_frames(), 100.0);
         assert_eq!(audio.published_frames(), 8);
         assert!(audio.is_playable());
     }
 
     #[test]
-    fn a_finished_buffer_still_interpolates() {
+    fn a_frame_past_the_end_is_the_last_one() {
         let audio = Audio::from_frames(48_000, vec![[0.0, 0.0], [1.0, -1.0]]);
-        assert_eq!(audio.sample_at(0.5), [0.5, -0.5]);
-        assert_eq!(audio.sample_at(4.0), [1.0, -1.0]);
+        assert_eq!(audio.frame_at(1), [1.0, -1.0]);
+        assert_eq!(audio.frame_at(4), [1.0, -1.0]);
         assert_eq!(audio.published_frames(), 2);
+        assert_eq!(Audio::from_frames(48_000, Vec::new()).frame_at(0), [0.0, 0.0]);
+        let live = LiveAudio::new(48_000, None);
+        live.publish(0, vec![[0.25, -0.5]; 8]);
+        assert_eq!(live.handle(48_000).frame_at(9), [0.0, 0.0], "the end is open");
+        live.finish(8);
+        assert_eq!(live.handle(48_000).frame_at(9), [0.25, -0.5]);
     }
 
     /// A WAV header states the length, so the other test never reaches the
@@ -591,7 +537,7 @@ mod tests {
         assert!(deck.is_playing());
     }
 
-    /// Unity tempo stays on the linear reader, key lock or not. The samples
+    /// Unity tempo stays on the plain reader, key lock or not. The samples
     /// decay across the unpublished edge, the callback returns while the
     /// next chunk is still missing, and the return ramps back up.
     #[test]
@@ -743,7 +689,7 @@ mod tests {
     /// The stretcher reads about a window ahead of the playhead. Publishing
     /// the next chunk while that lookahead has already seen the hole, and
     /// the overlap is still full, must not duck the level. Unity tempo stays
-    /// on the linear reader and holds the constant.
+    /// on the plain reader and holds the constant.
     #[test]
     fn key_lock_does_not_duck_full_audio_when_the_next_chunk_arrives() {
         use crate::deck::Deck;
@@ -811,7 +757,7 @@ mod tests {
 
     /// The playhead can be inside the 128-frame window while the key-lock
     /// overlap is still full. Publishing there must not multiply that hop by
-    /// the playhead gain. The linear reader has already faded, and it rises
+    /// the playhead gain. The plain reader has already faded, and it rises
     /// without a step.
     #[test]
     fn key_lock_does_not_duck_inside_the_fade_window() {
@@ -835,7 +781,7 @@ mod tests {
         let faded = before.last().copied().unwrap()[0];
         assert!(
             (faded - 0.53125).abs() < 0.001,
-            "the linear reader should already be inside the window, got {faded}"
+            "the plain reader should already be inside the window, got {faded}"
         );
         live.publish(CHUNK_FRAMES as u64, vec![frame; CHUNK_FRAMES]);
         let mut back = vec![[0.0; 2]; 256];

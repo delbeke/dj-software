@@ -12,6 +12,10 @@ mod handover;
 #[cfg(test)]
 #[path = "../../engine/tests/heap/mod.rs"]
 mod heap;
+#[cfg(test)]
+#[path = "../../engine/tests/solo/mod.rs"]
+#[allow(dead_code)]
+mod solo;
 mod library;
 mod midi;
 mod mix;
@@ -34,13 +38,13 @@ use std::time::Duration;
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{SampleFormat, SampleRate, StreamConfig, SupportedStreamConfig};
-use dj_engine::{decode_streaming, Audio, Command, Deck, DecodeError};
+use dj_engine::{decode_streaming, Audio, Command, DecodeError, Engine};
 use rtrb::RingBuffer;
 
 pub use library::{analyse as library_analyse, list as library_list, scan as library_scan};
 pub use midi::{listen, print_midi_inputs};
 pub use mix::mix;
-pub use output::{render_callback, render_engine, Directed};
+pub use output::{render_engine, Directed};
 pub use screen::{serve as serve_screen, ScreenOptions};
 
 /// The mapping used when none is named, relative to the working directory.
@@ -369,14 +373,6 @@ pub fn play(options: &PlayOptions) -> Result<(), HostError> {
     let audio = open_streaming(&options.path)?;
     let sample_rate = audio.sample_rate;
 
-    let mut deck = Deck::new();
-    deck.load(audio);
-    if library::recall(&mut deck, &library::database_path(None), &options.path) {
-        if let Some(grid) = deck.grid() {
-            println!("{:.1} bpm", grid.bpm);
-        }
-    }
-
     let host = cpal::default_host();
     let device = find_device(&host, options.device.as_deref())?;
     let supported = f32_config(&device)?;
@@ -385,13 +381,25 @@ pub fn play(options: &PlayOptions) -> Result<(), HostError> {
     let output_rate = supported.sample_rate().0;
     let config: StreamConfig = supported.into();
 
+    let mut engine = Engine::with_decks(1, output_rate);
+    let deck = engine.deck_mut(0).ok_or(HostError::Queue)?;
+    // `--tempo` moves the pitch along, as a turntable does.
+    deck.set_key_lock(false);
+    deck.load(audio);
+    let duration = Arc::new(AtomicU64::new(deck.duration_frames().to_bits()));
+    if library::recall(deck, &library::database_path(None), &options.path) {
+        if let Some(grid) = deck.grid() {
+            println!("{:.1} bpm", grid.bpm);
+        }
+    }
+    engine.loaded(0);
+
     let (mut producer, mut consumer) = RingBuffer::new(32);
     push(&mut producer, options, sample_rate)?;
 
     let cues = Arc::new(library::CueMirror::new());
     let finished = Arc::new(AtomicBool::new(false));
     let position = Arc::new(AtomicU64::new(0));
-    let duration = Arc::new(AtomicU64::new(deck.duration_frames().to_bits()));
     let errors = Arc::new(AtomicU64::new(0));
     let finished_cb = Arc::clone(&finished);
     let position_cb = Arc::clone(&position);
@@ -403,8 +411,11 @@ pub fn play(options: &PlayOptions) -> Result<(), HostError> {
         .build_output_stream(
             &config,
             move |data: &mut [f32], _: &cpal::OutputCallbackInfo| {
-                render_callback(&mut deck, &mut consumer, data, channels, output_rate);
-                cues_cb.publish(&deck);
+                render_engine(&mut engine, &mut consumer, data, channels);
+                let Some(deck) = engine.deck(0) else {
+                    return;
+                };
+                cues_cb.publish(deck);
                 position_cb.store(deck.position_frames().to_bits(), Ordering::Relaxed);
                 duration_cb.store(deck.duration_frames().to_bits(), Ordering::Relaxed);
                 let at_end = deck.duration_frames() > 0.0
@@ -460,22 +471,21 @@ pub fn play(options: &PlayOptions) -> Result<(), HostError> {
 }
 
 fn push(
-    producer: &mut rtrb::Producer<Command>,
+    producer: &mut rtrb::Producer<Directed>,
     options: &PlayOptions,
     sample_rate: u32,
 ) -> Result<(), HostError> {
+    let mut send = |command| producer.push(Directed { deck: 0, command });
     if options.seek_seconds > 0.0 {
         let frames = options.seek_seconds * sample_rate as f64;
-        producer
-            .push(Command::SeekFrames(frames))
+        send(Command::SeekFrames(frames))
             .map_err(|_| HostError::Queue)?;
     }
     if options.tempo != 1.0 {
-        producer
-            .push(Command::SetTempo(options.tempo))
+        send(Command::SetTempo(options.tempo))
             .map_err(|_| HostError::Queue)?;
     }
-    producer.push(Command::Play).map_err(|_| HostError::Queue)?;
+    send(Command::Play).map_err(|_| HostError::Queue)?;
     Ok(())
 }
 

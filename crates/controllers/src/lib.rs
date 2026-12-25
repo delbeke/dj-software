@@ -6,6 +6,9 @@ pub mod knob;
 mod lights;
 mod map;
 mod midi;
+#[cfg(test)]
+#[path = "../../engine/tests/solo/mod.rs"]
+mod solo;
 mod state;
 mod takeover;
 

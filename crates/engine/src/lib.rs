@@ -16,13 +16,13 @@ mod sinc;
 mod sync;
 
 pub use audio::{Audio, CHUNK_FRAMES};
-pub use command::{Command, CueSlot, EqBand, FxTarget, MEMORY_CUES};
+pub use command::{Command, CueSlot, EqBand, FxTarget, Pad, HOT_CUES, MEMORY_CUES};
 pub use deck::Deck;
 pub use decode::{decode, decode_streaming, DecodeError};
 pub use dj_protocol::crossover;
 pub use echo::FX_BEATS;
 pub use engine::Engine;
-pub use grid::{matched_tempo, phase_error, BeatGrid, Division, Playhead, Quantize};
+pub use grid::{phase_error, BeatGrid, Division, Playhead, Quantize};
 pub use sync::SyncMode;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
