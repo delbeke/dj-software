@@ -242,7 +242,8 @@ Decode on a worker. The callback reads published chunks. Analysis stays off that
 
 - [x] Decode on a worker and publish chunks, so a deck starts before the whole file is read
 - [x] A newer load on the same deck wins over a load still decoding
-- [x] A load does not allocate or free on the callback, also when it is stale
+- [x] A load does not allocate or free on the callback
+- [x] A track on a deck is decoded to its end, also when a newer load on that deck fails
 - [x] A decoded chunk that is not ready yet plays as silence with a fade
 - [x] An MP3 frame that fails to decode plays as silence of its own length, so the file keeps its timeline. A stream where almost nothing decodes is refused
 - [x] AAC in an MP4 container (`.m4a`) plays and is analysed. Its hash covers the codec, channels, rate, and `mdat`, so a tag editor that rewrites the rest keeps the track

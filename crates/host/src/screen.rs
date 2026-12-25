@@ -15,18 +15,18 @@ use std::io::{Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use dj_engine::{decode_streaming, Command, LoadTicket};
+use dj_engine::Command;
 use dj_library::{CueKind, Error as LibraryError, Grid, Library, Query};
 use rtrb::RingBuffer;
 use serde::{Deserialize, Serialize};
 
 use crate::analysis::Batch;
 use crate::booth::{Output as DeckOutput, Prepared, Stage};
+use crate::handover::LoadTicket;
 use crate::config::{config_path, Config};
 use crate::desk::{Desk, OnDeck};
 use crate::library::{database_path, engine_grid, memory_frames, Pad};
@@ -515,8 +515,8 @@ fn load_deck(library: &Mutex<Library>, gate: &Gate, request: &str, body: &[u8]) 
         Ok(looked) => looked,
         Err(reply) => return cors(reply, origin),
     };
-    // Open before accept, so a missing file does not cancel the decode that
-    // is already playing. Accept is what makes that older decode stale.
+    // Open before accept, so a missing file does not cancel another load that
+    // is still on its way.
     let file = match File::open(&looked.path) {
         Ok(file) => file,
         Err(_) => {
@@ -531,7 +531,7 @@ fn load_deck(library: &Mutex<Library>, gate: &Gate, request: &str, body: &[u8]) 
     let Some(ticket) = gate.stage.accept(deck) else {
         return cors(Reply::text(404, "Not Found", "unknown deck"), origin);
     };
-    let audio = match stream_opened(file, ticket.clone()) {
+    let audio = match stream_opened(file, &ticket) {
         Ok(audio) => audio,
         Err(reply) => return cors(reply, origin),
     };
@@ -550,6 +550,7 @@ fn load_deck(library: &Mutex<Library>, gate: &Gate, request: &str, body: &[u8]) 
     let path = looked.path.clone();
     gate.stage.offer(
         deck,
+        &ticket,
         Prepared {
             track_id: asked.track_id,
             audio: Some(audio),
@@ -559,14 +560,10 @@ fn load_deck(library: &Mutex<Library>, gate: &Gate, request: &str, body: &[u8]) 
             main: looked.main.or(auto_cue),
             hot: looked.hot,
             memory: looked.memory,
-            ticket: ticket.clone(),
         },
     );
     let started = Instant::now();
     loop {
-        if !ticket.current() {
-            return cors(replaced(), origin);
-        }
         if gate.stage.track(deck) == asked.track_id {
             let revision = gate.stage.revision();
             if gate.stage.track(deck) == asked.track_id {
@@ -586,6 +583,11 @@ fn load_deck(library: &Mutex<Library>, gate: &Gate, request: &str, body: &[u8]) 
                 .into_bytes();
                 return cors(Reply::json(200, "OK", body, None), origin);
             }
+        }
+        // Asked after the deck, because a load that was replaced can still have
+        // made it onto the deck, and then its cues have to be written back.
+        if !ticket.current() {
+            return cors(replaced(), origin);
         }
         if started.elapsed() > Duration::from_secs(2) {
             return cors(
@@ -797,7 +799,6 @@ fn prepare(
             main: looked.main,
             hot: looked.hot,
             memory: looked.memory,
-            ticket,
         },
         path,
     ))
@@ -807,50 +808,19 @@ fn replaced() -> Reply {
     Reply::text(409, "Conflict", "a newer load replaced this one")
 }
 
-/// Open `path` on a worker. The handle comes back once the first chunk is
-/// published. The worker keeps reading the rest of the file after that.
-/// A newer ticket stops the chunks, the finish, and this handle.
 #[cfg(test)]
 fn stream_file(path: &Path, ticket: LoadTicket) -> Result<dj_engine::Audio, Reply> {
     let file =
         File::open(path).map_err(|_| Reply::text(404, "Not Found", "the file is missing"))?;
-    stream_opened(file, ticket)
+    stream_opened(file, &ticket)
 }
 
-fn stream_opened(file: File, ticket: LoadTicket) -> Result<dj_engine::Audio, Reply> {
-    let (tx, rx) = mpsc::channel();
-    let worker_ticket = ticket.clone();
-    let spawned = thread::Builder::new().name("decode".into()).spawn(move || {
-        let mut tx = Some(tx);
-        let result = decode_streaming(file, worker_ticket, |audio| {
-            if let Some(tx) = tx.take() {
-                let _ = tx.send(Ok(audio));
-            }
-        });
-        if let Err(err) = result {
-            if let Some(tx) = tx.take() {
-                let _ = tx.send(Err(err));
-            }
-        }
-    });
-    if spawned.is_err() {
-        return Err(Reply::text(
-            500,
-            "Internal Server Error",
-            "the decoder did not start",
-        ));
-    }
-    match rx.recv() {
-        Ok(Ok(audio)) if ticket.current() => Ok(audio),
-        Ok(Ok(_)) => Err(replaced()),
-        Ok(Err(_)) if !ticket.current() => Err(replaced()),
-        Ok(Err(err)) => Err(Reply::text(400, "Bad Request", &err.to_string())),
-        Err(_) if !ticket.current() => Err(replaced()),
-        Err(_) => Err(Reply::text(
-            500,
-            "Internal Server Error",
-            "the decoder stopped",
-        )),
+fn stream_opened(file: File, ticket: &LoadTicket) -> Result<dj_engine::Audio, Reply> {
+    let asked = ticket.clone();
+    match crate::stream(file, move || asked.current()) {
+        _ if !ticket.current() => Err(replaced()),
+        Ok(audio) => Ok(audio),
+        Err(err) => Err(Reply::text(400, "Bad Request", &err.to_string())),
     }
 }
 
@@ -1528,7 +1498,7 @@ mod tests {
             id
         };
         let library = Mutex::new(Library::open(&db).unwrap());
-        let ticket = dj_engine::LoadEpoch::new().accept();
+        let ticket = Stage::new().accept(0).unwrap();
         let (prepared, _) = match prepare(&library, id, ticket) {
             Ok(loaded) => loaded,
             Err(reply) => panic!("load failed: {} {}", reply.status, reply.reason),
@@ -1553,7 +1523,7 @@ mod tests {
         let mut samples = vec![0i16; 40_000];
         samples.extend(std::iter::repeat_n(1_000i16, 8_000));
         std::fs::write(&file, wav(&samples)).unwrap();
-        let ticket = dj_engine::LoadEpoch::new().accept();
+        let ticket = Stage::new().accept(0).unwrap();
         let audio = match stream_file(&file, ticket.clone()) {
             Ok(audio) => audio,
             Err(reply) => panic!("load failed: {}", reply.status),

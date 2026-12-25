@@ -5,6 +5,7 @@
 mod audio;
 mod command;
 mod deck;
+mod decode;
 mod echo;
 mod engine;
 mod eq;
@@ -14,11 +15,10 @@ mod limiter;
 mod sinc;
 mod sync;
 
-pub use audio::{
-    decode, decode_streaming, Audio, DecodeError, LoadEpoch, LoadSlot, LoadTicket, CHUNK_FRAMES,
-};
+pub use audio::{Audio, CHUNK_FRAMES};
 pub use command::{Command, CueSlot, EqBand, FxTarget, MEMORY_CUES};
 pub use deck::Deck;
+pub use decode::{decode, decode_streaming, DecodeError};
 pub use dj_protocol::crossover;
 pub use echo::FX_BEATS;
 pub use engine::Engine;

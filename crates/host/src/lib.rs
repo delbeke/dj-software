@@ -8,6 +8,7 @@ pub mod config;
 mod controller;
 mod desk;
 mod gain;
+mod handover;
 #[cfg(test)]
 #[path = "../../engine/tests/heap/mod.rs"]
 mod heap;
@@ -33,7 +34,7 @@ use std::time::Duration;
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{SampleFormat, SampleRate, StreamConfig, SupportedStreamConfig};
-use dj_engine::{decode_streaming, Command, Deck, DecodeError, LoadTicket};
+use dj_engine::{decode_streaming, Audio, Command, Deck, DecodeError};
 use rtrb::RingBuffer;
 
 pub use library::{analyse as library_analyse, list as library_list, scan as library_scan};
@@ -365,17 +366,11 @@ pub fn print_devices() -> Result<(), HostError> {
 /// Play `options.path`. The deck starts once the first chunk is published.
 /// Returns when the track ends or the user hits Ctrl+C.
 pub fn play(options: &PlayOptions) -> Result<(), HostError> {
-    // The same epoch the screen accepts for this deck, held for the whole
-    // play. A second load accepts on it, and this decode becomes stale.
-    let stage = booth::Stage::new();
-    let ticket = stage.accept(0).expect("deck 0");
-    let audio = open_streaming(&options.path, ticket.clone())?;
+    let audio = open_streaming(&options.path)?;
     let sample_rate = audio.sample_rate;
 
     let mut deck = Deck::new();
-    let _replaced = deck
-        .load_latest(&ticket, audio)
-        .map_err(|_| replaced_load())?;
+    deck.load(audio);
     if library::recall(&mut deck, &library::database_path(None), &options.path) {
         if let Some(grid) = deck.grid() {
             println!("{:.1} bpm", grid.bpm);
@@ -547,55 +542,36 @@ pub(crate) fn clock_total(frames: f64, sample_rate: u32) -> String {
     }
 }
 
-fn replaced_load() -> HostError {
-    HostError::Decode(DecodeError::Failed(
-        "a newer load replaced this file".into(),
-    ))
+/// Open `path` for a deck that nothing else loads. See [`stream`].
+pub(crate) fn open_streaming(path: &Path) -> Result<Audio, HostError> {
+    let file = File::open(path).map_err(|err| HostError::Io(path.to_path_buf(), err))?;
+    stream(file, || true).map_err(HostError::Decode)
 }
 
-/// Open `path` on a worker. The handle comes back once the first chunk is
-/// published. The worker keeps reading the rest of the file after that.
-/// A newer [`LoadTicket`] on the same epoch stops this decode's chunks, its
-/// finish, and this handle.
-pub(crate) fn open_streaming(
-    path: &Path,
-    ticket: LoadTicket,
-) -> Result<dj_engine::Audio, HostError> {
-    let file = File::open(path).map_err(|err| HostError::Io(path.to_path_buf(), err))?;
+/// Decode `file` on a worker. The handle comes back once the first chunk is
+/// published. The worker reads on for as long as someone holds that handle.
+///
+/// Once `wanted` answers no, a load that has no first chunk yet stops. That is
+/// an error here, and the caller knows why.
+pub(crate) fn stream(
+    file: File,
+    wanted: impl Fn() -> bool + Send + 'static,
+) -> Result<Audio, DecodeError> {
     let (tx, rx) = mpsc::channel();
-    let worker_ticket = ticket.clone();
-    let worker = thread::Builder::new()
+    thread::Builder::new()
         .name("decode".into())
         .spawn(move || {
-            let mut tx = Some(tx);
-            let result = decode_streaming(file, worker_ticket, |audio| {
-                if let Some(tx) = tx.take() {
-                    let _ = tx.send(Ok(audio));
-                }
+            let first = tx.clone();
+            let result = decode_streaming(file, wanted, move |audio| {
+                let _ = first.send(Ok(audio));
             });
             if let Err(err) = result {
-                if let Some(tx) = tx.take() {
-                    let _ = tx.send(Err(err));
-                }
+                let _ = tx.send(Err(err));
             }
         })
-        .map_err(|err| HostError::Io(path.to_path_buf(), err))?;
-    let audio = match rx.recv() {
-        Ok(Ok(audio)) if ticket.current() => audio,
-        Ok(Ok(_)) => return Err(replaced_load()),
-        Ok(Err(err)) if ticket.current() => return Err(HostError::Decode(err)),
-        Ok(Err(_)) => return Err(replaced_load()),
-        Err(_) if ticket.current() => {
-            return Err(HostError::Decode(DecodeError::Failed(
-                "the decoder stopped".into(),
-            )));
-        }
-        Err(_) => return Err(replaced_load()),
-    };
-    // Detach. The worker publishes later chunks into the handle just returned,
-    // and stops when a newer load accepts the same epoch.
-    drop(worker);
-    Ok(audio)
+        .map_err(|_| DecodeError::Failed("the decoder did not start".into()))?;
+    rx.recv()
+        .unwrap_or_else(|_| Err(DecodeError::Failed("the decoder stopped".into())))
 }
 
 #[cfg(test)]
