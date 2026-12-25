@@ -207,7 +207,11 @@ export type Control =
   | { do: "crossfader"; on: boolean }
   | { do: "loadLock"; on: boolean }
   | { do: "autoGain"; on: boolean }
-  | { do: "seek"; deck: number; trackId: number; frame: number }
+  | { do: "play"; deck: number; trackId: number; on: boolean }
+  | { do: "returnToCue"; deck: number; trackId: number }
+  | { do: "jumpCue"; deck: number; trackId: number; mark: MarkSlot }
+  | { do: "beatLoop"; deck: number; trackId: number; beats: number | null }
+  | { do: "seek"; deck: number; trackId: number; frame: number; chosen?: boolean }
   | { do: "tempoRange"; range: number }
   | { do: "keyLock"; deck: number; on: boolean }
   | { do: "master"; deck: number }

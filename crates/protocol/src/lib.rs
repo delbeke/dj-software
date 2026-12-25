@@ -194,11 +194,39 @@ pub enum Control {
     AutoGain {
         on: bool,
     },
+    /// Start the deck, or pause it.
+    Play {
+        deck: u8,
+        track_id: i64,
+        on: bool,
+    },
+    /// Go to the main cue and pause there.
+    ReturnToCue {
+        deck: u8,
+        track_id: i64,
+    },
+    /// Jump to a stored cue. A playing deck plays on from it.
+    JumpCue {
+        deck: u8,
+        track_id: i64,
+        mark: MarkSlot,
+    },
+    /// A loop of this many beats from the playhead. Without beats the loop
+    /// that is on ends.
+    BeatLoop {
+        deck: u8,
+        track_id: i64,
+        beats: Option<f64>,
+    },
     /// Move the playhead to `frame`. Dropped unless the channel fader is down.
+    /// One that was `chosen` from a menu is no stray click, so there a paused
+    /// deck is enough.
     Seek {
         deck: u8,
         track_id: i64,
         frame: f64,
+        #[serde(default)]
+        chosen: bool,
     },
     KeyLock {
         deck: u8,

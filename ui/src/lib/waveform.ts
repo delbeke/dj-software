@@ -134,6 +134,9 @@ void main() {
   float inMargin = smoothstep(halfBand - 0.004, halfBand + 0.004, fromCentre);
   float aa = max(fwidth(dist), 0.004);
   vec3 bg = vec3(0.071, 0.078, 0.102);
+  // The overview can show time before and after the track. The window's own
+  // ground there makes the ends of the track visible, also a silent one.
+  if (detailView < 0.5) bg = mix(vec3(0.055, 0.059, 0.071), bg, onTrack);
   float peakAmt = smoothstep(peak + aa, peak - aa, dist) * onTrack;
   vec3 shade;
   if (banded > 0.5) {
@@ -287,6 +290,7 @@ export function attachWaveform(
       grid(_bpm: number | null, _originFrame: number | null) {},
       edit(_edit: Edit) {},
       centre(_fraction: number | null) {},
+      show(_view: View) {},
       view: (): View => ({ origin: 0, span: 1 }),
       markAt: (_x: number): CueMark | null => null,
       loop(_loop: LiveLoop) {},
@@ -322,6 +326,9 @@ export function attachWaveform(
   let drawnKey = "";
   let editing: Edit = null;
   let centreAt: number | null = null;
+  // What the overview shows, and its picture of the whole track.
+  let shownView: View = { origin: 0, span: 1 };
+  let whole: Projected | null = null;
   // The zoom of an open grid keeps the tempo it opened with. Otherwise an
   // edit of the BPM would also zoom.
   let zoomBpm: number | null = null;
@@ -356,13 +363,13 @@ export function attachWaveform(
     viewSpan = projected.span;
     waveAt = projected.sampleAt;
     waveSpan = projected.sampleSpan;
-    const key = `${width}:${projected.start}:${projected.end}`;
+    const key = `${projected.bytes.length}:${projected.start}:${projected.end}`;
     if (key !== drawnKey) {
       gl.texImage2D(
         gl.TEXTURE_2D,
         0,
         gl.RGBA8,
-        width,
+        projected.bytes.length / 4,
         1,
         0,
         gl.RGBA,
@@ -496,12 +503,21 @@ export function attachWaveform(
   }
 
   function frameView(width: number): Projected {
-    const span = detail ? visibleSpan(current, editing ? EDIT_BEATS : DETAIL_BEATS, zoomBpm) : 1;
+    if (!detail) return wholeTrack(width);
+    const span = visibleSpan(current, editing ? EDIT_BEATS : DETAIL_BEATS, zoomBpm);
     const fraction = centreAt ?? (playAt < 0 ? 0 : playAt);
     // The detail needle stays at the centre. Before the start, and after
     // the end, that leaves an empty side instead of sliding the needle.
-    const origin = detail ? fraction - span / 2 : 0;
-    return projectWindow(parsed, width, origin, span);
+    return projectWindow(parsed, width, fraction - span / 2, span);
+  }
+
+  /** The overview slides over one picture of the whole track, a column for
+   * each pixel. Columns cut anew for every position would shimmer. */
+  function wholeTrack(width: number): Projected {
+    const { origin, span } = shownView;
+    const columns = Math.max(1, Math.round(width / span));
+    if (whole?.bytes.length !== columns * 4) whole = projectWindow(parsed, columns, 0, 1);
+    return { ...whole, origin, span, sampleAt: origin, sampleSpan: span };
   }
 
   function intoView(fraction: number): number {
@@ -549,6 +565,7 @@ export function attachWaveform(
       current = wave;
       parsed = readWaveform(wave.peaks);
       drawnKey = "";
+      whole = null;
       paint();
     },
     /** New cues for the same file: the picture stays, the marks move. */
@@ -570,6 +587,10 @@ export function attachWaveform(
     centre(fraction: number | null) {
       centreAt = fraction;
     },
+    /** The part of the track the overview shows from the next `head` on. It may reach past both ends. */
+    show(view: View) {
+      shownView = view;
+    },
     view(): View {
       return { origin: viewOrigin, span: viewSpan };
     },
@@ -588,7 +609,7 @@ export function attachWaveform(
       playAt = fraction;
       ghostAt = ghostFraction;
       firingAt = firingFraction;
-      if (detail) paint();
+      if (detail || shownView.origin !== viewOrigin || shownView.span !== viewSpan) paint();
       else mark();
     },
     drop() {

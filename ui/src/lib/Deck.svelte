@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount, untrack } from "svelte";
+  import { laneOf, type Timeline } from "./align";
   import type { CueMark, DeckLive, LoadedTrack } from "./api";
   import { drawnAt, follow, type Glide, type Motion } from "./motion";
   import StatusBox from "./StatusBox.svelte";
@@ -18,6 +19,8 @@
     live,
     against,
     strip,
+    timeline,
+    onmenu,
   }: {
     index: number;
     track: LoadedTrack | null;
@@ -25,6 +28,10 @@
     /** What this deck is mixed into. Null on the deck that leads. */
     against: { bpm: number | null; key: string | null } | null;
     strip: Strip;
+    /** Places the overviews of both decks on one time. */
+    timeline: Timeline;
+    /** Open the deck's menu. `at` is the frame under the pointer, if it is over a wave. */
+    onmenu: (event: MouseEvent, at: number | null) => void;
   } = $props();
 
   let overviewCanvas = $state<HTMLCanvasElement | null>(null);
@@ -105,6 +112,7 @@
       const firingFraction =
         track && firingFrame != null && span > 0 ? firingFrame / span : -1;
       detail?.centre(looking(span));
+      overview?.show(timeline.place(index, track ? laneOf(frame, span, rate, tempo) : null));
       overview?.head(fraction, ghostFraction, firingFraction);
       detail?.head(fraction, ghostFraction, firingFraction);
       handle = requestAnimationFrame(tick);
@@ -153,9 +161,10 @@
   let grab: Grab | null = null;
   let cursor = $state("");
   let overHead = $state(false);
+  let overTrack = $state(false);
   /** The overview moves the playhead, but only while the deck cannot be heard. */
   const seekable = $derived(live?.faderDown ?? false);
-  const overviewCursor = $derived(!live ? "" : overHead || seekable ? "pointer" : "not-allowed");
+  const overviewCursor = $derived(!live ? "" : overHead || (seekable && overTrack) ? "pointer" : "not-allowed");
 
   /** What the zoomed wave is centred on, or null for the playhead. A paused
    * deck looks at the open mark, and holds still while something is dragged. */
@@ -171,6 +180,25 @@
     return { x: event.clientX - box.left, y: event.clientY - box.top, width: box.width };
   }
 
+  /** The place in the track under `x` on the overview, or null beside the track. */
+  function trackAt(x: number, width: number): number | null {
+    const seen = overview?.view();
+    if (!seen || !(width > 0)) return null;
+    const at = seen.origin + (x / width) * seen.span;
+    return at >= 0 && at <= 1 ? at : null;
+  }
+
+  /** A right-click. The place in the track is taken when the menu opens, so
+   * it stays the one that was pointed at while the wave moves on. */
+  function menuOn(event: MouseEvent, wave: typeof overview) {
+    event.preventDefault();
+    event.stopPropagation();
+    const box = (event.currentTarget as HTMLElement).getBoundingClientRect();
+    const seen = wave?.view();
+    const at = seen && box.width > 0 ? seen.origin + ((event.clientX - box.left) / box.width) * seen.span : -1;
+    onmenu(event, length > 0 && at >= 0 && at <= 1 ? at * length : null);
+  }
+
   function waveDown(event: PointerEvent, zoomed: boolean) {
     const wave = zoomed ? detail : overview;
     if (event.button !== 0 || !wave || !strip.deck(index)) return;
@@ -181,7 +209,8 @@
       strip.open({ kind: "mark", deck: index, mark: { kind: hit.kind, slot: hit.slot } });
     }
     if (!zoomed) {
-      if (!hit && seekable && length > 0) strip.seek(index, (x / width) * length);
+      const to = trackAt(x, width);
+      if (!hit && seekable && length > 0 && to != null) strip.seek(index, to * length);
       return;
     }
     const from = target();
@@ -202,8 +231,9 @@
 
   function waveMove(event: PointerEvent, zoomed: boolean) {
     if (!zoomed) {
-      const { x, y } = offset(event);
+      const { x, y, width } = offset(event);
       overHead = overview?.markAt(x, y) != null;
+      overTrack = trackAt(x, width) != null;
       return;
     }
     if (!grab) {
@@ -257,7 +287,7 @@
   });
 </script>
 
-<section class="deck" class:drop-deck={dropHere} aria-label="Deck {index + 1}" data-deck={index}>
+<section class="deck" class:drop-deck={dropHere} aria-label="Deck {index + 1}" data-deck={index} oncontextmenu={(event) => menuOn(event, null)}>
   <div class="facts" class:coloured={!!view?.colour} style:--track-colour={view?.colour ?? undefined}>
     <div>
       <div class="title">{view ? view.title || "Untitled" : `Deck ${index + 1}`}</div>
@@ -312,6 +342,7 @@
         style:cursor={overviewCursor}
         onpointerdown={(event) => waveDown(event, false)}
         onpointermove={(event) => waveMove(event, false)}
+        oncontextmenu={(event) => menuOn(event, overview)}
       >
         <canvas bind:this={overviewCanvas}></canvas>
         <canvas class="marks" bind:this={overviewMarks}></canvas>
@@ -323,6 +354,7 @@
       style:cursor
       onpointerdown={(event) => waveDown(event, true)}
       onpointermove={(event) => waveMove(event, true)}
+      oncontextmenu={(event) => menuOn(event, detail)}
       onpointerup={waveUp}
       onpointercancel={waveUp}
     >

@@ -67,7 +67,14 @@ The left column stays small: title, artist, BPM, key, time, and pitch. Cues and 
 
 Zoom, search, and loading a track still need a way to happen from the laptop when a hand is not on the controller. Those are keyboard shortcuts and direct manipulation of the waveform and the list, not a copied mixer.
 
-A click on the overview, the left wave, moves the playhead there, but only while that channel's fader is down, so a stray click never cuts what the room hears. The host checks the fader itself and drops the seek otherwise. A fader at -46 dB or below counts as down. The crossfader does not count. A click on a cue's head still opens that mark.
+The two overviews, the left waves, share one time. A minute is as wide on both, at the tempo that is heard, and both playheads are at one place. A track that waits begins at the playhead of the one that plays, so the screen shows how the two arrangements fall together if it starts now. One that waits on a cue lines up from that cue. Once both play, the picture is the mix itself.
+
+- The playheads stand still at a tenth of the width, and the tracks move under them. What is still to come matters more than what has been played, so the played part leaves on the left.
+- The longer track sets the scale: from its start, all of it fits to the right of the playhead. So the rest of both tracks is always in view, and the scale does not change while a track plays.
+
+A click on the overview moves the playhead there, but only while that channel's fader is down, so a stray click never cuts what the room hears. The host checks the fader itself and drops the seek otherwise. A fader at -46 dB or below counts as down. The crossfader does not count. A click on a cue's head still opens that mark.
+
+A right-click on a deck opens a menu, so a deck can be worked when no controller is attached: play or pause, back to the main cue, move the playhead here, jump to a cue, and a loop. Nothing of it is drawn until it is asked for. "Move the playhead here" also works with the fader up as long as the deck is paused, because choosing it is not a stray click. The menu has no mixer.
 
 The look is in [style.md](style.md). It is modern, and it is not skeuomorphic. No fake platters, knobs, metal, or wood. A deck on screen is type and a waveform. The hardware already is the physical object.
 
@@ -235,7 +242,7 @@ The arm is a control. The controller can set it. The screen shows it as a mark o
 
 A view mode. Playback does not change when it is turned on.
 
-Both waveforms zoom out until each full track is visible, so the two arrangements can be compared. Cues, the grid, and both playheads stay drawn. The strips stay stacked; align mode does not replace the layout, it changes the zoom.
+The overviews already compare the arrangements ([Screen](#screen)). What this mode adds is the gesture on the grid. Both waveforms zoom out until each full track is visible. Cues, the grid, and both playheads stay drawn. The strips stay stacked; align mode does not replace the layout, it changes the zoom.
 
 "Align" means a gesture on one waveform shifts that track's beat-grid offset against the other, so downbeats line up. It writes the grid, the same way a grid nudge does. It does not slip the audio and it does not start a deck. Leaving the mode restores the previous zoom.
 

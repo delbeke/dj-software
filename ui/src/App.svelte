@@ -1,7 +1,10 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import { type AnalysisLive, DeckPlaying, loadDeck, loadTrack, readTrackView, watchDecks, type Control, type DeckLive, type DeskState, type LiveMessage, type LoadedTrack } from "./lib/api";
+  import { Timeline } from "./lib/align";
   import Deck from "./lib/Deck.svelte";
+  import { deckItems } from "./lib/deckMenu";
+  import ContextMenu, { type MenuItem } from "./lib/pane/ContextMenu.svelte";
   import type { Row } from "./lib/pane/model";
   import LibraryPane from "./lib/pane/LibraryPane.svelte";
   import { keepReading } from "./lib/retry";
@@ -63,12 +66,23 @@
 
   let desk = $state.raw<DeskState>({});
   let send: (message: Control) => void = () => {};
+  const timeline = new Timeline();
   const strip = new Strip(
     () => decks,
     () => live,
     () => desk,
     (message) => send(message),
   );
+
+  let menu = $state.raw<{ items: MenuItem[]; x: number; y: number } | null>(null);
+
+  function openDeckMenu(index: number, event: MouseEvent, at: number | null) {
+    const deck = strip.deck(index);
+    const items = deck
+      ? deckItems({ index, live: live[index], cues: deck.cues, hasGrid: deck.grid != null, at }, (message) => send(message))
+      : [];
+    menu = items.length ? { items, x: event.clientX, y: event.clientY } : null;
+  }
 
   /** Esc goes back to the general settings, unless something on top wants it. */
   function onKey(event: KeyboardEvent) {
@@ -213,8 +227,8 @@
 <svelte:window onkeydown={onKey} />
 
 <div class="app">
-  <Deck index={0} track={decks[0]} live={live[0]?.trackId === decks[0]?.view.id ? live[0] : null} against={leader === 0 ? null : lead} {strip} />
-  <Deck index={1} track={decks[1]} live={live[1]?.trackId === decks[1]?.view.id ? live[1] : null} against={leader === 1 ? null : lead} {strip} />
+  <Deck index={0} track={decks[0]} live={live[0]?.trackId === decks[0]?.view.id ? live[0] : null} against={leader === 0 ? null : lead} {strip} {timeline} onmenu={(event, at) => openDeckMenu(0, event, at)} />
+  <Deck index={1} track={decks[1]} live={live[1]?.trackId === decks[1]?.view.id ? live[1] : null} against={leader === 1 ? null : lead} {strip} {timeline} onmenu={(event, at) => openDeckMenu(1, event, at)} />
   <SettingsStrip {strip} />
   <LibraryPane
     bind:this={pane}
@@ -225,6 +239,9 @@
     onload={(deck, row) => void assign(deck, row)}
     onconnection={(up) => (hostDown = !up)}
   />
+  {#if menu}
+    <ContextMenu items={menu.items} x={menu.x} y={menu.y} onclose={() => (menu = null)} />
+  {/if}
   {#if hostDown || notice}
     <div class="banner" role="status">
       {hostDown ? "The host is not running. Start it with dj-host screen." : notice}

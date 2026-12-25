@@ -24,6 +24,9 @@ const QUIET: Duration = Duration::from_millis(300);
 /// The slowest and fastest grid a hand can set.
 const BPM: std::ops::RangeInclusive<f64> = 20.0..=400.0;
 
+/// The shortest and longest loop the screen can ask for.
+const LOOP_BEATS: std::ops::RangeInclusive<f64> = 0.0625..=64.0;
+
 /// The file on a deck, for the write-back.
 pub(crate) struct OnDeck {
     pub(crate) track: i64,
@@ -91,12 +94,38 @@ impl Desk {
             Control::Crossfader { on } => self.send(0, Command::SetCrossfaderOn(on)),
             Control::AutoGain { on } => self.send(0, Command::SetAutoGainOn(on)),
             Control::LoadLock { on } => self.stage.set_load_lock(on),
+            Control::Play { deck, track_id, on } => {
+                let command = if on { Command::Play } else { Command::Pause };
+                self.send_held(deck, track_id, command);
+            }
+            Control::ReturnToCue { deck, track_id } => {
+                self.send_held(deck, track_id, Command::ReturnToCue);
+            }
+            Control::JumpCue {
+                deck,
+                track_id,
+                mark,
+            } => self.send_held(deck, track_id, Command::JumpCue(slot_of(mark))),
+            Control::BeatLoop {
+                deck,
+                track_id,
+                beats,
+            } => match beats {
+                Some(beats) if LOOP_BEATS.contains(&beats) => {
+                    self.send_held(deck, track_id, Command::BeatLoop(beats));
+                }
+                Some(_) => {}
+                None => self.send_held(deck, track_id, Command::ClearLoop),
+            },
             Control::Seek {
                 deck,
                 track_id,
                 frame,
+                chosen,
             } => {
-                if frame.is_finite() && self.holds(deck, track_id) && self.stage.fader_down(deck) {
+                let silent = self.holds(deck, track_id)
+                    && (self.stage.fader_down(deck) || (chosen && !self.stage.playing(deck)));
+                if frame.is_finite() && silent {
                     self.send(deck, Command::SeekFrames(frame));
                 }
             }
@@ -255,6 +284,13 @@ impl Desk {
         self.stage.track(deck as usize) == track
     }
 
+    /// Dropped when the deck has moved on to another track.
+    fn send_held(&self, deck: u8, track: i64, command: Command) {
+        if self.holds(deck, track) {
+            self.send(deck, command);
+        }
+    }
+
     fn send(&self, deck: u8, command: Command) {
         if let Ok(mut producer) = self.producer.lock() {
             let _ = producer.push(Directed { deck, command });
@@ -353,5 +389,8 @@ mod tests {
         assert!(read(r#"{"do":"stopGlide","deck":1}"#).is_ok());
         assert!(read(r#"{"do":"stopGlide","dek":1}"#).is_err());
         assert!(read(r#"{"do":"play","deck":1}"#).is_err());
+        assert!(read(r#"{"do":"play","deck":1,"trackId":7,"on":true}"#).is_ok());
+        assert!(read(r#"{"do":"beatLoop","deck":1,"trackId":7,"beats":null}"#).is_ok());
+        assert!(read(r#"{"do":"seek","deck":1,"trackId":7,"frame":3.5}"#).is_ok());
     }
 }
