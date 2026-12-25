@@ -552,7 +552,7 @@ fn load_deck(library: &Mutex<Library>, gate: &Gate, request: &str, body: &[u8]) 
         deck,
         Prepared {
             track_id: asked.track_id,
-            audio,
+            audio: Some(audio),
             grid: looked.grid,
             gain: crate::gain::auto_gain(looked.loudness, gate.loudness),
             measured: looked.loudness.is_some(),
@@ -790,7 +790,7 @@ fn prepare(
     Ok((
         Prepared {
             track_id,
-            audio,
+            audio: Some(audio),
             grid: looked.grid,
             gain: 1.0,
             measured: true,

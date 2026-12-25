@@ -169,7 +169,8 @@ pub enum Command {
     /// cover. Used while a silent seek is held, so the wheel can keep turning
     /// through the track without playing the audio. Further ticks add.
     Scan(f64),
-    /// Mixer crossfader. `0` is deck 0, `1` is deck 1. The deck index is ignored.
+    /// Mixer crossfader. `0` is deck 0, `1` is deck 1. A move glides, so it does
+    /// not click. The deck index is ignored.
     SetCrossfader(f32),
     /// Off holds both decks at the level of a centred crossfader, wherever the
     /// hardware is. Its position is still followed, so on again is where the
@@ -196,7 +197,8 @@ pub enum Command {
     /// Headphone cue mix. `0` is channel cues only, `1` is the gated master only.
     /// The deck index is ignored.
     SetCueMix(f32),
-    /// Channel fader. `0` is silence, `1` is unity. Above 1 is still allowed.
+    /// Channel fader. `0` is silence, `1` is unity. Above 1 is still allowed. A move
+    /// glides, so it does not click.
     SetGain(f32),
     /// The TRIM knob: a gain before the channel fader and the headphone cue.
     /// `1` is unity. A value that is not a number is ignored, and negative

@@ -1,55 +1,12 @@
 //! The callback must not touch the heap. This binary counts every allocation
 //! made on the test thread while commands are applied and buffers rendered.
 
-use std::alloc::{GlobalAlloc, Layout, System};
-use std::cell::Cell;
+mod heap;
+
 use std::f64::consts::PI;
 
 use dj_engine::{Audio, BeatGrid, Command, CueSlot, Engine, EqBand, FxTarget};
-
-struct Counting;
-
-thread_local! {
-    static COUNTING: Cell<bool> = const { Cell::new(false) };
-    static ALLOCATIONS: Cell<usize> = const { Cell::new(0) };
-}
-
-unsafe impl GlobalAlloc for Counting {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        note_allocation();
-        unsafe { System.alloc(layout) }
-    }
-
-    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        note_allocation();
-        unsafe { System.dealloc(ptr, layout) }
-    }
-
-    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-        note_allocation();
-        unsafe { System.realloc(ptr, layout, new_size) }
-    }
-}
-
-fn note_allocation() {
-    // `try_with` because the allocator also runs while thread locals are torn down.
-    let _ = COUNTING.try_with(|counting| {
-        if counting.get() {
-            let _ = ALLOCATIONS.try_with(|count| count.set(count.get() + 1));
-        }
-    });
-}
-
-#[global_allocator]
-static GLOBAL: Counting = Counting;
-
-fn counted(work: impl FnOnce()) -> usize {
-    ALLOCATIONS.with(|count| count.set(0));
-    COUNTING.with(|counting| counting.set(true));
-    work();
-    COUNTING.with(|counting| counting.set(false));
-    ALLOCATIONS.with(Cell::get)
-}
+use heap::counted;
 
 fn tone(frequency: f64, sample_rate: u32, frames: u32) -> Audio {
     let frames = (0..frames)
@@ -99,6 +56,7 @@ fn commands_and_rendering_do_not_allocate() {
         engine.apply(1, Command::JumpCue(CueSlot::Hot(0)));
         engine.apply(1, Command::BeatJump(4.0));
         engine.apply(0, Command::SetCrossfader(0.3));
+        engine.apply(0, Command::SetGain(0.8));
         engine.apply(0, Command::SetCrossfaderOn(false));
         engine.apply(0, Command::SetEq(EqBand::Low, 0.0));
         engine.apply(0, Command::SetEq(EqBand::Mid, 2.0));
@@ -134,6 +92,9 @@ fn commands_and_rendering_do_not_allocate() {
         engine.apply(0, Command::SetFxBeats(16.0));
         engine.apply(0, Command::SetFx(false));
         engine.process(&mut buffer);
+        engine.apply(1, Command::LoopRollRelease);
+        engine.apply(1, Command::LoopRoll(0.5));
+        engine.apply(1, Command::SeekFrames(30_000.0));
         engine.apply(1, Command::LoopRollRelease);
         engine.apply(1, Command::BeatLoop(4.0));
         engine.apply(1, Command::LoopHalve);

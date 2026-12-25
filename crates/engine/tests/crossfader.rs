@@ -1,4 +1,4 @@
-//! The crossfader switched out of the mix and back in.
+//! The crossfader switched out of the mix and back in, and faders that move.
 
 use std::f64::consts::TAU;
 
@@ -73,5 +73,41 @@ fn the_switch_does_not_click() {
             .map(|pair| (pair[1] - pair[0]).abs())
             .fold(0.0, f32::max);
         assert!(steepest < allowed, "{on}: {steepest}");
+    }
+}
+
+#[test]
+fn a_fader_that_moves_does_not_click() {
+    // The steepest a full-level tone gets, with a little room for the glide.
+    let allowed = 0.5 * (TAU * HZ / f64::from(RATE)) as f32 * 1.2;
+    let moves: [&[Command]; 3] = [
+        &[Command::SetGain(0.0), Command::SetGain(1.0)],
+        &[Command::SetCrossfader(1.0), Command::SetCrossfader(0.0)],
+        // A hand that goes on before the glide is done.
+        &[Command::SetGain(0.9), Command::SetCrossfader(0.6), Command::SetGain(0.7)],
+    ];
+    for commands in moves {
+        let mut engine = playing();
+        // Half-way up a wave, where a hard change would be a step.
+        let mut heard = run(&mut engine, 60);
+        for (index, command) in commands.iter().enumerate() {
+            engine.apply(0, *command);
+            heard.extend(run(&mut engine, if commands.len() > 2 { 256 } else { 4_860 + index }));
+        }
+        let steepest = heard
+            .windows(2)
+            .map(|pair| (pair[1] - pair[0]).abs())
+            .fold(0.0, f32::max);
+        assert!(steepest < allowed, "{commands:?}: {steepest}");
+    }
+}
+
+#[test]
+fn a_closed_fader_is_silent_after_the_glide() {
+    for command in [Command::SetGain(0.0), Command::SetCrossfader(1.0)] {
+        let mut engine = playing();
+        engine.apply(0, command);
+        run(&mut engine, RATE as usize / 100);
+        assert!(peak(&run(&mut engine, 4_800)) < 1e-4, "{command:?}");
     }
 }
