@@ -6,7 +6,7 @@
 
 use std::str::FromStr;
 
-use dj_engine::{Command, CueSlot, EqBand, FxTarget};
+use dj_protocol::{Command, CueSlot, EqBand, FxTarget};
 use serde::Deserialize;
 
 use crate::knob::{eq_gain, eq_position, filter_position, trim_gain, trim_position};
@@ -2298,7 +2298,7 @@ range = 0.08
         let mut session = flx4();
         let mut deck = Deck::new();
         deck.load(Audio::from_frames(48_000, vec![[0.1, 0.1]; 48_000 * 30]));
-        deck.set_grid(Some(dj_engine::BeatGrid {
+        deck.set_grid(Some(dj_protocol::BeatGrid {
             bpm: 120.0,
             origin: 0.0,
         }));

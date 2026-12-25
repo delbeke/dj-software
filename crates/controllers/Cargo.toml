@@ -7,6 +7,10 @@ publish.workspace = true
 description = "MIDI mappings. The engine never sees a controller name."
 
 [dependencies]
-dj-engine.workspace = true
+dj-protocol.workspace = true
 serde = { version = "1", features = ["derive"] }
 toml.workspace = true
+
+# The mapping tests drive a real deck.
+[dev-dependencies]
+dj-engine.workspace = true

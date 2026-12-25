@@ -8,7 +8,7 @@
 //! another track starts over.
 //!
 //! The watch runs on the thread that publishes deck state, not on the audio
-//! callback. It reads the atomics the callback already publishes.
+//! callback. It reads the snapshot the callback already publishes.
 
 /// Below this, the channel is closed. About −20 dB on the fader times the
 /// crossfader curve.

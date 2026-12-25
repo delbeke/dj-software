@@ -29,6 +29,7 @@ use crate::booth::{Output as DeckOutput, Prepared, Stage};
 use crate::handover::LoadTicket;
 use crate::config::{config_path, Config};
 use crate::desk::{Desk, OnDeck};
+use crate::snapshot::DeckCues;
 use crate::library::{database_path, engine_grid, memory_frames, pad_of};
 use crate::output::Directed;
 use crate::played::{crossfader_gain, DeckSample, PlayWatch};
@@ -194,12 +195,11 @@ pub fn serve(options: &ScreenOptions) -> Result<(), HostError> {
     }
     stop.store(true, Ordering::Release);
     drop(plug);
-    let mirrors = decks.cues().clone();
     let xruns = decks.errors();
     drop(decks);
     let _ = publishing.join();
     batch.shutdown();
-    remember(&mirrors, &desk.loaded, &options.db);
+    remember([0, 1].map(|deck| stage.held(deck)), &desk.loaded, &options.db);
     // Leave the catalogue whole in its file, so copying the file alone is a
     // complete backup once the host has stopped.
     if let Ok(library) = library.lock() {
@@ -414,7 +414,7 @@ fn publish_loop(
             desk.hear(text);
         }
         desk.store(false);
-        let mut live = serde_json::to_value(stage.snapshot()).unwrap_or_default();
+        let mut live = serde_json::to_value(stage.live()).unwrap_or_default();
         if let Some(object) = live.as_object_mut() {
             object.insert("catalogue".into(), crate::pane::catalogue_revision().into());
             object.insert(
@@ -564,25 +564,22 @@ fn load_deck(library: &Mutex<Library>, gate: &Gate, request: &str, body: &[u8]) 
     );
     let started = Instant::now();
     loop {
-        if gate.stage.track(deck) == asked.track_id {
-            let revision = gate.stage.revision();
-            if gate.stage.track(deck) == asked.track_id {
-                if let Ok(mut loaded) = gate.desk.loaded.lock() {
-                    loaded[deck] = Some(OnDeck {
-                        track: asked.track_id,
-                        path,
-                        auto_cue,
-                    });
-                }
-                let body = serde_json::json!({
-                    "deck": deck,
-                    "trackId": asked.track_id,
-                    "revision": revision,
-                })
-                .to_string()
-                .into_bytes();
-                return cors(Reply::json(200, "OK", body, None), origin);
+        if let Some(revision) = gate.stage.landed(deck, asked.track_id) {
+            if let Ok(mut loaded) = gate.desk.loaded.lock() {
+                loaded[deck] = Some(OnDeck {
+                    track: asked.track_id,
+                    path,
+                    auto_cue,
+                });
             }
+            let body = serde_json::json!({
+                "deck": deck,
+                "trackId": asked.track_id,
+                "revision": revision,
+            })
+            .to_string()
+            .into_bytes();
+            return cors(Reply::json(200, "OK", body, None), origin);
         }
         // Asked after the deck, because a load that was replaced can still have
         // made it onto the deck, and then its cues have to be written back.
@@ -843,23 +840,24 @@ fn controller_map() -> Option<dj_controllers::Map> {
     }
 }
 
+/// Write back what the decks `held` when the sound stopped.
 fn remember(
-    cues: &[Arc<crate::library::CueMirror>; 2],
+    held: [Option<(i64, DeckCues)>; 2],
     loaded: &Mutex<[Option<OnDeck>; 2]>,
     db: &Path,
 ) {
     let Ok(loaded) = loaded.lock() else {
         return;
     };
-    for (index, mirror) in cues.iter().enumerate() {
-        let Some(on_deck) = loaded[index].as_ref() else {
+    for (held, on_deck) in held.into_iter().zip(loaded.iter()) {
+        let (Some((track, mut cues)), Some(on_deck)) = (held, on_deck) else {
             continue;
         };
-        let Some(mut stored) = mirror.load() else {
-            continue;
-        };
-        on_deck.drop_auto_cue(&mut stored);
-        crate::library::remember(&stored, db, &on_deck.path);
+        // A load that was still being answered is not in this list yet.
+        if track == on_deck.track {
+            on_deck.drop_auto_cue(&mut cues);
+            crate::library::remember(&cues, db, &on_deck.path);
+        }
     }
 }
 
@@ -1559,8 +1557,6 @@ mod tests {
     fn an_untouched_auto_cue_is_not_written_back_and_a_moved_one_is() {
         use dj_engine::{CueSlot, Deck};
 
-        use crate::library::CueMirror;
-
         let dir = std::env::temp_dir().join(format!("dj-auto-keep-{}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
         let file = dir.join("intro.wav");
@@ -1583,13 +1579,10 @@ mod tests {
                 )
                 .unwrap()
         };
-        let main = |deck_main: f64| {
+        let main = |deck_main: f64, track: i64| {
             let mut deck = Deck::new();
             deck.load(dj_engine::Audio::from_frames(48_000, vec![[0.0, 0.0]; 64]));
             deck.restore_cue(CueSlot::Main, deck_main);
-            let mirror = Arc::new(CueMirror::new());
-            mirror.publish(&deck);
-            let mirrors = [mirror, Arc::new(CueMirror::new())];
             let loaded = Mutex::new([
                 Some(OnDeck {
                     track: id,
@@ -1598,15 +1591,16 @@ mod tests {
                 }),
                 None,
             ]);
-            remember(&mirrors, &loaded, &db);
+            remember([Some((track, DeckCues::of(&deck))), None], &loaded, &db);
             let library = Library::open(&db).unwrap();
             let cues = library.cues(id).unwrap();
             cues.iter()
                 .find(|cue| cue.kind == CueKind::Main)
                 .map(|cue| cue.position_frame)
         };
-        assert_eq!(main(12.0), None, "the auto cue stays a guess");
-        assert_eq!(main(20.0), Some(20.0), "a cue the DJ set is kept");
+        assert_eq!(main(12.0, id), None, "the auto cue stays a guess");
+        assert_eq!(main(30.0, id + 1), None, "the cues of another track");
+        assert_eq!(main(20.0, id), Some(20.0), "a cue the DJ set is kept");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -2281,7 +2275,6 @@ mod tests {
         };
 
         let stage = Stage::new();
-        stage.set_output_rate(48_000);
         let mut engine = Engine::new(48_000);
         let (producer, mut consumer) = RingBuffer::<Directed>::new(32);
         let producer = Arc::new(Mutex::new(producer));

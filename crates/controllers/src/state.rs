@@ -2,11 +2,11 @@
 //!
 //! A button that toggles needs to know the current value, a knob needs it for
 //! soft takeover, and a light shows it. The host publishes these from the
-//! callback into atomics; a test can answer from a plain struct. Every method
+//! callback as one snapshot; a test can answer from a plain struct. Every method
 //! has the engine's starting value as its default, so a fake only writes what
 //! it cares about.
 
-use dj_engine::{EqBand, SyncMode};
+use dj_protocol::{EqBand, SyncMode};
 
 pub trait State {
     fn playing(&self, _deck: u8) -> bool {

@@ -5,9 +5,9 @@
 //! already plays is left alone. The master says which deck leads the mix. It
 //! does not decide who adapts.
 
-use crate::command::Command;
+use dj_protocol::{BeatGrid, Command, SyncMode};
 use crate::engine::Engine;
-use crate::grid::{beat_period, octave_ratio, phase_error, wrap_phase, BeatGrid, Playhead};
+use crate::grid::{beat_period, octave_ratio, phase_error, wrap_phase, Playhead};
 
 /// Largest speed change sync will apply while already locked, as a fraction.
 const MAX_BEND: f64 = 0.03;
@@ -27,18 +27,6 @@ const ON_THE_BEAT: f64 = 0.002;
 /// about 2 dB, and a little more so a closed fader cannot win.
 const LOUDER: f32 = 1.25;
 const LOUDER_FLOOR: f32 = 0.02;
-
-/// What sync keeps together. One state for all decks.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum SyncMode {
-    /// The decks run free.
-    Off,
-    /// The tempos move together. The beats are where the DJ put them.
-    Semi,
-    /// The tempos move together and the beats stay aligned.
-    #[default]
-    On,
-}
 
 /// Sync and master state of the engine. Sized up front, so nothing allocates.
 #[derive(Debug)]
@@ -322,7 +310,7 @@ impl Engine {
     /// Where a cue jump lands, so that a playing deck stays on the beat. A
     /// late press waits for its own beat first, and `wait` is how many frames.
     pub(crate) fn in_phase(&self, deck: usize, target: f64, wait: f64) -> f64 {
-        let on = self.sync.mode == SyncMode::On && self.quantize.use_master_phase;
+        let on = self.sync.mode == SyncMode::On && self.quantize.master_phase;
         if !on || !self.decks[deck].is_playing() {
             return target;
         }

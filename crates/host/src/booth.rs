@@ -5,11 +5,11 @@
 //! [`Stage::offer`] hands over. When loads overlap, the newest wins; see
 //! [`crate::handover`]. The callback takes the file at the start of a buffer
 //! and reads the chunks already published. The box the file came in carries the previous
-//! file back, so the callback neither allocates nor frees. Position
-//! and speed leave the callback as atomics. A later thread sends them to the
-//! window.
+//! file back, so the callback neither allocates nor frees. What
+//! the decks hold leaves the callback as one [`Snapshot`] per buffer. A later
+//! thread sends it to the window.
 
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicPtr, AtomicU32, AtomicU64, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicPtr, AtomicU64, Ordering};
 use std::sync::mpsc::{sync_channel, Receiver, SyncSender};
 use std::sync::Arc;
 use std::thread::JoinHandle;
@@ -17,23 +17,18 @@ use std::time::Duration;
 
 use cpal::traits::{DeviceTrait, StreamTrait};
 use cpal::StreamConfig;
-use dj_engine::{
-    Audio, BeatGrid, CueSlot, Division, Engine, Pad, Quantize, SyncMode, HOT_CUES,
-    MEMORY_CUES,
-};
-use dj_protocol::{CuePoint, DeckState, GainState, GridPoint, LiveState};
+use dj_engine::{Audio, BeatGrid, CueSlot, Engine, Pad, HOT_CUES, MEMORY_CUES};
+use dj_protocol::{CuePoint, DeckState, GainState, LiveState};
 use rtrb::Consumer;
 
 use crate::handover::{Handover, LoadTicket};
-use crate::library::CueMirror;
 use crate::output::{render_engine, Directed};
 use crate::panel::Panel;
+use crate::snapshot::{DeckCues, DeckShot, Snapshot, DECKS};
 use crate::{f32_config, find_device, HostError};
 use dj_controllers::State;
 
-const DECKS: usize = 2;
 const RETIRED: usize = 8;
-const NO_MASTER: u8 = u8::MAX;
 
 /// A file ready for one deck. Built off the audio thread.
 pub struct Prepared {
@@ -54,81 +49,34 @@ pub struct Prepared {
 /// Shared with the callback. Every field is an atomic or a pointer the
 /// callback only swaps.
 pub struct Stage {
-    output_rate: AtomicU32,
     pending: [Handover<Prepared>; DECKS],
     /// Loads the callback is done with, each with the file it replaced.
     retired: [AtomicPtr<Prepared>; RETIRED],
     retired_at: AtomicU64,
-    track: [AtomicI64; DECKS],
-    revision: AtomicU64,
-    position: [AtomicU64; DECKS],
-    speed: [AtomicU64; DECKS],
-    duration: [AtomicU64; DECKS],
-    rate: [AtomicU32; DECKS],
-    loop_on: [AtomicU8; DECKS],
-    loop_start: [AtomicU64; DECKS],
-    loop_end: [AtomicU64; DECKS],
-    loop_in_on: [AtomicU8; DECKS],
-    loop_in: [AtomicU64; DECKS],
-    slip_on: [AtomicU8; DECKS],
-    slip_position: [AtomicU64; DECKS],
-    firing_on: [AtomicU8; DECKS],
-    firing_cue: [AtomicU64; DECKS],
-    /// BPM and origin of each deck's grid. A BPM of 0 is no grid.
-    grid: [[AtomicU64; 2]; DECKS],
-    /// The auto gain heard on each deck, and whether it was measured.
-    auto_gain: [AtomicU64; DECKS],
+    /// What the callback last put on each deck, -1 for nothing, and how often
+    /// it did. Only the callback uses these. Others read the snapshot, where
+    /// a track comes with its own cues and position.
+    installed: [AtomicI64; DECKS],
     measured: [AtomicBool; DECKS],
-    /// Bit 0 is key lock, bit 1 a glide.
-    flags: [AtomicU8; DECKS],
-    /// The deck that leads the mix. [`NO_MASTER`] until one plays.
-    master: AtomicU8,
-    quantize: AtomicU32,
+    installs: AtomicU64,
     /// A deck that plays refuses another track.
     load_lock: AtomicBool,
-    /// What the controller reads back, and the browse and load counts it writes.
+    /// The newest snapshot, and what the controller tells the screen.
     panel: Arc<Panel>,
-    /// The cues each deck holds now, for the screen. The write-back has its
-    /// own mirrors on [`Output`].
-    cues: [CueMirror; DECKS],
 }
 
 impl Stage {
     pub fn new() -> Arc<Self> {
         Arc::new(Self {
-            output_rate: AtomicU32::new(48_000),
             pending: std::array::from_fn(|_| Handover::new()),
             retired: std::array::from_fn(|_| AtomicPtr::new(std::ptr::null_mut())),
             retired_at: AtomicU64::new(0),
-            track: std::array::from_fn(|_| AtomicI64::new(-1)),
-            revision: AtomicU64::new(0),
-            position: std::array::from_fn(|_| AtomicU64::new(0)),
-            speed: std::array::from_fn(|_| AtomicU64::new(0)),
-            duration: std::array::from_fn(|_| AtomicU64::new(0)),
-            rate: std::array::from_fn(|_| AtomicU32::new(0)),
-            loop_on: std::array::from_fn(|_| AtomicU8::new(0)),
-            loop_start: std::array::from_fn(|_| AtomicU64::new(0)),
-            loop_end: std::array::from_fn(|_| AtomicU64::new(0)),
-            loop_in_on: std::array::from_fn(|_| AtomicU8::new(0)),
-            loop_in: std::array::from_fn(|_| AtomicU64::new(0)),
-            slip_on: std::array::from_fn(|_| AtomicU8::new(0)),
-            slip_position: std::array::from_fn(|_| AtomicU64::new(0)),
-            firing_on: std::array::from_fn(|_| AtomicU8::new(0)),
-            firing_cue: std::array::from_fn(|_| AtomicU64::new(0)),
-            grid: std::array::from_fn(|_| std::array::from_fn(|_| AtomicU64::new(0))),
-            auto_gain: std::array::from_fn(|_| AtomicU64::new(1f64.to_bits())),
+            installed: std::array::from_fn(|_| AtomicI64::new(-1)),
             measured: std::array::from_fn(|_| AtomicBool::new(false)),
-            flags: std::array::from_fn(|_| AtomicU8::new(0)),
-            master: AtomicU8::new(NO_MASTER),
-            quantize: AtomicU32::new(pack_quantize(Quantize::default())),
+            installs: AtomicU64::new(0),
             load_lock: AtomicBool::new(true),
-            panel: Arc::new(Panel::default()),
-            cues: std::array::from_fn(|_| CueMirror::new()),
+            panel: Arc::new(Panel::new(&Engine::new(48_000))),
         })
-    }
-
-    pub fn set_output_rate(&self, rate: u32) {
-        self.output_rate.store(rate.max(1), Ordering::Relaxed);
     }
 
     /// The next load on `deck`. It replaces one that is still being opened or
@@ -145,15 +93,17 @@ impl Stage {
         }
     }
 
+    /// The track on `deck`, or -1.
     pub fn track(&self, deck: usize) -> i64 {
-        self.track
-            .get(deck)
-            .map(|id| id.load(Ordering::Acquire))
+        self.panel
+            .look(|shot| shot.deck(deck)?.track)
             .unwrap_or(-1)
     }
 
-    pub fn revision(&self) -> u64 {
-        self.revision.load(Ordering::Acquire)
+    /// The count of loads, once `track` is on `deck`.
+    pub fn landed(&self, deck: usize, track: i64) -> Option<u64> {
+        self.panel
+            .look(|shot| (shot.deck(deck)?.track == Some(track)).then_some(shot.revision))
     }
 
     /// Put a file that waits on its deck. Called at the start of the buffer.
@@ -194,145 +144,57 @@ impl Stage {
             engine.set_auto_gain(index, load.gain);
             self.measured[index].store(load.measured, Ordering::Relaxed);
             engine.loaded(index);
-            self.track[index].store(load.track_id, Ordering::Release);
-            self.revision.fetch_add(1, Ordering::Release);
+            self.installed[index].store(load.track_id, Ordering::Relaxed);
+            self.installs.fetch_add(1, Ordering::Relaxed);
             self.retire(load);
         }
     }
 
     pub fn publish(&self, engine: &Engine) {
-        let output_rate = self.output_rate.load(Ordering::Relaxed);
-        let firing = engine.firing_cue();
-        self.panel.publish(engine);
-        let master = engine.master().and_then(|deck| u8::try_from(deck).ok());
-        self.master
-            .store(master.unwrap_or(NO_MASTER), Ordering::Relaxed);
-        if let Some(deck) = engine.deck(0) {
-            self.quantize
-                .store(pack_quantize(deck.quantize()), Ordering::Relaxed);
+        let mut shot = Snapshot::of(engine);
+        shot.revision = self.installs.load(Ordering::Relaxed);
+        for (index, deck) in shot.decks.iter_mut().enumerate() {
+            if let Some(deck) = deck {
+                let track = self.installed[index].load(Ordering::Relaxed);
+                deck.track = (track >= 0).then_some(track);
+                deck.measured = self.measured[index].load(Ordering::Relaxed);
+            }
         }
-        for index in 0..DECKS {
-            let Some(deck) = engine.deck(index) else {
-                continue;
-            };
-            let speed = if deck.is_playing() {
-                deck.playback_step(output_rate) * f64::from(output_rate)
-            } else {
-                0.0
-            };
-            self.position[index].store(deck.position_frames().to_bits(), Ordering::Relaxed);
-            self.speed[index].store(speed.to_bits(), Ordering::Relaxed);
-            self.duration[index].store(deck.duration_frames().to_bits(), Ordering::Relaxed);
-            self.rate[index].store(deck.sample_rate().unwrap_or(0), Ordering::Relaxed);
-            if let Some((start, end)) = deck.loop_region() {
-                self.loop_on[index].store(1, Ordering::Relaxed);
-                self.loop_start[index].store(start.to_bits(), Ordering::Relaxed);
-                self.loop_end[index].store(end.to_bits(), Ordering::Relaxed);
-            } else {
-                self.loop_on[index].store(0, Ordering::Relaxed);
-            }
-            if let Some(start) = deck.pending_loop_in() {
-                self.loop_in_on[index].store(1, Ordering::Relaxed);
-                self.loop_in[index].store(start.to_bits(), Ordering::Relaxed);
-            } else {
-                self.loop_in_on[index].store(0, Ordering::Relaxed);
-            }
-            if let Some(slip) = deck.slip_position() {
-                self.slip_on[index].store(1, Ordering::Relaxed);
-                self.slip_position[index].store(slip.to_bits(), Ordering::Relaxed);
-            } else {
-                self.slip_on[index].store(0, Ordering::Relaxed);
-            }
-            match firing {
-                Some((deck_index, frame)) if deck_index == index => {
-                    self.firing_on[index].store(1, Ordering::Relaxed);
-                    self.firing_cue[index].store(frame.to_bits(), Ordering::Relaxed);
-                }
-                _ => self.firing_on[index].store(0, Ordering::Relaxed),
-            }
-            let (bpm, origin) = deck.grid().map_or((0.0, 0.0), |grid| (grid.bpm, grid.origin));
-            self.grid[index][0].store(bpm.to_bits(), Ordering::Relaxed);
-            self.grid[index][1].store(origin.to_bits(), Ordering::Relaxed);
-            let gain = f64::from(engine.auto_gain(index));
-            self.auto_gain[index].store(gain.to_bits(), Ordering::Relaxed);
-            let flags = u8::from(deck.key_lock())
-                | (u8::from(deck.is_gliding()) << 1);
-            self.flags[index].store(flags, Ordering::Relaxed);
-            self.cues[index].publish(deck);
-        }
+        self.panel.publish(shot);
     }
 
-    pub fn snapshot(&self) -> LiveState {
-        let mut decks = Vec::with_capacity(DECKS);
-        for index in 0..DECKS {
-            let id = self.track[index].load(Ordering::Acquire);
-            let looped = self.loop_on[index].load(Ordering::Relaxed) == 1;
-            let slipping = self.slip_on[index].load(Ordering::Relaxed) == 1;
-            let flags = self.flags[index].load(Ordering::Relaxed);
-            let bpm = f64::from_bits(self.grid[index][0].load(Ordering::Relaxed));
-            decks.push(DeckState {
-                track_id: (id >= 0).then_some(id),
-                position: f64::from_bits(self.position[index].load(Ordering::Relaxed)),
-                speed: f64::from_bits(self.speed[index].load(Ordering::Relaxed)),
-                playing: self.playing(index as u8),
-                sample_rate: self.rate[index].load(Ordering::Relaxed),
-                duration: f64::from_bits(self.duration[index].load(Ordering::Relaxed)),
-                tempo: State::tempo(&*self.panel, index as u8),
-                loop_start: looped
-                    .then(|| f64::from_bits(self.loop_start[index].load(Ordering::Relaxed))),
-                loop_end: looped
-                    .then(|| f64::from_bits(self.loop_end[index].load(Ordering::Relaxed))),
-                loop_in: (self.loop_in_on[index].load(Ordering::Relaxed) == 1)
-                    .then(|| f64::from_bits(self.loop_in[index].load(Ordering::Relaxed))),
-                slip_position: slipping
-                    .then(|| f64::from_bits(self.slip_position[index].load(Ordering::Relaxed))),
-                firing_cue: (self.firing_on[index].load(Ordering::Relaxed) == 1)
-                    .then(|| f64::from_bits(self.firing_cue[index].load(Ordering::Relaxed))),
-                cues: if id >= 0 {
-                    cue_points(&self.cues[index])
-                } else {
-                    Vec::new()
-                },
-                grid: (bpm > 0.0).then(|| GridPoint {
-                    bpm,
-                    origin: f64::from_bits(self.grid[index][1].load(Ordering::Relaxed)),
-                }),
-                key_lock: flags & 1 != 0,
-                gliding: flags & 2 != 0,
-                fader: self.panel.tempo_fader(index as u8),
-                fader_down: self.fader_down(index as u8),
-                gain: GainState {
-                    auto: decibels(f64::from_bits(self.auto_gain[index].load(Ordering::Relaxed))),
-                    trim: decibels(State::trim(&*self.panel, index as u8)),
-                    measured: self.measured[index].load(Ordering::Relaxed),
-                },
-            });
-        }
+    /// The message for the screen.
+    pub fn live(&self) -> LiveState {
+        let shot = self.panel.look(|shot| *shot);
         LiveState {
-            revision: self.revision(),
-            decks,
+            revision: shot.revision,
+            decks: shot
+                .decks
+                .iter()
+                .flatten()
+                .enumerate()
+                .map(|(index, deck)| deck_state(deck, self.panel.tempo_fader(index as u8)))
+                .collect(),
             browse: self.panel.browsed(),
             browse_presses: self.panel.browse_presses(),
             loads: self.panel.loads(),
-            master: Some(self.master.load(Ordering::Relaxed)).filter(|deck| *deck != NO_MASTER),
-            sync: match State::sync(&*self.panel) {
-                SyncMode::Off => "off",
-                SyncMode::Semi => "semi",
-                SyncMode::On => "on",
-            },
-            fx: self.panel.fx_state(),
-            crossfader: self.panel.crossfader_on(),
+            master: shot.master,
+            sync: shot.sync,
+            fx: shot.fx,
+            crossfader: shot.crossfader_on,
             load_lock: self.load_lock(),
-            auto_gain: self.panel.auto_gain_on(),
-            limit_db: self.panel.limit_db(),
+            auto_gain: shot.auto_gain_on,
+            limit_db: (-20.0 * shot.limiting.max(1e-6).log10()).max(0.0),
             tempo_range: self.panel.range(),
-            quantize: crate::desk::snap_of(unpack_quantize(self.quantize.load(Ordering::Relaxed))),
+            quantize: shot.quantize,
         }
     }
 
-    /// The cues `deck` holds now, as the callback last published them.
-    pub fn deck_cues(&self, deck: usize) -> Option<crate::library::DeckCues> {
-        self.cues.get(deck)?.load()
+    /// The track on `deck` with the cues it holds now. Nothing before the
+    /// first buffer, or on a deck without a track.
+    pub fn held(&self, deck: usize) -> Option<(i64, DeckCues)> {
+        self.panel
+            .look(|shot| Some((shot.deck(deck)?.track?, shot.cues(deck)?)))
     }
 
     /// The controller's view of the decks, shared with the controller host.
@@ -365,10 +227,8 @@ impl Stage {
 
     /// Where the crossfader is in the mix: the centre while it is switched off.
     pub fn crossfader(&self) -> f64 {
-        if !self.panel.crossfader_on() {
-            return 0.5;
-        }
-        State::crossfader(&*self.panel)
+        self.panel
+            .look(|shot| if shot.crossfader_on { shot.crossfader } else { 0.5 })
     }
 
     pub fn playing(&self, deck: u8) -> bool {
@@ -410,52 +270,35 @@ fn decibels(gain: f64) -> Option<f64> {
     (gain > 0.0).then(|| 20.0 * gain.log10())
 }
 
-const DIVISIONS: [Division; 9] = [
-    Division::Off,
-    Division::Sixteenth,
-    Division::Eighth,
-    Division::Quarter,
-    Division::Half,
-    Division::Beat,
-    Division::TwoBeats,
-    Division::Bar,
-    Division::Phrase,
-];
-
-/// The snap settings in one word, so a reader never sees half a change.
-fn pack_quantize(quantize: Quantize) -> u32 {
-    let division = DIVISIONS
-        .iter()
-        .position(|division| *division == quantize.division)
-        .unwrap_or(0) as u32;
-    [
-        quantize.cue_set,
-        quantize.cue_jump,
-        quantize.loop_in,
-        quantize.loop_out,
-        quantize.play_start,
-        quantize.beat_jump,
-        quantize.use_master_phase,
-    ]
-    .into_iter()
-    .enumerate()
-    .fold(division, |word, (bit, on)| word | (u32::from(on) << (bit + 8)))
-}
-
-fn unpack_quantize(word: u32) -> Quantize {
-    let on = |bit: u32| word & (1 << (bit + 8)) != 0;
-    Quantize {
-        division: DIVISIONS
-            .get((word & 0xff) as usize)
-            .copied()
-            .unwrap_or_default(),
-        cue_set: on(0),
-        cue_jump: on(1),
-        loop_in: on(2),
-        loop_out: on(3),
-        play_start: on(4),
-        beat_jump: on(5),
-        use_master_phase: on(6),
+/// One deck, for the screen. `fader` is where the hardware tempo fader points.
+fn deck_state(deck: &DeckShot, fader: Option<f64>) -> DeckState {
+    DeckState {
+        track_id: deck.track,
+        position: deck.position,
+        speed: deck.speed,
+        playing: deck.playing,
+        sample_rate: deck.sample_rate.unwrap_or(0),
+        duration: deck.duration,
+        tempo: deck.tempo,
+        loop_start: deck.loop_region.map(|(start, _)| start),
+        loop_end: deck.loop_region.map(|(_, end)| end),
+        loop_in: deck.loop_in,
+        slip_position: deck.slip,
+        firing_cue: deck.firing_cue,
+        cues: match deck.track {
+            Some(_) => cue_points(&deck.cues),
+            None => Vec::new(),
+        },
+        grid: deck.grid,
+        key_lock: deck.key_lock,
+        gliding: deck.gliding,
+        fader,
+        fader_down: deck.gain <= FADER_DOWN,
+        gain: GainState {
+            auto: decibels(deck.auto_gain),
+            trim: decibels(deck.trim),
+            measured: deck.measured,
+        },
     }
 }
 
@@ -472,10 +315,7 @@ pub fn service(
     stage.publish(engine);
 }
 
-fn cue_points(mirror: &CueMirror) -> Vec<CuePoint> {
-    let Some(cues) = mirror.load() else {
-        return Vec::new();
-    };
+fn cue_points(cues: &DeckCues) -> Vec<CuePoint> {
     let main = cues.main.map(|frame| CuePoint {
         kind: "main",
         slot: None,
@@ -520,21 +360,9 @@ struct Lent {
 }
 
 impl Lent {
-    fn service(
-        &mut self,
-        stage: &Stage,
-        cues: &[Arc<CueMirror>; DECKS],
-        data: &mut [f32],
-        channels: u16,
-    ) {
-        let Some(rig) = self.rig.as_mut() else {
-            return;
-        };
-        service(&mut rig.engine, stage, &mut rig.commands, data, channels);
-        for (index, mirror) in cues.iter().enumerate() {
-            if let Some(deck) = rig.engine.deck(index) {
-                mirror.publish(deck);
-            }
+    fn service(&mut self, stage: &Stage, data: &mut [f32], channels: u16) {
+        if let Some(rig) = self.rig.as_mut() {
+            service(&mut rig.engine, stage, &mut rig.commands, data, channels);
         }
     }
 }
@@ -571,7 +399,6 @@ pub struct Output {
     sink: Sink,
     stage: Arc<Stage>,
     home: (SyncSender<Rig>, Receiver<Rig>),
-    cues: [Arc<CueMirror>; DECKS],
     errors: Arc<AtomicU64>,
 }
 
@@ -598,7 +425,6 @@ impl Output {
             sink: Sink::Nothing,
             stage,
             home,
-            cues: std::array::from_fn(|_| Arc::new(CueMirror::new())),
             errors: Arc::new(AtomicU64::new(0)),
         }
     }
@@ -668,7 +494,6 @@ impl Output {
     fn lend(&self, rate: u32) -> Option<Lent> {
         let mut rig = self.home.1.recv_timeout(Duration::from_secs(2)).ok()?;
         rig.engine.set_output_rate(rate);
-        self.stage.set_output_rate(rate);
         Some(Lent {
             rig: Some(rig),
             home: self.home.0.clone(),
@@ -681,14 +506,13 @@ impl Output {
             .ok_or_else(|| HostError::Stream("the last sound card did not close".into()))?;
         let channels = opened.channels;
         let stage = Arc::clone(&self.stage);
-        let cues = self.cues.clone();
         let errors = Arc::clone(&self.errors);
         let stream = opened
             .device
             .build_output_stream(
                 &opened.config,
                 move |data: &mut [f32], _: &cpal::OutputCallbackInfo| {
-                    lent.service(&stage, &cues, data, channels);
+                    lent.service(&stage, data, channels);
                 },
                 move |_err| {
                     errors.fetch_add(1, Ordering::Relaxed);
@@ -712,13 +536,12 @@ impl Output {
             return;
         };
         let stage = Arc::clone(&self.stage);
-        let cues = self.cues.clone();
         let stop = Arc::new(AtomicBool::new(false));
         let stopped = Arc::clone(&stop);
         let join = std::thread::spawn(move || {
             let mut data = vec![0.0f32; 256 * 2];
             while !stopped.load(Ordering::Acquire) {
-                lent.service(&stage, &cues, &mut data, 2);
+                lent.service(&stage, &mut data, 2);
                 std::thread::sleep(Duration::from_millis(5));
             }
         });
@@ -726,10 +549,6 @@ impl Output {
             stop,
             join: Some(join),
         };
-    }
-
-    pub fn cues(&self) -> &[Arc<CueMirror>; DECKS] {
-        &self.cues
     }
 
     pub fn errors(&self) -> u64 {
@@ -791,7 +610,7 @@ fn open_device(query: Option<&str>) -> Result<Opened, HostError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dj_engine::Command;
+    use dj_engine::{Command, SyncMode};
     use rtrb::RingBuffer;
 
     /// The whole of a load that nothing else gets in the way of.
@@ -830,7 +649,7 @@ mod tests {
         put(&stage, 0, Prepared { audio: Some(audio), ..silent(7) });
         let mut data = vec![0.0f32; 512];
         let mut lent = output.lend(48_000).unwrap();
-        lent.service(&stage, &output.cues, &mut data, 2);
+        lent.service(&stage, &mut data, 2);
         assert_eq!(stage.track(0), 7);
         assert!(!output.is_on("FLX4"));
 
@@ -841,18 +660,18 @@ mod tests {
         producer.push(Directed { deck: 0, command: play }).unwrap();
 
         let mut lent = output.lend(44_100).expect("the rig came home");
-        lent.service(&stage, &output.cues, &mut data, 2);
+        lent.service(&stage, &mut data, 2);
         assert!(stage.playing(0));
-        let shot = stage.snapshot();
+        let shot = stage.live();
         assert_eq!(shot.decks[0].track_id, Some(7));
         assert!((shot.decks[0].position - 256.0).abs() < 1e-6, "one frame each");
         assert!((shot.decks[0].speed - 44_100.0).abs() < 1.0);
         drop(lent);
 
         output.play_on_clock();
-        let before = stage.snapshot().decks[0].position;
+        let before = stage.live().decks[0].position;
         let patience = std::time::Instant::now() + Duration::from_secs(5);
-        while stage.snapshot().decks[0].position <= before {
+        while stage.live().decks[0].position <= before {
             assert!(std::time::Instant::now() < patience, "the clock runs");
             std::thread::sleep(Duration::from_millis(5));
         }
@@ -863,7 +682,6 @@ mod tests {
     #[test]
     fn a_load_reaches_the_deck_and_the_playhead_moves() {
         let stage = Stage::new();
-        stage.set_output_rate(48_000);
         let mut engine = Engine::new(48_000);
         let (mut producer, mut consumer) = RingBuffer::<Directed>::new(16);
         let mut hot = [None; 8];
@@ -889,16 +707,22 @@ mod tests {
             },
         );
         let mut data = vec![0.0f32; 64];
+        assert!(stage.held(0).is_none(), "nothing to write back yet");
         service(&mut engine, &stage, &mut consumer, &mut data, 2);
         let deck = engine.deck(0).unwrap();
         assert_eq!(stage.track(0), 7);
+        assert_eq!(stage.landed(0, 7), Some(1));
+        assert_eq!(stage.landed(0, 8), None);
+        let (track, cues) = stage.held(0).expect("cues to write back");
+        assert_eq!((track, cues.main), (7, Some(50.0)));
+        assert!(stage.held(1).is_none(), "a deck without a track");
         assert_eq!(deck.cue(CueSlot::Main), Some(50.0));
         assert_eq!(deck.cue(CueSlot::Hot(0)), Some(80.0));
         assert_eq!(deck.cue(CueSlot::Memory(0)), Some(30.0));
         assert!((deck.grid().unwrap().bpm - 120.0).abs() < 1e-6);
         assert!(!deck.is_playing());
         assert_eq!(deck.position_frames(), 50.0, "the deck waits on its main cue");
-        let cues = stage.snapshot().decks[0].cues.clone();
+        let cues = stage.live().decks[0].cues.clone();
         let marks: Vec<_> = cues
             .iter()
             .map(|cue| (cue.kind, cue.slot, cue.frame, cue.end_frame))
@@ -917,7 +741,7 @@ mod tests {
         let json = serde_json::to_value(&cues).unwrap();
         assert_eq!(json[2]["endFrame"], 200.0);
         assert!(json[1].get("endFrame").is_none());
-        assert!(stage.snapshot().decks[1].cues.is_empty());
+        assert!(stage.live().decks[1].cues.is_empty());
 
         put(
             &stage,
@@ -951,7 +775,7 @@ mod tests {
         for _ in 0..40 {
             service(&mut engine, &stage, &mut consumer, &mut data, 2);
         }
-        let shot = stage.snapshot();
+        let shot = stage.live();
         assert_eq!(shot.revision, 2);
         assert_eq!(shot.decks[0].track_id, Some(8));
         assert!(shot.decks[0].playing);
@@ -974,7 +798,6 @@ mod tests {
     #[test]
     fn a_loop_roll_publishes_the_slip_ghost_ahead_of_the_playhead() {
         let stage = Stage::new();
-        stage.set_output_rate(48_000);
         let mut engine = Engine::new(48_000);
         let (mut producer, mut consumer) = RingBuffer::<Directed>::new(16);
         let beat = 48_000.0 * 60.0 / 120.0;
@@ -1011,7 +834,7 @@ mod tests {
             .unwrap();
         let mut data = vec![0.0f32; (beat as usize) * 2 * 2];
         service(&mut engine, &stage, &mut consumer, &mut data, 2);
-        let shot = stage.snapshot();
+        let shot = stage.live();
         let deck = &shot.decks[0];
         let slip = deck
             .slip_position
@@ -1033,7 +856,6 @@ mod tests {
     #[test]
     fn a_loop_in_is_published_until_the_loop_out_turns_it_into_the_loop() {
         let stage = Stage::new();
-        stage.set_output_rate(48_000);
         let mut engine = Engine::new(48_000);
         let (mut producer, mut consumer) = RingBuffer::<Directed>::new(16);
         put(
@@ -1059,7 +881,7 @@ mod tests {
             producer.push(Directed { deck: 0, command }).unwrap();
         }
         service(&mut engine, &stage, &mut consumer, &mut data, 2);
-        let deck = &stage.snapshot().decks[0];
+        let deck = &stage.live().decks[0];
         assert_eq!(deck.loop_in, Some(24_000.0));
         assert!(deck.loop_start.is_none() && deck.loop_end.is_none());
 
@@ -1067,17 +889,16 @@ mod tests {
             producer.push(Directed { deck: 0, command }).unwrap();
         }
         service(&mut engine, &stage, &mut consumer, &mut data, 2);
-        let deck = &stage.snapshot().decks[0];
+        let deck = &stage.live().decks[0];
         assert!(deck.loop_in.is_none());
         assert_eq!(deck.loop_start, Some(24_000.0));
         assert_eq!(deck.loop_end, Some(48_000.0));
-        assert!(stage.snapshot().decks[1].loop_in.is_none());
+        assert!(stage.live().decks[1].loop_in.is_none());
     }
 
     #[test]
     fn a_queued_arm_names_the_cue_until_a_queued_clear() {
         let stage = Stage::new();
-        stage.set_output_rate(48_000);
         let mut engine = Engine::new(48_000);
         let (mut producer, mut consumer) = RingBuffer::<Directed>::new(16);
         let cue = 20_000.0;
@@ -1147,7 +968,7 @@ mod tests {
         assert_eq!(engine.master(), Some(0));
         assert_eq!(engine.armed_deck(), Some(1));
         assert_eq!(engine.firing_cue(), Some((0, cue)));
-        let shot = stage.snapshot();
+        let shot = stage.live();
         assert_eq!(shot.decks[0].firing_cue, Some(cue));
         assert!(shot.decks[1].firing_cue.is_none());
         assert!(!shot.decks[1].playing);
@@ -1161,10 +982,10 @@ mod tests {
                 command: Command::ClearStartOnNextCue,
             })
             .unwrap();
-        assert_eq!(stage.snapshot().decks[0].firing_cue, Some(cue));
+        assert_eq!(stage.live().decks[0].firing_cue, Some(cue));
 
         service(&mut engine, &stage, &mut consumer, &mut data, 2);
-        let cleared = stage.snapshot();
+        let cleared = stage.live();
         assert!(cleared.decks[0].firing_cue.is_none());
         assert!(cleared.decks[1].firing_cue.is_none());
         assert!(!engine.deck(1).unwrap().is_playing());
@@ -1177,9 +998,9 @@ mod tests {
             })
             .unwrap();
         service(&mut engine, &stage, &mut consumer, &mut data, 2);
-        let free = stage.snapshot();
+        let free = stage.live();
         assert_eq!(free.master, Some(0), "chosen again: it is the one that plays");
-        assert_eq!(free.sync, "on");
+        assert_eq!(free.sync, SyncMode::On);
     }
 
     #[test]
@@ -1217,7 +1038,7 @@ mod tests {
         let (mut producer, mut consumer) = RingBuffer::<Directed>::new(8);
         let mut data = vec![0.0f32; 64];
         service(&mut engine, &stage, &mut consumer, &mut data, 2);
-        assert_eq!(stage.snapshot().decks[1].tempo, 1.0);
+        assert_eq!(stage.live().decks[1].tempo, 1.0);
         producer
             .push(Directed {
                 deck: 1,
@@ -1225,7 +1046,7 @@ mod tests {
             })
             .unwrap();
         service(&mut engine, &stage, &mut consumer, &mut data, 2);
-        let shot = stage.snapshot();
+        let shot = stage.live();
         assert_eq!(shot.decks[1].tempo, 1.02);
         assert_eq!(shot.decks[0].tempo, 1.0);
     }
@@ -1233,7 +1054,6 @@ mod tests {
     #[test]
     fn an_older_install_does_not_replace_a_newer_load() {
         let stage = Stage::new();
-        stage.set_output_rate(48_000);
         let mut engine = Engine::new(48_000);
         let (_producer, mut consumer) = RingBuffer::<Directed>::new(8);
         let mut data = vec![0.0f32; 64];
@@ -1283,19 +1103,19 @@ mod tests {
         put(&stage, 1, Prepared { gain: 0.5, ..silent(3) });
         service(&mut engine, &stage, &mut consumer, &mut data, 2);
         assert_eq!((engine.auto_gain(0), engine.auto_gain(1)), (1.0, 0.5));
-        let gain = stage.snapshot().decks[1].gain;
+        let gain = stage.live().decks[1].gain;
         assert!((gain.auto.unwrap() + 6.0206).abs() < 1e-3);
         assert_eq!((gain.trim, gain.measured), (Some(0.0), true));
-        assert!(stage.snapshot().auto_gain);
-        assert_eq!(stage.snapshot().limit_db, 0.0);
+        assert!(stage.live().auto_gain);
+        assert_eq!(stage.live().limit_db, 0.0);
 
         for (deck, command) in [(0, Command::SetAutoGainOn(false)), (1, Command::SetTrim(0.0))] {
             producer.push(Directed { deck, command }).unwrap();
         }
         service(&mut engine, &stage, &mut consumer, &mut data, 2);
         assert_eq!(engine.auto_gain(1), 1.0);
-        assert!(!stage.snapshot().auto_gain);
-        let gain = stage.snapshot().decks[1].gain;
+        assert!(!stage.live().auto_gain);
+        let gain = stage.live().decks[1].gain;
         assert_eq!((gain.auto, gain.trim), (Some(0.0), None), "TRIM fully left is silence");
     }
 

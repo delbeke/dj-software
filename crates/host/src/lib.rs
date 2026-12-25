@@ -16,6 +16,7 @@ mod heap;
 #[path = "../../engine/tests/solo/mod.rs"]
 #[allow(dead_code)]
 mod solo;
+mod latest;
 mod library;
 mod midi;
 mod mix;
@@ -25,6 +26,7 @@ mod panel;
 mod played;
 mod plug;
 mod screen;
+mod snapshot;
 mod ws;
 
 use std::fs::File;
@@ -40,6 +42,9 @@ use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{SampleFormat, SampleRate, StreamConfig, SupportedStreamConfig};
 use dj_engine::{decode_streaming, Audio, Command, DecodeError, Engine};
 use rtrb::RingBuffer;
+
+use latest::Latest;
+use snapshot::{DeckShot, Snapshot};
 
 pub use library::{analyse as library_analyse, list as library_list, scan as library_scan};
 pub use midi::{listen, print_midi_inputs};
@@ -386,7 +391,6 @@ pub fn play(options: &PlayOptions) -> Result<(), HostError> {
     // `--tempo` moves the pitch along, as a turntable does.
     deck.set_key_lock(false);
     deck.load(audio);
-    let duration = Arc::new(AtomicU64::new(deck.duration_frames().to_bits()));
     if library::recall(deck, &library::database_path(None), &options.path) {
         if let Some(grid) = deck.grid() {
             println!("{:.1} bpm", grid.bpm);
@@ -397,31 +401,21 @@ pub fn play(options: &PlayOptions) -> Result<(), HostError> {
     let (mut producer, mut consumer) = RingBuffer::new(32);
     push(&mut producer, options, sample_rate)?;
 
-    let cues = Arc::new(library::CueMirror::new());
+    let latest = Arc::new(Latest::new(Snapshot::before(&engine)));
     let finished = Arc::new(AtomicBool::new(false));
-    let position = Arc::new(AtomicU64::new(0));
     let errors = Arc::new(AtomicU64::new(0));
     let finished_cb = Arc::clone(&finished);
-    let position_cb = Arc::clone(&position);
-    let duration_cb = Arc::clone(&duration);
     let errors_cb = Arc::clone(&errors);
-    let cues_cb = Arc::clone(&cues);
+    let latest_cb = Arc::clone(&latest);
 
     let stream = device
         .build_output_stream(
             &config,
             move |data: &mut [f32], _: &cpal::OutputCallbackInfo| {
                 render_engine(&mut engine, &mut consumer, data, channels);
-                let Some(deck) = engine.deck(0) else {
-                    return;
-                };
-                cues_cb.publish(deck);
-                position_cb.store(deck.position_frames().to_bits(), Ordering::Relaxed);
-                duration_cb.store(deck.duration_frames().to_bits(), Ordering::Relaxed);
-                let at_end = deck.duration_frames() > 0.0
-                    && deck.position_frames() >= deck.duration_frames()
-                    && !deck.is_playing();
-                if at_end {
+                let shot = Snapshot::of(&engine);
+                latest_cb.publish(shot);
+                if shot.deck(0).is_some_and(DeckShot::at_end) {
                     finished_cb.store(true, Ordering::Release);
                 }
             },
@@ -448,18 +442,12 @@ pub fn play(options: &PlayOptions) -> Result<(), HostError> {
 
     while !finished.load(Ordering::Acquire) {
         thread::sleep(Duration::from_millis(200));
-        let frames = f64::from_bits(position.load(Ordering::Relaxed));
-        let now = frames / sample_rate as f64;
-        let total = clock_total(
-            f64::from_bits(duration.load(Ordering::Relaxed)),
-            sample_rate,
-        );
-        print!("\r  {} / {}   ", clock(now), total);
+        print!("\r  {}   ", latest.read(|shot| progress(shot, 0)));
         let _ = io::stdout().flush();
     }
     println!();
     drop(stream);
-    if let Some(stored) = cues.load() {
+    if let Some(stored) = latest.read(|shot| shot.cues(0)) {
         library::remember(&stored, &library::database_path(None), &options.path);
     }
 
@@ -536,6 +524,16 @@ pub(crate) fn f32_config(device: &cpal::Device) -> Result<SupportedStreamConfig,
         return Err(HostError::NotF32);
     };
     Ok(range.with_sample_rate(SampleRate(wanted.0)))
+}
+
+/// `position / length` of one deck, for the progress line.
+pub(crate) fn progress(shot: &Snapshot, deck: usize) -> String {
+    let Some(deck) = shot.deck(deck) else {
+        return String::new();
+    };
+    let rate = deck.sample_rate.unwrap_or(0);
+    let now = deck.position / f64::from(rate.max(1));
+    format!("{} / {}", clock(now), clock_total(deck.duration, rate))
 }
 
 pub(crate) fn clock(seconds: f64) -> String {

@@ -1,5 +1,5 @@
 //! Controller mappings. A MIDI message becomes an [`Output`] here, and the
-//! engine only sees a [`dj_engine::Command`]. Lights read the same [`State`]
+//! engine only sees a [`dj_protocol::Command`]. Lights read the same [`State`]
 //! the buttons toggle.
 
 pub mod knob;

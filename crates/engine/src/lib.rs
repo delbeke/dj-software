@@ -3,7 +3,6 @@
 //! sockets, or the database.
 
 mod audio;
-mod command;
 mod deck;
 mod decode;
 mod echo;
@@ -16,13 +15,16 @@ mod sinc;
 mod sync;
 
 pub use audio::{Audio, CHUNK_FRAMES};
-pub use command::{Command, CueSlot, EqBand, FxTarget, Pad, HOT_CUES, MEMORY_CUES};
 pub use deck::Deck;
 pub use decode::{decode, decode_streaming, DecodeError};
-pub use dj_protocol::crossover;
+// What a caller hands the engine and reads back. The types are messages, so
+// they live in `protocol`, where a block that only sends them finds them too.
+pub use dj_protocol::{
+    crossover, BeatGrid, Command, CueSlot, Division, EqBand, FxTarget, Pad, Quantize, SyncMode,
+    HOT_CUES, MEMORY_CUES,
+};
 pub use echo::FX_BEATS;
 pub use engine::Engine;
-pub use grid::{phase_error, BeatGrid, Division, Playhead, Quantize};
-pub use sync::SyncMode;
+pub use grid::{phase_error, Playhead};
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
