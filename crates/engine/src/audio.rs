@@ -517,7 +517,7 @@ mod tests {
 
     #[test]
     fn a_seek_past_published_audio_does_not_end_an_open_file() {
-        use crate::command::Command;
+        use dj_protocol::Command;
         use crate::deck::Deck;
 
         let live = LiveAudio::new(48_000, None);
@@ -544,7 +544,7 @@ mod tests {
     fn an_unpublished_chunk_fades_instead_of_stepping() {
         use std::time::{Duration, Instant};
 
-        use crate::command::Command;
+        use dj_protocol::Command;
         use crate::deck::Deck;
 
         let rate = 48_000;

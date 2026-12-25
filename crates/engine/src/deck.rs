@@ -3,9 +3,11 @@
 //! every deck at once.
 
 use crate::audio::{Audio, GAP_FADE_FRAMES};
-use crate::command::{Command, CueSlot, EqBand, Pad, HOT_CUES, MEMORY_CUES};
+use dj_protocol::{
+    BeatGrid, Command, CueSlot, EqBand, Pad, Quantize, HOT_CUES, MEMORY_CUES,
+};
+
 use crate::eq::Tone;
-use crate::grid::{BeatGrid, Quantize};
 use crate::keylock::KeyLock;
 use crate::sinc::{Sinc, HALF};
 
@@ -1239,14 +1241,14 @@ impl Deck {
     /// Loop in and loop out take the beat within the cue snap of the
     /// playhead, or the playhead itself. Neither moves the playhead.
     fn loop_in(&mut self) {
-        self.loop_in = Some(self.loop_point(self.quantize.loop_in));
+        self.loop_in = Some(self.loop_point(self.quantize.loops));
     }
 
     fn loop_out(&mut self) {
         let Some(start) = self.loop_in else {
             return;
         };
-        let end = self.loop_point(self.quantize.loop_out);
+        let end = self.loop_point(self.quantize.loops);
         let _ = self.set_loop(start, end);
     }
 
@@ -1374,7 +1376,7 @@ impl Deck {
         if !beats.is_finite() || beats <= 0.0 {
             return None;
         }
-        let start = if self.quantize.loop_in {
+        let start = if self.quantize.loops {
             grid.neighbours(self.position + 1e-6, rate, self.quantize.division)
                 .map_or(self.position, |(prev, _)| prev.max(0.0))
         } else {
@@ -1499,7 +1501,7 @@ fn lerp(a: [f32; 2], b: [f32; 2], t: f32) -> [f32; 2] {
 mod tests {
     use super::*;
     use crate::audio::Audio;
-    use crate::command::{CueSlot, MEMORY_CUES};
+    use dj_protocol::{CueSlot, MEMORY_CUES};
 
     #[test]
     fn a_restored_cue_keeps_the_exact_frame() {

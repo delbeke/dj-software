@@ -9,13 +9,12 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use dj_engine::{BeatGrid, Command, CueSlot, Division, Quantize};
 use dj_library::{Grid, Library};
-use dj_protocol::{Control, GridPoint, MarkSlot, Snap};
+use dj_protocol::{BeatGrid, Command, Control};
 
 use crate::booth::Stage;
-use crate::library::DeckCues;
 use crate::output::Directed;
+use crate::snapshot::DeckCues;
 
 /// A held key edits twenty times a second. The catalogue is written once the
 /// edits have been quiet for this long.
@@ -46,7 +45,7 @@ impl OnDeck {
 
 /// An edit the catalogue does not have yet.
 enum Waiting {
-    Grid(i64, Option<GridPoint>),
+    Grid(i64, Option<BeatGrid>),
     /// The cues of the track on this deck, read when they are written.
     Cues(i64, usize),
 }
@@ -85,7 +84,7 @@ impl Desk {
             }
         };
         match message {
-            Control::Quantize { snap } => self.send(0, Command::SetQuantize(quantize_of(snap))),
+            Control::Quantize { snap } => self.send(0, Command::SetQuantize(snap)),
             Control::TempoRange { range } => {
                 if (0.01..=1.0).contains(&range) {
                     self.stage.panel().set_tempo_range(range);
@@ -105,7 +104,7 @@ impl Desk {
                 deck,
                 track_id,
                 mark,
-            } => self.send_held(deck, track_id, Command::JumpCue(slot_of(mark))),
+            } => self.send_held(deck, track_id, Command::JumpCue(mark)),
             Control::BeatLoop {
                 deck,
                 track_id,
@@ -151,11 +150,7 @@ impl Desk {
                 if !usable || !self.holds(deck, track_id) || self.flexible(track_id) {
                     return;
                 }
-                let next = grid.map(|grid| BeatGrid {
-                    bpm: grid.bpm,
-                    origin: grid.origin,
-                });
-                self.send(deck, Command::SetGrid(next));
+                self.send(deck, Command::SetGrid(grid));
                 self.later(Waiting::Grid(track_id, grid));
             }
             Control::Mark {
@@ -168,7 +163,7 @@ impl Desk {
             } => {
                 if self.holds(deck, track_id) {
                     let command = Command::PlaceCue {
-                        slot: slot_of(mark),
+                        slot: mark,
                         start: frame,
                         end: end_frame,
                         auto,
@@ -183,7 +178,7 @@ impl Desk {
                 mark,
             } => {
                 if self.holds(deck, track_id) {
-                    self.send(deck, Command::ClearCue(slot_of(mark)));
+                    self.send(deck, Command::ClearCue(mark));
                     self.later(Waiting::Cues(track_id, deck as usize));
                 }
             }
@@ -223,10 +218,10 @@ impl Desk {
     }
 
     fn write(&self, deck: usize, with_loop: bool) {
-        let Some(mut cues) = self.stage.deck_cues(deck) else {
+        let Some((track, mut cues)) = self.stage.held(deck) else {
             return;
         };
-        let track = {
+        {
             let Ok(loaded) = self.loaded.lock() else {
                 return;
             };
@@ -234,12 +229,11 @@ impl Desk {
                 return;
             };
             // Between two loads the deck can hold a track this list does not.
-            if self.stage.track(deck) != on_deck.track {
+            if track != on_deck.track {
                 return;
             }
             on_deck.drop_auto_cue(&mut cues);
-            on_deck.track
-        };
+        }
         let Ok(mut library) = self.library.lock() else {
             return;
         };
@@ -253,7 +247,7 @@ impl Desk {
         }
     }
 
-    fn store_grid(&self, track: i64, grid: Option<GridPoint>) {
+    fn store_grid(&self, track: i64, grid: Option<BeatGrid>) {
         let Ok(mut library) = self.library.lock() else {
             return;
         };
@@ -312,67 +306,27 @@ impl Desk {
     }
 }
 
-fn slot_of(mark: MarkSlot) -> CueSlot {
-    match mark {
-        MarkSlot::Main => CueSlot::Main,
-        MarkSlot::Hot { slot } => CueSlot::Hot(slot),
-        MarkSlot::Memory { slot } => CueSlot::Memory(slot),
-    }
-}
-
-/// The screen names a division by its width in beats.
-const WIDTHS: [Division; 7] = [
-    Division::Sixteenth,
-    Division::Eighth,
-    Division::Quarter,
-    Division::Half,
-    Division::Beat,
-    Division::TwoBeats,
-    Division::Bar,
-];
-
-fn quantize_of(snap: Snap) -> Quantize {
-    Quantize {
-        division: WIDTHS
-            .into_iter()
-            .find(|division| division.beats() == Some(snap.division))
-            .unwrap_or(Division::Off),
-        cue_set: snap.cue_set,
-        cue_jump: snap.cue_jump,
-        loop_in: snap.loops,
-        loop_out: snap.loops,
-        play_start: snap.play_start,
-        beat_jump: snap.beat_jump,
-        use_master_phase: snap.master_phase,
-    }
-}
-
-pub(crate) fn snap_of(quantize: Quantize) -> Snap {
-    Snap {
-        division: quantize.division.beats().unwrap_or(0.0),
-        cue_set: quantize.cue_set,
-        cue_jump: quantize.cue_jump,
-        loops: quantize.loop_in,
-        play_start: quantize.play_start,
-        beat_jump: quantize.beat_jump,
-        master_phase: quantize.use_master_phase,
-    }
-}
-
 #[cfg(test)]
 mod tests {
+    use dj_protocol::{CueSlot, Division, Quantize};
+
     use super::*;
 
     #[test]
     fn every_division_survives_the_trip_to_the_screen() {
-        for division in WIDTHS.into_iter().chain([Division::Off]) {
+        for division in Division::ALL {
             let quantize = Quantize {
                 division,
                 beat_jump: false,
                 ..Default::default()
             };
-            assert_eq!(quantize_of(snap_of(quantize)), quantize);
+            let text = serde_json::to_string(&quantize).unwrap();
+            assert!(text.contains(r#""beatJump":false"#), "{text}");
+            assert_eq!(serde_json::from_str::<Quantize>(&text).unwrap(), quantize);
         }
+        let bar = serde_json::to_value(Division::Bar).unwrap();
+        assert_eq!(bar, 4.0, "a width in beats");
+        assert_eq!(serde_json::from_str::<Division>("3").unwrap(), Division::Off);
     }
 
     #[test]
@@ -383,7 +337,15 @@ mod tests {
             Control::ClearMark {
                 deck: 1,
                 track_id: 7,
-                mark: MarkSlot::Main
+                mark: CueSlot::Main
+            }
+        );
+        assert_eq!(
+            read(r#"{"do":"jumpCue","deck":0,"trackId":7,"mark":{"kind":"hot","slot":3}}"#).unwrap(),
+            Control::JumpCue {
+                deck: 0,
+                track_id: 7,
+                mark: CueSlot::Hot(3)
             }
         );
         assert!(read(r#"{"do":"stopGlide","deck":1}"#).is_ok());

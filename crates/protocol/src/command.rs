@@ -10,6 +10,10 @@
 /// stops.
 pub const MEMORY_CUES: usize = 32;
 
+use serde::{Deserialize, Serialize};
+
+use crate::{BeatGrid, Quantize};
+
 /// Performance pads on a deck.
 pub const HOT_CUES: usize = 8;
 
@@ -46,8 +50,10 @@ impl Pad {
     }
 }
 
-/// Which stored point a cue command talks about.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Which stored point a cue command talks about. On the wire it is a `kind`,
+/// `main`, `hot` or `memory`, and a `slot` that counts from 0.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(from = "WireSlot")]
 pub enum CueSlot {
     /// The place a deck returns to, and the place start-on-next-cue launches from.
     Main,
@@ -56,6 +62,37 @@ pub enum CueSlot {
     /// One entry in the memory-cue list. Index 0 is the first. An index past
     /// [`MEMORY_CUES`] is ignored.
     Memory(u8),
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+enum WireSlot {
+    Main,
+    Hot { slot: u8 },
+    Memory { slot: u8 },
+}
+
+impl From<WireSlot> for CueSlot {
+    fn from(slot: WireSlot) -> Self {
+        match slot {
+            WireSlot::Main => Self::Main,
+            WireSlot::Hot { slot } => Self::Hot(slot),
+            WireSlot::Memory { slot } => Self::Memory(slot),
+        }
+    }
+}
+
+/// What sync keeps together. One state for all decks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SyncMode {
+    /// The decks run free.
+    Off,
+    /// The tempos move together. The beats are where the DJ put them.
+    Semi,
+    /// The tempos move together and the beats stay aligned.
+    #[default]
+    On,
 }
 
 /// One band of the isolator. The splits are [`crate::crossover::LOW_HZ`] and
@@ -143,7 +180,7 @@ pub enum Command {
     /// A new BPM matches the tempo again when that is a small step, and turns
     /// sync off when it is not. A paused deck always matches the other one.
     /// The playhead stays where it is.
-    SetGrid(Option<crate::BeatGrid>),
+    SetGrid(Option<BeatGrid>),
     /// Remember a loop start at the playhead. With loop-in quantize on, a beat
     /// within the cue snap is taken instead. The playhead does not move.
     LoopIn,
@@ -262,7 +299,7 @@ pub enum Command {
     /// How much of each repeat of the echo comes back in the next one. `0` is a
     /// single repeat, and it stops at 0.9. A value that is not a number is ignored.
     SetFxFeedback(f32),
-    /// Effect length: go this many places along [`crate::FX_BEATS`]. It stops at the ends.
+    /// Effect length: go this many places along `FX_BEATS`. It stops at the ends.
     StepFxBeats(i8),
     /// Choose what the effect is on. A deck that does not exist is ignored.
     /// Repeats of the channel it leaves ring out.
@@ -273,5 +310,5 @@ pub enum Command {
     /// deck. Memory cues and restored cues are never moved.
     SetCueSnap(f64),
     /// Snap settings. Through the engine this applies to every deck.
-    SetQuantize(crate::Quantize),
+    SetQuantize(Quantize),
 }

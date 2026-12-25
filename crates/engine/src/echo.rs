@@ -9,7 +9,7 @@
 //! changes, the repeats are read from the new distance with a short crossfade,
 //! so their pitch does not bend and nothing clicks.
 
-use crate::command::FxTarget;
+use dj_protocol::FxTarget;
 use crate::crossover::LOW_HZ;
 use crate::eq::{highpass, Biquad, Glide};
 

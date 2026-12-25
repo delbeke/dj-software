@@ -261,7 +261,7 @@ mod tests {
     fn the_start_plays_while_later_audio_is_still_unpublished() {
         use std::time::Duration;
 
-        use crate::command::Command;
+        use dj_protocol::Command;
         use crate::deck::Deck;
 
         let rate = 48_000;

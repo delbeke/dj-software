@@ -3,11 +3,10 @@
 //! Sync and the choice of the master deck are in `sync.rs`. A cue the master
 //! has not reached yet can start another deck.
 
-use crate::command::{Command, CueSlot, FxTarget};
+use dj_protocol::{Command, CueSlot, FxTarget, Quantize};
 use crate::deck::Deck;
 use crate::echo::Echo;
 use crate::eq::Glide;
-use crate::grid::Quantize;
 use crate::limiter::Limiter;
 use crate::sync::Sync;
 

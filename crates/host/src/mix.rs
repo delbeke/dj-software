@@ -14,54 +14,12 @@ use rtrb::RingBuffer;
 
 use crate::output::{render_engine, Directed};
 use crate::panel::Panel;
-use crate::{clock, clock_total, f32_config, find_device, HostError, MixOptions};
-
-/// Where each deck is, for the progress line, plus what the controller reads.
-struct Live {
-    position: [AtomicU64; 2],
-    duration: [AtomicU64; 2],
-    panel: Arc<Panel>,
-}
-
-impl Live {
-    fn new() -> Self {
-        Self {
-            position: [AtomicU64::new(0), AtomicU64::new(0)],
-            duration: [AtomicU64::new(0), AtomicU64::new(0)],
-            panel: Arc::new(Panel::default()),
-        }
-    }
-
-    fn publish(&self, engine: &Engine) {
-        for index in 0..2 {
-            let Some(deck) = engine.deck(index) else {
-                continue;
-            };
-            self.position[index].store(deck.position_frames().to_bits(), Ordering::Relaxed);
-            self.duration[index].store(deck.duration_frames().to_bits(), Ordering::Relaxed);
-        }
-        self.panel.publish(engine);
-    }
-
-    fn position(&self, deck: usize) -> f64 {
-        self.position
-            .get(deck)
-            .map(|position| f64::from_bits(position.load(Ordering::Relaxed)))
-            .unwrap_or(0.0)
-    }
-
-    fn duration(&self, deck: usize) -> f64 {
-        self.duration
-            .get(deck)
-            .map(|duration| f64::from_bits(duration.load(Ordering::Relaxed)))
-            .unwrap_or(0.0)
-    }
-}
+use crate::snapshot::{DeckShot, Snapshot};
+use crate::{f32_config, find_device, progress, HostError, MixOptions};
 
 pub fn mix(options: &MixOptions) -> Result<(), HostError> {
     let left = crate::open_streaming(&options.paths[0])?;
     let right = crate::open_streaming(&options.paths[1])?;
-    let rates = [left.sample_rate, right.sample_rate];
 
     let host = cpal::default_host();
     let device = find_device(&host, options.device.as_deref())?;
@@ -86,8 +44,7 @@ pub fn mix(options: &MixOptions) -> Result<(), HostError> {
     engine.apply(0, Command::Play);
     engine.apply(1, Command::Play);
 
-    let live = Arc::new(Live::new());
-    live.publish(&engine);
+    let panel = Arc::new(Panel::new(&engine));
 
     let (producer, mut consumer) = RingBuffer::<Directed>::new(1024);
     let midi = if options.midi {
@@ -99,14 +56,14 @@ pub fn mix(options: &MixOptions) -> Result<(), HostError> {
             fs::read_to_string(&map_path).map_err(|err| HostError::Io(map_path.clone(), err))?;
         let map = dj_controllers::Map::parse(&text).map_err(HostError::Map)?;
         if let Some(range) = map.tempo_range() {
-            live.panel.set_tempo_range(range);
+            panel.set_tempo_range(range);
         }
         let query = options.port.clone().unwrap_or_else(|| map.port.clone());
         Some(crate::controller::attach(
             map,
             &query,
             Arc::new(std::sync::Mutex::new(producer)),
-            Arc::clone(&live.panel),
+            Arc::clone(&panel),
         )?)
     } else {
         drop(producer);
@@ -117,31 +74,16 @@ pub fn mix(options: &MixOptions) -> Result<(), HostError> {
     let errors = Arc::new(AtomicU64::new(0));
     let finished_cb = Arc::clone(&finished);
     let errors_cb = Arc::clone(&errors);
-    let live_cb = Arc::clone(&live);
-    let cues = [
-        Arc::new(crate::library::CueMirror::new()),
-        Arc::new(crate::library::CueMirror::new()),
-    ];
-    let cues_cb = [Arc::clone(&cues[0]), Arc::clone(&cues[1])];
+    let panel_cb = Arc::clone(&panel);
 
     let stream = device
         .build_output_stream(
             &config,
             move |data: &mut [f32], _: &cpal::OutputCallbackInfo| {
                 render_engine(&mut engine, &mut consumer, data, channels);
-                for (index, mirror) in cues_cb.iter().enumerate() {
-                    if let Some(deck) = engine.deck(index) {
-                        mirror.publish(deck);
-                    }
-                }
-                live_cb.publish(&engine);
-                let done = (0..engine.deck_count()).all(|index| {
-                    let Some(deck) = engine.deck(index) else {
-                        return false;
-                    };
-                    let duration = deck.duration_frames();
-                    duration > 0.0 && deck.position_frames() >= duration && !deck.is_playing()
-                });
+                let shot = Snapshot::of(&engine);
+                panel_cb.publish(shot);
+                let done = shot.decks.iter().flatten().all(DeckShot::at_end);
                 if done {
                     finished_cb.store(true, Ordering::Release);
                 }
@@ -165,23 +107,16 @@ pub fn mix(options: &MixOptions) -> Result<(), HostError> {
 
     while !finished.load(Ordering::Acquire) {
         thread::sleep(Duration::from_millis(200));
-        let left = live.position(0) / rates[0] as f64;
-        let right = live.position(1) / rates[1] as f64;
-        print!(
-            "\r  {} / {}    {} / {}   ",
-            clock(left),
-            clock_total(live.duration(0), rates[0]),
-            clock(right),
-            clock_total(live.duration(1), rates[1])
-        );
+        let (left, right) = panel.look(|shot| (progress(shot, 0), progress(shot, 1)));
+        print!("\r  {left}    {right}   ");
         let _ = io::stdout().flush();
     }
     println!();
     drop(stream);
     drop(midi);
-    for (index, mirror) in cues.iter().enumerate() {
-        if let Some(stored) = mirror.load() {
-            crate::library::remember(&stored, &db, &options.paths[index]);
+    for (index, path) in options.paths.iter().enumerate() {
+        if let Some(stored) = panel.look(|shot| shot.cues(index)) {
+            crate::library::remember(&stored, &db, path);
         }
     }
 

@@ -4,7 +4,14 @@
 
 use serde::{Deserialize, Serialize};
 
+mod command;
 pub mod crossover;
+mod grid;
+
+pub use command::{
+    Command, CueSlot, EqBand, FxTarget, Pad, SyncMode, HOT_CUES, MEMORY_CUES,
+};
+pub use grid::{BeatGrid, Division, Quantize};
 
 /// Bump this when a message changes shape in a way an old peer would misread.
 pub const PROTOCOL_VERSION: u32 = 1;
@@ -61,7 +68,7 @@ pub struct DeckState {
     pub slip_position: Option<f64>,
     pub firing_cue: Option<f64>,
     pub cues: Vec<CuePoint>,
-    pub grid: Option<GridPoint>,
+    pub grid: Option<BeatGrid>,
     pub key_lock: bool,
     pub gliding: bool,
     pub fader: Option<f64>,
@@ -78,13 +85,6 @@ pub struct GainState {
     pub auto: Option<f64>,
     pub trim: Option<f64>,
     pub measured: bool,
-}
-
-/// A grid with one tempo. `origin` is the source frame of beat 1 of bar 1.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-pub struct GridPoint {
-    pub bpm: f64,
-    pub origin: f64,
 }
 
 /// One cue on a deck. `kind` is `main`, `hot`, or `memory`. `slot` is the
@@ -128,9 +128,9 @@ pub struct LiveState {
     pub browse_presses: u64,
     pub loads: Vec<u64>,
     pub master: Option<u8>,
-    pub sync: &'static str,
+    pub sync: SyncMode,
     pub tempo_range: f64,
-    pub quantize: Snap,
+    pub quantize: Quantize,
     pub fx: FxState,
     pub crossfader: bool,
     pub load_lock: bool,
@@ -149,21 +149,6 @@ pub struct FxState {
     pub deck: Option<u8>,
 }
 
-/// The quantize settings. `division` is the width of one step in beats, and
-/// 0 is off. Each flag is one gesture that snaps.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Snap {
-    pub division: f64,
-    pub cue_set: bool,
-    pub cue_jump: bool,
-    pub loops: bool,
-    pub play_start: bool,
-    pub beat_jump: bool,
-    /// A jump on a synced deck lands on the master's beat.
-    pub master_phase: bool,
-}
-
 /// What the screen asks of the decks: one text frame each, on the socket that
 /// carries [`LiveState`]. Values are absolute, so a message that arrives twice
 /// changes nothing. An edit names the track it was made for, and is dropped
@@ -177,7 +162,7 @@ pub struct Snap {
 )]
 pub enum Control {
     Quantize {
-        snap: Snap,
+        snap: Quantize,
     },
     TempoRange {
         range: f64,
@@ -209,7 +194,7 @@ pub enum Control {
     JumpCue {
         deck: u8,
         track_id: i64,
-        mark: MarkSlot,
+        mark: CueSlot,
     },
     /// A loop of this many beats from the playhead. Without beats the loop
     /// that is on ends.
@@ -248,13 +233,13 @@ pub enum Control {
     Grid {
         deck: u8,
         track_id: i64,
-        grid: Option<GridPoint>,
+        grid: Option<BeatGrid>,
     },
     /// Put a mark. An `end_frame` makes a pad hold a loop.
     Mark {
         deck: u8,
         track_id: i64,
-        mark: MarkSlot,
+        mark: CueSlot,
         frame: f64,
         #[serde(default)]
         end_frame: Option<f64>,
@@ -264,17 +249,8 @@ pub enum Control {
     ClearMark {
         deck: u8,
         track_id: i64,
-        mark: MarkSlot,
+        mark: CueSlot,
     },
-}
-
-/// Which mark. `slot` counts from 0 and the main cue has none.
-#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
-#[serde(tag = "kind", rename_all = "camelCase")]
-pub enum MarkSlot {
-    Main,
-    Hot { slot: u8 },
-    Memory { slot: u8 },
 }
 
 /// What a block is. Sent in the handshake so the host knows which role the

@@ -23,7 +23,7 @@
 //! one side to the other stops at the centre first, where only the file is
 //! heard, so the low-pass can be swapped for the high-pass there.
 
-use crate::command::EqBand;
+use dj_protocol::EqBand;
 use crate::crossover::{HIGH_HZ, LOW_HZ};
 
 /// Half-travel (0 at the centre, 1 at either end) that stays dry, and the

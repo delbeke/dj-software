@@ -5,13 +5,13 @@
 //! queue: this module does not decode.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, AtomicU64, Ordering};
 
-use dj_engine::{BeatGrid, CueSlot, Deck, Pad, HOT_CUES, MEMORY_CUES};
+use dj_engine::{BeatGrid, CueSlot, Deck, Pad, MEMORY_CUES};
 use dj_library::{Cue, CueKind, Grid, Library, Query};
 
 pub use crate::analysis::analyse;
 
+use crate::snapshot::DeckCues;
 use crate::HostError;
 
 /// Open the catalogue, and say so first when opening it will upgrade an
@@ -161,168 +161,6 @@ pub(crate) fn pad_of(cue: &Cue) -> Pad {
     }
 }
 
-/// Main cue, the eight hot cues, the memory-cue list, and the latched loop.
-///
-/// The sound-card thread publishes this. The host thread writes it after the
-/// stream has stopped. The loop is the one to keep: a roll publishes the loop
-/// that was on before the hold, and a roll that started clear publishes none.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct DeckCues {
-    pub main: Option<f64>,
-    pub hot: [Option<Pad>; HOT_CUES],
-    pub memory: [Option<f64>; MEMORY_CUES],
-    /// Inclusive start and exclusive end, in source frames.
-    pub loop_region: Option<(f64, f64)>,
-}
-
-impl DeckCues {
-    pub fn from_deck(deck: &Deck) -> Self {
-        let mut memory = [None; MEMORY_CUES];
-        for (index, slot) in memory.iter_mut().enumerate() {
-            *slot = kept_cue(deck.cue(CueSlot::Memory(index as u8)));
-        }
-        Self {
-            main: kept_cue(deck.cue(CueSlot::Main)),
-            hot: std::array::from_fn(|slot| deck.pad(slot as u8)),
-            memory,
-            loop_region: kept_loop(deck.stored_loop()),
-        }
-    }
-}
-
-const _: () = assert!(MEMORY_CUES <= 32);
-
-/// Cues and the latched loop, copied out of the audio callback with atomics.
-///
-/// `load` stays empty until `publish` has run once, so a stream that never
-/// called back cannot wipe the catalogue.
-pub struct CueMirror {
-    bits: [AtomicU64; 9],
-    present: AtomicU16,
-    /// The out point of each pad that holds a loop, and a bit per such pad.
-    hot_end: [AtomicU64; 8],
-    hot_loop: AtomicU16,
-    hot_auto: AtomicU16,
-    memory: [AtomicU64; MEMORY_CUES],
-    memory_present: AtomicU32,
-    loop_start: AtomicU64,
-    loop_end: AtomicU64,
-    loop_on: AtomicBool,
-    published: AtomicBool,
-}
-
-impl CueMirror {
-    pub fn new() -> Self {
-        Self {
-            bits: std::array::from_fn(|_| AtomicU64::new(0)),
-            present: AtomicU16::new(0),
-            hot_end: std::array::from_fn(|_| AtomicU64::new(0)),
-            hot_loop: AtomicU16::new(0),
-            hot_auto: AtomicU16::new(0),
-            memory: std::array::from_fn(|_| AtomicU64::new(0)),
-            memory_present: AtomicU32::new(0),
-            loop_start: AtomicU64::new(0),
-            loop_end: AtomicU64::new(0),
-            loop_on: AtomicBool::new(false),
-            published: AtomicBool::new(false),
-        }
-    }
-
-    /// Copy the deck's cues and the loop to write back. No allocation.
-    /// Call this at the end of the buffer.
-    pub fn publish(&self, deck: &Deck) {
-        let cues = DeckCues::from_deck(deck);
-        let mut present = 0u16;
-        if let Some(position) = cues.main {
-            self.bits[0].store(position.to_bits(), Ordering::Relaxed);
-            present |= 1;
-        }
-        let mut hot_loop = 0u16;
-        let mut hot_auto = 0u16;
-        for (index, pad) in cues.hot.into_iter().enumerate() {
-            if let Some(pad) = pad {
-                self.bits[index + 1].store(pad.frame.to_bits(), Ordering::Relaxed);
-                present |= 1 << (index + 1);
-                hot_auto |= u16::from(pad.auto) << index;
-                if let Some(end) = pad.end {
-                    self.hot_end[index].store(end.to_bits(), Ordering::Relaxed);
-                    hot_loop |= 1 << index;
-                }
-            }
-        }
-        self.hot_loop.store(hot_loop, Ordering::Relaxed);
-        self.hot_auto.store(hot_auto, Ordering::Relaxed);
-        let mut memory_present = 0u32;
-        for (index, position) in cues.memory.into_iter().enumerate() {
-            if let Some(position) = position {
-                self.memory[index].store(position.to_bits(), Ordering::Relaxed);
-                if let Ok(shift) = u32::try_from(index) {
-                    if let Some(bit) = 1u32.checked_shl(shift) {
-                        memory_present |= bit;
-                    }
-                }
-            }
-        }
-        self.present.store(present, Ordering::Relaxed);
-        self.memory_present.store(memory_present, Ordering::Relaxed);
-        if let Some((start, end)) = cues.loop_region {
-            self.loop_start.store(start.to_bits(), Ordering::Relaxed);
-            self.loop_end.store(end.to_bits(), Ordering::Relaxed);
-            self.loop_on.store(true, Ordering::Relaxed);
-        } else {
-            self.loop_on.store(false, Ordering::Relaxed);
-        }
-        self.published.store(true, Ordering::Release);
-    }
-
-    pub fn load(&self) -> Option<DeckCues> {
-        if !self.published.load(Ordering::Acquire) {
-            return None;
-        }
-        let present = self.present.load(Ordering::Relaxed);
-        let main =
-            ((present & 1) != 0).then(|| f64::from_bits(self.bits[0].load(Ordering::Relaxed)));
-        let hot_loop = self.hot_loop.load(Ordering::Relaxed);
-        let hot_auto = self.hot_auto.load(Ordering::Relaxed);
-        let mut hot = [None; 8];
-        for (index, slot) in hot.iter_mut().enumerate() {
-            if present & (1 << (index + 1)) != 0 {
-                *slot = Some(Pad {
-                    frame: f64::from_bits(self.bits[index + 1].load(Ordering::Relaxed)),
-                    end: (hot_loop & (1 << index) != 0)
-                        .then(|| f64::from_bits(self.hot_end[index].load(Ordering::Relaxed))),
-                    auto: hot_auto & (1 << index) != 0,
-                });
-            }
-        }
-        let memory_present = self.memory_present.load(Ordering::Relaxed);
-        let mut memory = [None; MEMORY_CUES];
-        for (index, slot) in memory.iter_mut().enumerate() {
-            let Ok(shift) = u32::try_from(index) else {
-                continue;
-            };
-            let Some(bit) = 1u32.checked_shl(shift) else {
-                continue;
-            };
-            if memory_present & bit != 0 {
-                *slot = Some(f64::from_bits(self.memory[index].load(Ordering::Relaxed)));
-            }
-        }
-        let loop_region = self.loop_on.load(Ordering::Relaxed).then(|| {
-            (
-                f64::from_bits(self.loop_start.load(Ordering::Relaxed)),
-                f64::from_bits(self.loop_end.load(Ordering::Relaxed)),
-            )
-        });
-        Some(DeckCues {
-            main,
-            hot,
-            memory,
-            loop_region,
-        })
-    }
-}
-
 /// Write the deck's main, hot, and memory cues back, and a latched loop that
 /// runs forward. A missing database, a file that is not in the catalogue, or
 /// a busy database leaves the catalogue as it was. An empty loop, a roll that
@@ -422,10 +260,6 @@ fn sync_memory(
     Ok(())
 }
 
-fn kept_cue(position: Option<f64>) -> Option<f64> {
-    position.filter(|position| position.is_finite() && *position >= 0.0)
-}
-
 /// A loop the catalogue can store: both ends finite, and the end after the start.
 fn kept_loop(region: Option<(f64, f64)>) -> Option<(f64, f64)> {
     region.filter(|(start, end)| start.is_finite() && end.is_finite() && *start < *end)
@@ -507,7 +341,6 @@ mod tests {
     use dj_library::{CueKind, Grid, Library, TrackDraft};
 
     use super::*;
-    use crate::heap::counted;
     use crate::solo::Deck;
 
     #[test]
@@ -741,10 +574,7 @@ mod tests {
         deck.restore_cue(CueSlot::Main, 50.0);
         deck.apply(Command::ClearCue(CueSlot::Hot(1)));
         deck.restore_cue(CueSlot::Hot(2), 70.0);
-        let mirror = CueMirror::new();
-        assert!(mirror.load().is_none());
-        mirror.publish(&deck);
-        let cues = mirror.load().unwrap();
+        let cues = DeckCues::of(&deck);
         assert_eq!(cues.main, Some(50.0));
         assert_eq!(cues.hot[1], None);
         assert_eq!(cues.hot[2], Some(Pad::cue(70.0)));
@@ -829,9 +659,7 @@ mod tests {
         assert_eq!(deck.cue(CueSlot::Memory(1)), Some(90.0));
         assert!(deck.loop_region().is_none());
 
-        let mirror = CueMirror::new();
-        mirror.publish(&deck);
-        let cues = mirror.load().unwrap();
+        let cues = DeckCues::of(&deck);
         assert_eq!(cues.memory[0], Some(44.0));
         assert_eq!(cues.memory[1], Some(90.0));
         assert!(cues.loop_region.is_none());
@@ -860,9 +688,7 @@ mod tests {
         let mut deck = deck_for(&file, &db);
         assert!(deck.loop_region().is_none());
         assert!(deck.set_loop(1_000.0, 4_000.0));
-        let mirror = CueMirror::new();
-        mirror.publish(&deck);
-        let cues = mirror.load().unwrap();
+        let cues = DeckCues::of(&deck);
         assert_eq!(cues.loop_region, Some((1_000.0, 4_000.0)));
         assert!(remember(&cues, &db, &file));
 
@@ -907,10 +733,9 @@ mod tests {
         let mut deck = deck_for(&file, &db);
         assert!(deck.loop_region().is_none());
         assert!(deck.set_loop(1_000.0, 4_000.0));
-        let mirror = CueMirror::new();
-        mirror.publish(&deck);
-        assert!(remember(&mirror.load().unwrap(), &db, &file));
-        assert!(remember(&mirror.load().unwrap(), &db, &file));
+        let cues = DeckCues::of(&deck);
+        assert!(remember(&cues, &db, &file));
+        assert!(remember(&cues, &db, &file));
 
         let library = Library::open(&db).unwrap();
         let loops = library.loops(id).unwrap();
@@ -935,9 +760,7 @@ mod tests {
         };
         let deck = deck_for(&file, &db);
         assert!(deck.stored_loop().is_none());
-        let mirror = CueMirror::new();
-        mirror.publish(&deck);
-        let cues = mirror.load().unwrap();
+        let cues = DeckCues::of(&deck);
         assert!(cues.loop_region.is_none());
         assert!(remember(&cues, &db, &file));
         assert!(remember(&cues, &db, &file));
@@ -963,9 +786,7 @@ mod tests {
         let roll = deck.loop_region().expect("the roll is the active loop");
         assert_ne!(roll, (1_000.0, 5_000.0));
         assert_eq!(deck.stored_loop(), Some((1_000.0, 5_000.0)));
-        let mirror = CueMirror::new();
-        mirror.publish(&deck);
-        let cues = mirror.load().unwrap();
+        let cues = DeckCues::of(&deck);
         assert_eq!(cues.loop_region, Some((1_000.0, 5_000.0)));
         assert!(remember(&cues, &db, &file));
         assert!(remember(&cues, &db, &file));
@@ -992,9 +813,7 @@ mod tests {
         assert!(deck.is_rolling());
         assert!(deck.loop_region().is_some());
         assert!(deck.stored_loop().is_none());
-        let mirror = CueMirror::new();
-        mirror.publish(&deck);
-        let cues = mirror.load().unwrap();
+        let cues = DeckCues::of(&deck);
         assert!(cues.loop_region.is_none());
         assert!(remember(&cues, &db, &file));
 
@@ -1020,9 +839,7 @@ mod tests {
             let pad = deck.pad(slot).unwrap();
             deck.set_pad(slot, Pad { auto: true, ..pad });
         }
-        let mirror = CueMirror::new();
-        mirror.publish(&deck);
-        let cues = mirror.load().unwrap();
+        let cues = DeckCues::of(&deck);
         assert_eq!(
             cues.hot[3],
             Some(Pad {
@@ -1054,9 +871,8 @@ mod tests {
         // The pad turned back into a plain cue writes over the loop.
         fresh.apply(Command::ClearCue(CueSlot::Hot(3)));
         fresh.restore_cue(CueSlot::Hot(3), 2_000.0);
-        let mirror = CueMirror::new();
-        mirror.publish(&fresh);
-        assert!(remember(&mirror.load().unwrap(), &db, &file));
+        let cues = DeckCues::of(&fresh);
+        assert!(remember(&cues, &db, &file));
         let stored = Library::open(&db).unwrap().cues(id).unwrap();
         let pad = stored
             .iter()
@@ -1104,25 +920,13 @@ mod tests {
     }
 
     #[test]
-    fn publishing_a_loop_does_not_allocate() {
-        let latched = looping_deck(Some((1_000.0, 5_000.0)), false);
+    fn a_roll_keeps_the_loop_from_before_it() {
         let rolling = looping_deck(Some((1_000.0, 5_000.0)), true);
-        let clear = looping_deck(None, false);
-        assert_ne!(rolling.loop_region(), rolling.stored_loop());
-        let mirror = CueMirror::new();
-        let roll_mirror = CueMirror::new();
-        let _ = counted(|| {});
-        let allocations = counted(|| {
-            mirror.publish(&latched);
-            mirror.publish(&clear);
-            roll_mirror.publish(&rolling);
-        });
-        assert_eq!(allocations, 0, "publish allocated {allocations} times");
-        assert!(mirror.load().unwrap().loop_region.is_none());
-        let published = roll_mirror.load().unwrap();
-        assert_eq!(published.main, Some(12.0));
-        assert_eq!(published.loop_region, Some((1_000.0, 5_000.0)));
         assert_ne!(rolling.loop_region(), Some((1_000.0, 5_000.0)));
+        let cues = DeckCues::of(&rolling);
+        assert_eq!(cues.main, Some(12.0));
+        assert_eq!(cues.loop_region, Some((1_000.0, 5_000.0)));
+        assert!(DeckCues::of(&looping_deck(None, true)).loop_region.is_none());
     }
 
     fn catalogue(label: &str) -> (PathBuf, PathBuf, PathBuf, i64) {

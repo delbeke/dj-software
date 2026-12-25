@@ -4,7 +4,7 @@
 //! asks a [`Board`] for the messages that changed since the last frame and
 //! sends only those, so an idle controller gets no traffic.
 
-use dj_engine::SyncMode;
+use dj_protocol::SyncMode;
 
 use crate::state::{same_beats, State};
 
