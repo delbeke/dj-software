@@ -7,7 +7,7 @@
     "dev": "vite",
     "build": "vite build",
     "check": "svelte-check --tsconfig ./tsconfig.json",
-    "test": "node --experimental-strip-types src/lib/motion.test.ts && node --experimental-strip-types src/lib/waveform.test.ts && node --experimental-strip-types src/lib/marks.test.ts && node --experimental-strip-types src/lib/tempo.test.ts && node --experimental-strip-types src/lib/status.test.ts && node --experimental-strip-types src/lib/glyphs.test.ts && node --experimental-strip-types src/lib/strip.test.ts && node --experimental-strip-types src/lib/retry.test.ts && node --experimental-strip-types src/lib/pane/model.test.ts",
+    "test": "node --experimental-strip-types src/lib/motion.test.ts && node --experimental-strip-types src/lib/waveform.test.ts && node --experimental-strip-types src/lib/align.test.ts && node --experimental-strip-types src/lib/deckMenu.test.ts && node --experimental-strip-types src/lib/marks.test.ts && node --experimental-strip-types src/lib/tempo.test.ts && node --experimental-strip-types src/lib/status.test.ts && node --experimental-strip-types src/lib/glyphs.test.ts && node --experimental-strip-types src/lib/strip.test.ts && node --experimental-strip-types src/lib/retry.test.ts && node --experimental-strip-types src/lib/pane/model.test.ts",
     "app": "tauri dev"
   },
   "devDependencies": {

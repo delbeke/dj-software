@@ -2517,6 +2517,20 @@ mod tests {
         push(Command::Pause);
         until(&|value| value["decks"][0]["playing"] == false).expect("a paused deck");
         seek(id, 30_000.0);
+        // The deck menu works a deck without a controller, with the fader up.
+        let ask = |rest: &str, track: i64| {
+            desk.hear(&format!(r#"{{"deck":0,"trackId":{track},{rest}}}"#));
+        };
+        ask(r#""do":"seek","frame":10000,"chosen":true"#, id);
+        until(&|value| value["decks"][0]["position"] == 10_000.0).expect("a chosen seek on a paused deck");
+        ask(r#""do":"play","on":true"#, id + 1);
+        ask(r#""do":"play","on":true"#, id);
+        until(&|value| value["decks"][0]["playing"] == true).expect("play from the screen");
+        ask(r#""do":"seek","frame":40000,"chosen":true"#, id);
+        ask(r#""do":"play","on":false"#, id + 1);
+        ask(r#""do":"play","on":false"#, id);
+        let paused = until(&|value| value["decks"][0]["playing"] == false).expect("pause from the screen");
+        assert!(paused["decks"][0]["position"].as_f64().unwrap() < 40_000.0, "a cut the room hears");
         push(Command::SetGain(0.0));
         let down = until(&|value| value["decks"][0]["faderDown"] == true).expect("a closed fader");
         assert_ne!(down["decks"][0]["position"], 30_000.0, "a seek with the fader up");

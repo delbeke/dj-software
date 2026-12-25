@@ -153,6 +153,7 @@ The window follows the deck. It loads a track and listens for position and speed
 - [x] A deck that plays refuses another track. The settings strip switches that off, and `deck.load_lock` sets how it starts
 - [x] A click on the overview moves the playhead while the channel fader is down. With the fader up the pointer is a forbidden sign
 - [x] The load lock and the click on the overview checked with the FLX4
+- [x] A right-click on a deck opens a menu with play, cue, jump, and loop, for when no controller is attached
 - [x] The settings strip checked with the FLX4: the fader box against the real fader, an edit while a deck plays, and the fader range
 
 ## 12. Mixer and the FLX4 outputs
@@ -308,6 +309,7 @@ The screen loads a track over localhost and listens for position and speed. This
 - [ ] Real samples at high zoom
 - [ ] Playhead latency compensation from the sound card's delay
 - [x] Make the movement look smooth
+- [x] The overviews share one scale, and the next track lines up with the playhead of the playing one ([direction.md](direction.md#screen))
 - [ ] Align track mode: both tracks zoomed out, a gesture moves the grid
 
 ## 21. Key-lock stretcher
