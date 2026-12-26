@@ -16,6 +16,7 @@ mod cipher;
 mod key;
 mod mp3;
 mod one_library;
+mod pages;
 mod picture;
 mod write;
 

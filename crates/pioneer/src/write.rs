@@ -23,6 +23,7 @@ use rekordcrate::DeviceExport;
 use crate::analysis::{Analysis, Mark};
 use crate::anlz;
 use crate::mp3;
+use crate::pages;
 use crate::one_library::{self, OneLibrary, Row};
 use crate::{analysis_paths, Colour, Error, Picture, Stick, LIBRARY, ONE_LIBRARY};
 
@@ -394,7 +395,9 @@ impl Export {
             .map_err(failed)?;
         fill(&mut db, self.playlist.0, &self.playlist.1).map_err(failed)?;
         db.flush().map_err(failed)?;
-        fs::write(library, db.get_ref().get_ref()).map_err(disk)
+        let before = fs::read(self.root.join(LIBRARY)).ok();
+        let bytes = pages::tidy(db.get_ref().get_ref().clone(), before.as_deref(), &today())?;
+        fs::write(library, bytes).map_err(disk)
     }
 }
 
@@ -746,6 +749,14 @@ mod tests {
         assert_eq!((track.rating, track.colour), (4, Some(Colour::Aqua)));
         assert_eq!(stick.analysis(track), Some(marks(120.0)));
         assert!(!bench.0.join("stage").exists());
+        let mut db = Database::open(
+            Cursor::new(fs::read(bench.root().join(LIBRARY)).unwrap()),
+            DatabaseType::Plain,
+        )
+        .unwrap();
+        let events: Vec<u32> =
+            db.iter_rows::<pdb::History>().unwrap().map(|row| Ok(row.num_tracks)).collect().unwrap();
+        assert_eq!(events, [2], "one event, with the number of tracks");
         // The settings of the player are the DJ's own.
         assert!(!bench.root().join("PIONEER/MYSETTING.DAT").exists());
     }

@@ -107,6 +107,7 @@ rekordbox plays an MP3 that LAME tagged one frame later than our decoder does, 2
 
 An export puts one playlist on a stick, for players and not for rekordbox itself. It writes both libraries: the newest players only read OneLibrary, the older ones only Device Library.
 
+- rekordbox calls a Device Library corrupted when its pages are not linked the way it does that itself, also when every row can be read. `crates/pioneer/src/pages.rs` puts them in that form, and an export whose library is not in that form stops before the stick changes.
 - The stick changes at the very end. An export that is stopped or fails leaves the playlists on it as they were. The libraries it replaces stay beside the new ones as `.bak`.
 - A track that is already on the stick, by its audio, is not copied. It gets the grid and the cues it has here. When it has no grid, no pads, or no memory cues here, the stick keeps its own.
 - A playlist on the stick with the same name takes the new tracks. Every other playlist stays.
