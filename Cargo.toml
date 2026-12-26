@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/protocol", "crates/engine", "crates/analyser", "crates/controllers", "crates/library", "crates/host"]
+members = ["crates/protocol", "crates/engine", "crates/analyser", "crates/controllers", "crates/library", "crates/pioneer", "crates/host"]
 exclude = ["ui/src-tauri"]
 
 [workspace.package]
@@ -15,10 +15,15 @@ dj-engine = { path = "crates/engine" }
 dj-analyser = { path = "crates/analyser" }
 dj-controllers = { path = "crates/controllers" }
 dj-library = { path = "crates/library" }
+dj-pioneer = { path = "crates/pioneer" }
 rusqlite = { version = "0.32", features = ["bundled", "functions"] }
 deunicode = "1"
 blake3 = "1"
 symphonia = { version = "0.5", default-features = false, features = ["wav", "mp3", "flac", "pcm", "ogg", "vorbis", "isomp4", "aac"] }
+windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem", "Win32_System_Diagnostics_Debug"] }
+rekordcrate = { version = "0.4", default-features = false }
+binrw = "0.15"
+fallible-iterator = "0.3"
 cpal = "0.15"
 rtrb = "0.3"
 ctrlc = "3"

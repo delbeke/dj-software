@@ -9,6 +9,9 @@
 //! [library]
 //! # Seconds a track has to be heard on the main output before it counts as played.
 //! played_after_seconds = 30
+//! # Where the audio of a rekordbox stick is copied to, in a folder per stick.
+//! # Left out, it is `DJ Imports` in your music folder.
+//! imports = 'D:\Music\DJ Imports'
 //!
 //! [deck]
 //! # A track with no stored main cue waits on its first sound.
@@ -61,12 +64,27 @@ pub struct LibraryConfig {
     /// Audible playback on the main output, in seconds, before a track is
     /// marked played and logged in the history.
     pub played_after_seconds: f64,
+    /// The folder a stick's audio is copied into. `None` is `DJ Imports` in
+    /// the music folder.
+    pub imports: Option<PathBuf>,
+}
+
+impl LibraryConfig {
+    /// The folder a stick's audio is copied into. `None` when the config
+    /// names none and there is no home folder to find the music folder in.
+    pub fn imports_folder(&self) -> Option<PathBuf> {
+        self.imports.clone().or_else(|| {
+            let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"))?;
+            Some(Path::new(&home).join("Music").join("DJ Imports"))
+        })
+    }
 }
 
 impl Default for LibraryConfig {
     fn default() -> Self {
         Self {
             played_after_seconds: 30.0,
+            imports: None,
         }
     }
 }
@@ -165,6 +183,14 @@ impl Config {
                 "config: deck.cue_snap_ms has to be between 0 and 500, got {snap}"
             )));
         }
+        if let Some(folder) = &config.library.imports {
+            if !folder.is_absolute() {
+                return Err(HostError::Usage(format!(
+                    "config: library.imports has to be a full path, got {}",
+                    folder.display()
+                )));
+            }
+        }
         let lufs = config.mixer.auto_gain_lufs;
         if !(-30.0..=0.0).contains(&lufs) {
             return Err(HostError::Usage(format!(
@@ -210,6 +236,16 @@ mod tests {
         assert_eq!(config.library.played_after_seconds, 45.0);
         assert!(Config::parse("[library]\nplayed_after_seconds = -1\n").is_err());
         assert!(Config::parse("[library]\nplayed_after = 4\n").is_err());
+    }
+
+    #[test]
+    fn the_imports_folder_is_in_the_music_folder_and_can_be_moved() {
+        let folder = Config::default().library.imports_folder().unwrap();
+        assert!(folder.ends_with("Music/DJ Imports"));
+        let there = std::env::temp_dir();
+        let text = format!("[library]\nimports = '{}'\n", there.display());
+        assert_eq!(Config::parse(&text).unwrap().library.imports_folder(), Some(there));
+        assert!(Config::parse("[library]\nimports = 'imports'\n").is_err());
     }
 
     #[test]

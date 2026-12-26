@@ -346,6 +346,20 @@ What it does is in [direction.md](direction.md#effect).
 - [ ] Pieter listens to it with his own tracks: how fast the repeats fall, how much bass goes, and the range of the depth knob
 - [ ] FX SELECT, once there is a second effect
 
+## 24. rekordbox USB sticks
+
+How an import behaves is in [direction.md](direction.md#rekordbox-usb-sticks). A stick can hold two libraries: Device Library (`export.pdb`), which players up to the CDJ-3000 read, and OneLibrary (`exportLibrary.db`), the only one the CDJ-3000X, XDJ-AZ, OPUS-QUAD, and OMNIS-DUO read. rekordbox 7.2.11 and later writes both.
+
+- [x] Read the playlists, tracks, grids, cues, and loops of a stick
+- [x] Copy the audio into the imports folder, except tracks the library already has
+- [x] An import dialog with progress, a stop that can be picked up again, and a list of what did not come over
+- [ ] Pieter plays an imported playlist on the FLX4 and checks the cues and the grids
+- [ ] Export a playlist as Device Library, with grids, cues, and waveforms, checked in rekordbox
+- [ ] The exported stick tried on a CDJ or an XDJ
+- [ ] Export as OneLibrary as well. The file is encrypted with SQLCipher, so first find out whether it can be written without OpenSSL
+- [ ] Import a stick that only has a OneLibrary
+- [ ] Reach the memory cues of a track from the FLX4
+
 ## 22. Lighting OSC feed
 
 Last. The show side listens. It cannot start a deck, move a fader, or write a cue. The callback publishes a lock-free snapshot. A network thread sends it.
@@ -364,8 +378,7 @@ Last. The show side listens. It cannot start a deck, move a fader, or write a cu
 ## Later
 
 - The library list shows key and tempo as chips, compared with the leading deck
-- Import from Rekordbox, Traktor, and Serato
-- USB export
+- Import from Traktor and Serato
 - Stems, automix, recording
 - Ableton Link, if Ableton grants a separate licence
 - MIDI clock out
