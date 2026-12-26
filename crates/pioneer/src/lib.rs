@@ -1,18 +1,23 @@
-//! Reads the USB sticks rekordbox prepares for CDJ and XDJ players.
+//! Reads and writes the USB sticks rekordbox prepares for CDJ and XDJ players.
 //!
 //! A stick holds the audio under `Contents`, the tracks and playlists in
 //! `PIONEER/rekordbox/export.pdb`, and the beat grid and the cues of each
 //! track in its own analysis files under `PIONEER/USBANLZ`. `rekordcrate`
 //! parses those files. This crate turns them into plain values, in seconds on
 //! the timeline of our own decoder ([`mp3`] says why that is not always
-//! rekordbox's). It never writes to a stick, and it does not open the
-//! catalogue.
+//! rekordbox's). Reading never changes a stick; [`Export`] is the one part that
+//! writes. The catalogue is not opened here.
 //!
 //! What a stick says is not trusted: a path that leaves the stick is dropped.
 
 mod analysis;
+mod anlz;
+mod cipher;
 mod key;
 mod mp3;
+mod one_library;
+mod picture;
+mod write;
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -30,6 +35,9 @@ use rekordcrate::util::ColorIndex;
 use rekordcrate::DeviceExport;
 
 pub use analysis::{Analysis, Grid, Mark};
+pub use anlz::MEMORY_CUES;
+pub use picture::Picture;
+pub use write::{plays, Export, Sound, Tags};
 
 const LIBRARY: &str = "PIONEER/rekordbox/export.pdb";
 const ONE_LIBRARY: &str = "PIONEER/rekordbox/exportLibrary.db";
@@ -38,10 +46,11 @@ const ONE_LIBRARY: &str = "PIONEER/rekordbox/exportLibrary.db";
 pub enum Error {
     /// No rekordbox library in this folder.
     NotAStick,
-    /// Only the library of the newest players is there. It is encrypted, and
-    /// nothing here reads it yet.
+    /// Only the library of the newest players is there. An import does not
+    /// read it yet.
     OneLibraryOnly,
     Unreadable(String),
+    Unwritable(String),
 }
 
 impl fmt::Display for Error {
@@ -53,6 +62,7 @@ impl fmt::Display for Error {
                  Export it again with rekordbox 7.2.11 or later, which writes both libraries",
             ),
             Self::Unreadable(why) => write!(f, "the rekordbox library cannot be read: {why}"),
+            Self::Unwritable(why) => write!(f, "the drive cannot be written: {why}"),
         }
     }
 }
@@ -144,7 +154,7 @@ impl Stick {
             // the audio path instead, so that is the second place to look.
             let mut folders: Vec<PathBuf> = analysis
                 .get(&id.0)
-                .and_then(|path| inside(path))
+                .and_then(|(path, _)| inside(path))
                 .and_then(|path| path.parent().map(Path::to_path_buf))
                 .into_iter()
                 .collect();
@@ -206,8 +216,9 @@ impl Stick {
     }
 }
 
-/// The analysis file of each track, which the friendlier rows leave out.
-fn analysis_paths(library: &Path) -> Result<HashMap<u32, String>, Error> {
+/// The analysis file of each track, and its number in the collection it came
+/// from. The friendlier rows leave these out.
+fn analysis_paths(library: &Path) -> Result<HashMap<u32, (String, u32)>, Error> {
     let unreadable = |err: rekordcrate::Error| Error::Unreadable(err.to_string());
     let file = File::open(library).map_err(|err| Error::Unreadable(err.to_string()))?;
     let mut db = Database::open_non_persistent(BufReader::new(file), DatabaseType::Plain)
@@ -215,7 +226,7 @@ fn analysis_paths(library: &Path) -> Result<HashMap<u32, String>, Error> {
     let rows = db.iter_rows::<pdb::Track>().map_err(unreadable)?;
     rows.map(|row| {
         let path = row.offsets.inner.analyze_path.clone();
-        Ok((row.id.0, path.into_string().unwrap_or_default()))
+        Ok((row.id.0, (path.into_string().unwrap_or_default(), row.unknown2)))
     })
     .collect()
     .map_err(unreadable)
