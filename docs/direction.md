@@ -94,7 +94,7 @@ A file cache for the heavy waveform is fine as an extra. The database is what ge
 
 ### rekordbox USB sticks
 
-A stick that rekordbox prepared for CDJs is a source to copy from. It is only read, and nothing in the library points at it, so it can be pulled out afterwards.
+A stick that rekordbox prepared for CDJs is a source to copy from. An import only reads it, and nothing in the library points at it, so it can be pulled out afterwards.
 
 - New audio is copied to `DJ Imports` in the music folder, in a folder named after the stick. `library.imports` in `dj.toml` moves it.
 - A track the library already has, by its audio, is not copied. It only joins the playlist.
@@ -103,7 +103,17 @@ A stick that rekordbox prepared for CDJs is a source to copy from. It is only re
 - A track on a deck keeps its cues and grid, and the dialog says so.
 - The names and colours of cues are dropped, because a mark here has neither.
 
-rekordbox plays an MP3 that LAME tagged one frame later than our decoder does, 26 ms at 44.1 kHz. The import takes that off. Export has to put it back.
+rekordbox plays an MP3 that LAME tagged one frame later than our decoder does, 26 ms at 44.1 kHz. The import takes that off, and the export puts it back.
+
+An export puts one playlist on a stick, for players and not for rekordbox itself. It writes both libraries: the newest players only read OneLibrary, the older ones only Device Library.
+
+- rekordbox calls a Device Library corrupted when its pages are not linked the way it does that itself, also when every row can be read. `crates/pioneer/src/pages.rs` puts them in that form, and an export whose library is not in that form stops before the stick changes.
+- The stick changes at the very end. An export that is stopped or fails leaves the playlists on it as they were. The libraries it replaces stay beside the new ones as `.bak`.
+- A track that is already on the stick, by its audio, is not copied. It gets the grid and the cues it has here. When it has no grid, no pads, or no memory cues here, the stick keeps its own.
+- A playlist on the stick with the same name takes the new tracks. Every other playlist stays.
+- A stick without a OneLibrary gets one with all of its playlists, because a player that finds one does not look at the other library.
+- A saved loop goes as a memory loop. The main cue does not go, because a player has none that stays with the track. Covers do not go, because the library has none. A track that was on the stick keeps the title and the names it has there.
+- OGG files are left out, because players do not play them. NTFS gets a warning, because players do not read it. The app never formats a stick.
 
 ## Config
 

@@ -9,8 +9,13 @@ export type StickNode = {
   tracks: number;
 };
 
+/** A drive a playlist can go to. */
+export type StickTarget = { name: string; path: string; prepared: boolean; format: string | null };
+
 export type StickRun = {
   running: boolean;
+  /** The run writes the USB instead of reading it. */
+  export: boolean;
   cancelled: boolean;
   done: number;
   total: number;
@@ -48,8 +53,30 @@ export function depth(nodes: StickNode[], node: StickNode): number {
 
 const tracks = (count: number) => `${count} ${count === 1 ? "track" : "tracks"}`;
 
+function exported(run: StickRun): string {
+  if (run.error) return "The export stopped. The playlists on the USB are as they were.";
+  if (run.cancelled) return "Stopped. The USB is as it was.";
+  const known = run.known ? `, ${run.known} already on it` : "";
+  return `The playlist is on the USB. ${tracks(run.added)} copied${known}. Eject the USB in Windows before you pull it out.`;
+}
+
+/** What an export does to this drive, before it starts. */
+export function targetNote(target: StickTarget, nodes: StickNode[], name: string): string {
+  const there = nodes.filter((node) => !node.folder && node.name.trim() === name.trim());
+  // The one outside every folder is the one an export takes.
+  const taken = there.find((node) => node.parentId === null) ?? there[0];
+  if (taken) return `The USB has a playlist with this name, with ${tracks(taken.tracks)}. This export replaces what is in it.`;
+  return target.prepared ? "The other playlists on the USB stay." : "Nothing on the USB is deleted.";
+}
+
+/** Players do not read a drive that Windows formatted its own way. */
+export function unreadable(target: StickTarget): boolean {
+  return target.format?.toUpperCase() === "NTFS";
+}
+
 /** What a finished run did, in a sentence or two. */
 export function summary(run: StickRun): string {
+  if (run.export) return exported(run);
   const parts = [`${tracks(run.added)} copied`];
   if (run.known) parts.push(`${run.known} already in your library`);
   const text = `${parts.join(", ")}.`;

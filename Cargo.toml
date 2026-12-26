@@ -24,6 +24,10 @@ windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem", "Win32
 rekordcrate = { version = "0.4", default-features = false }
 binrw = "0.15"
 fallible-iterator = "0.3"
+aes = "0.9"
+hmac = "0.13"
+pbkdf2 = "0.13"
+sha2 = "0.11"
 cpal = "0.15"
 rtrb = "0.3"
 ctrlc = "3"
@@ -35,6 +39,14 @@ toml = "0.8"
 # The app runs from a dev build. The stretcher has a few milliseconds per
 # buffer, and unoptimised it would use most of them.
 [profile.dev.package.dj-engine]
+opt-level = 3
+
+# Drawing the waveforms of an export filters every sample of every track.
+[profile.dev.package.dj-pioneer]
+opt-level = 3
+
+# The key of a OneLibrary takes 256 000 rounds of this to work out.
+[profile.dev.package.sha2]
 opt-level = 3
 
 [profile.dev.package.rustfft]

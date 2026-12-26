@@ -68,11 +68,7 @@ fn first_frame(path: &Path) -> Option<Vec<u8>> {
     file.read_exact(&mut head).ok()?;
     let mut start = 0;
     if &head[..3] == b"ID3" {
-        let size = head[6..10]
-            .iter()
-            .fold(0u64, |size, byte| size << 7 | u64::from(byte & 0x7f));
-        let footer = if head[5] & 0x10 != 0 { 10 } else { 0 };
-        start = 10 + size + footer;
+        start = id3_length(&head);
     }
     file.seek(SeekFrom::Start(start)).ok()?;
     let mut bytes = Vec::new();
@@ -129,6 +125,103 @@ fn tag(frame: &[u8]) -> Option<Tagged> {
         frames,
         lame: tag.get(next..).is_some_and(|rest| rest.starts_with(b"LAME")),
     })
+}
+
+/// Where a player finds its way in a file whose bitrate changes: 400 places
+/// in bytes, evenly spread over the track, and the length in samples. A file
+/// with one bitrate needs no places, and one that is not an MP3 needs nothing.
+///
+/// rekordbox points a little before each place, so the decoder has caught up
+/// when it gets there. Checked against the one such file on a real stick: the
+/// places lie within two frames of rekordbox's.
+pub(crate) fn seek_table(bytes: &[u8]) -> [u32; 401] {
+    let mut out = [0; 401];
+    let start = if bytes.starts_with(b"ID3") && bytes.len() > 10 {
+        id3_length(&bytes[..10]) as usize
+    } else {
+        0
+    };
+    let Some(audio) = bytes.get(start..) else {
+        return out;
+    };
+    let Some(first) = audio
+        .windows(4)
+        .take(16_384)
+        .position(|four| header(four).is_some())
+    else {
+        return out;
+    };
+    let audio = &audio[first..];
+    let mut frames = Vec::new();
+    let mut samples = 0;
+    let mut steady = true;
+    let mut at = 0;
+    while let Some((length, count, rate)) = audio.get(at..at + 4).and_then(length) {
+        // The first frame only describes the file, and can be any size.
+        if frames.len() > 1 {
+            steady &= rate == length_of(audio, frames[1]);
+        }
+        frames.push(at);
+        samples += count;
+        at += length;
+    }
+    // A frame that rekordbox plays as silence counts as music.
+    let tagged = tag(audio).is_some_and(|tag| !tag.lame);
+    let Some(music) = frames.len().checked_sub(usize::from(tagged)).filter(|count| *count > 0) else {
+        return out;
+    };
+    out[400] = samples - if tagged { samples / frames.len() as u32 } else { 0 };
+    if !steady {
+        for (index, place) in out[..400].iter_mut().enumerate() {
+            let frame = ((index + 1) * music / 400).saturating_sub(8);
+            *place = frames[frame] as u32;
+        }
+    }
+    out
+}
+
+fn length_of(audio: &[u8], at: usize) -> u32 {
+    audio.get(at..at + 4).and_then(length).map_or(0, |(_, _, rate)| rate)
+}
+
+/// Bytes and samples in a frame, and its bitrate in kbit/s.
+fn length(four: &[u8]) -> Option<(usize, u32, u32)> {
+    let (seconds, _) = header(four)?;
+    let first = four[1] >> 3 & 3 == 3;
+    let rates: [u32; 14] = if first {
+        [32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320]
+    } else {
+        [8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160]
+    };
+    let kbit = rates[usize::from(four[2] >> 4) - 1];
+    let padding = usize::from(four[2] >> 1 & 1);
+    let bytes = (f64::from(kbit) * 125.0 * seconds + 1e-6) as usize + padding;
+    Some((bytes, if first { 1_152 } else { 576 }, kbit))
+}
+
+/// The bitrate of the first frame of music, in kbit/s, when it never changes.
+pub(crate) fn steady_rate(bytes: &[u8], seek: &[u32; 401]) -> Option<u32> {
+    if seek[0..400].iter().any(|place| *place != 0) {
+        return None;
+    }
+    let start = if bytes.starts_with(b"ID3") && bytes.len() > 10 {
+        id3_length(&bytes[..10]) as usize
+    } else {
+        0
+    };
+    let audio = bytes.get(start..)?;
+    let first = audio.windows(4).take(16_384).position(|four| header(four).is_some())?;
+    let audio = &audio[first..];
+    let (skip, _, _) = length(audio.get(..4)?)?;
+    let at = if tag(audio).is_some() { skip } else { 0 };
+    Some(length(audio.get(at..at + 4)?)?.2)
+}
+
+fn id3_length(head: &[u8]) -> u64 {
+    let size = head[6..10]
+        .iter()
+        .fold(0u64, |size, byte| size << 7 | u64::from(byte & 0x7f));
+    10 + size + if head[5] & 0x10 != 0 { 10 } else { 0 }
 }
 
 #[cfg(test)]
@@ -188,5 +281,41 @@ mod tests {
         let mut plain = info(b"", 1);
         plain[36..40].copy_from_slice(b"\0\0\0\0");
         assert_eq!(tag(&plain), None);
+    }
+
+    /// A frame of silence at 44.1 kHz with this bitrate index.
+    fn frame(index: u8) -> Vec<u8> {
+        let mut out = vec![0xff, 0xfb, index << 4, 0x00];
+        out.resize(length(&out).unwrap().0, 0);
+        out
+    }
+
+    #[test]
+    fn only_a_changing_bitrate_gets_places() {
+        let steady: Vec<u8> = (0..900).flat_map(|_| frame(9)).collect();
+        let table = seek_table(&steady);
+        assert!(table[..400].iter().all(|place| *place == 0));
+        assert_eq!(table[400], 900 * 1_152);
+        assert_eq!(steady_rate(&steady, &table), Some(128));
+
+        let mut changing = info(b"Lavc58.35", 900);
+        changing.truncate(length(&changing).unwrap().0);
+        changing.resize(length(&changing).unwrap().0, 0);
+        for index in 0..900 {
+            changing.extend(frame(if index % 2 == 0 { 9 } else { 11 }));
+        }
+        let table = seek_table(&changing);
+        assert_eq!(table[400], 900 * 1_152, "the tag is not music");
+        assert_eq!(steady_rate(&changing, &table), None);
+        assert!(table[..400].windows(2).all(|two| two[0] <= two[1]));
+        for place in &table[..400] {
+            assert!(header(&changing[*place as usize..][..4]).is_some());
+        }
+        assert_eq!(seek_table(b"RIFF"), [0; 401]);
+
+        let mut lame = info(b"LAME3.100", 9);
+        lame.resize(length(&lame).unwrap().0, 0);
+        lame.extend((0..9).flat_map(|_| frame(9)));
+        assert_eq!(seek_table(&lame)[400], 10 * 1_152, "played as silence");
     }
 }

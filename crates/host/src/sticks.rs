@@ -1,6 +1,7 @@
-//! Playlists from a rekordbox stick into the catalogue.
+//! Playlists from a rekordbox stick into the catalogue. [`export`] is the way
+//! back.
 //!
-//! The stick is only read. Its audio is copied into the imports folder, one
+//! For an import the stick is only read. Its audio is copied into the imports folder, one
 //! folder per stick, so nothing in the catalogue points at a drive that can be
 //! pulled out. A track the catalogue already has, by its audio, is not copied.
 //!
@@ -10,6 +11,8 @@
 //!
 //! A run works on its own thread. It takes the catalogue for one track at a
 //! time and never while it copies, so a LOAD does not wait for a stick.
+
+mod export;
 
 use std::collections::HashMap;
 use std::fs::File;
@@ -54,13 +57,15 @@ struct Shared {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Run {
     running: bool,
+    /// The run writes a stick instead of reading one.
+    export: bool,
     cancelled: bool,
     done: usize,
     total: usize,
     title: String,
-    /// Copied into the imports folder.
+    /// Copied into the imports folder, or onto the stick.
     added: usize,
-    /// Already in the catalogue.
+    /// Already there.
     known: usize,
     /// The playlists that were made, or were already there with these tracks.
     playlists: Vec<i64>,
@@ -112,6 +117,8 @@ impl Sticks {
     /// | `POST /api/sticks` | | The drives rekordbox has prepared |
     /// | `POST /api/sticks/open` | `path` | The playlists on one |
     /// | `POST /api/sticks/import` | `path, playlists` | Start a run |
+    /// | `POST /api/sticks/targets` | | The drives a playlist can go to |
+    /// | `POST /api/sticks/export` | `path, node` | Start a run the other way |
     /// | `POST /api/sticks/run` | | How far the run is |
     /// | `POST /api/sticks/cancel` | | Stop it. What is copied stays |
     pub(crate) fn answer(&self, method: &str, path: &str, body: &[u8]) -> Option<Reply> {
@@ -124,6 +131,7 @@ impl Sticks {
             "" => {
                 let found: Vec<_> = drives()
                     .into_iter()
+                    .map(|(root, _)| root)
                     .filter(|root| dj_pioneer::is_stick(root))
                     .map(|root| json!({ "name": stick_name(&root), "path": root }))
                     .collect();
@@ -134,7 +142,12 @@ impl Sticks {
                 Err(err) => bad(err),
             },
             "/import" => match serde_json::from_slice::<Import>(body) {
-                Ok(asked) => self.start(asked),
+                Ok(asked) => self.start(false, move |shared| shared.import(&asked)),
+                Err(err) => bad(err),
+            },
+            "/targets" => json_body(200, "OK", &json!(export::targets())),
+            "/export" => match serde_json::from_slice::<export::Asked>(body) {
+                Ok(asked) => self.start(true, move |shared| shared.export(&asked)),
                 Err(err) => bad(err),
             },
             "/run" => json_body(200, "OK", &json!(self.shared.look())),
@@ -169,28 +182,36 @@ impl Sticks {
         json_body(200, "OK", &json!({ "name": name, "nodes": nodes, "folder": folder }))
     }
 
-    fn start(&self, asked: Import) -> Reply {
+    fn start(
+        &self,
+        export: bool,
+        work: impl FnOnce(&Shared) -> Result<(), String> + Send + 'static,
+    ) -> Reply {
         let Ok(mut worker) = self.worker.lock() else {
-            return Reply::text(500, "Internal Server Error", "import lock");
+            return Reply::text(500, "Internal Server Error", "stick lock");
         };
         if worker.as_ref().is_some_and(|worker| !worker.is_finished()) {
-            return Reply::text(409, "Conflict", "an import is already running");
+            return Reply::text(409, "Conflict", "an import or export is already running");
         }
         self.shared.cancel.store(false, Ordering::Release);
         self.shared.note(|run| {
             *run = Run {
                 running: true,
+                export,
                 ..Run::default()
             };
         });
         let shared = Arc::clone(&self.shared);
         let spawned = std::thread::Builder::new()
-            .name("import".into())
+            .name("stick".into())
             .spawn(move || {
                 let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    shared.import(&asked)
+                    work(&shared)
                 }))
-                .unwrap_or_else(|_| Err("the import stopped unexpectedly".into()));
+                .unwrap_or_else(|_| {
+                    let run = if export { "export" } else { "import" };
+                    Err(format!("the {run} stopped unexpectedly"))
+                });
                 shared.note(|run| {
                     run.running = false;
                     run.title.clear();
@@ -399,10 +420,6 @@ impl Shared {
         wanted: &Path,
         hash: &[u8; 32],
     ) -> Result<Option<PathBuf>, String> {
-        let text = |err: std::io::Error| match err.kind() {
-            ErrorKind::StorageFull => "the disk is full".to_string(),
-            _ => err.to_string(),
-        };
         let mut target = wanted.to_path_buf();
         let mut number = 2;
         while target.exists() {
@@ -414,19 +431,28 @@ impl Shared {
             target = wanted.with_file_name(format!("{stem} ({number}).{end}"));
             number += 1;
         }
+        Ok(self.pour_whole(source, &target)?.then_some(target))
+    }
+
+    /// Copy by way of a `.part` file. `false` is a cancel, and leaves nothing.
+    fn pour_whole(&self, source: &Path, target: &Path) -> Result<bool, String> {
+        let text = |err: std::io::Error| match err.kind() {
+            ErrorKind::StorageFull => "the disk is full".to_string(),
+            _ => err.to_string(),
+        };
         if let Some(parent) = target.parent() {
             std::fs::create_dir_all(parent).map_err(text)?;
         }
-        let mut part = target.clone().into_os_string();
+        let mut part = target.as_os_str().to_os_string();
         part.push(".part");
         let part = PathBuf::from(part);
         let copied = self.pour(source, &part);
         if !matches!(copied, Ok(true)) {
             let _ = std::fs::remove_file(&part);
-            return copied.map(|_| None).map_err(text);
+            return copied.map_err(text);
         }
-        std::fs::rename(&part, &target).map_err(text)?;
-        Ok(Some(target))
+        std::fs::rename(&part, target).map_err(text)?;
+        Ok(true)
     }
 
     /// Whether the whole file went over. `false` is a cancel.
@@ -625,7 +651,8 @@ fn hex(colour: Colour) -> &'static str {
 
 /// The name of the drive, or of the folder, as a folder can be called.
 fn stick_name(root: &Path) -> String {
-    let name = label(root)
+    let name = volume(root)
+        .and_then(|volume| volume.name)
         .or_else(|| root.file_name().map(|name| name.to_string_lossy().into_owned()))
         .unwrap_or_default();
     let name: String = name
@@ -640,10 +667,10 @@ fn stick_name(root: &Path) -> String {
     if name.is_empty() { "USB stick".into() } else { name.into() }
 }
 
-/// The drives a stick can be. A network drive is not one of them: asking it
+/// The drives a stick can be, and whether each can be taken out. A network drive is not one of them: asking it
 /// can take half a minute.
 #[cfg(windows)]
-fn drives() -> Vec<PathBuf> {
+fn drives() -> Vec<(PathBuf, bool)> {
     use windows_sys::Win32::Storage::FileSystem::{GetDriveTypeW, GetLogicalDrives};
     use windows_sys::Win32::System::Diagnostics::Debug::{
         SetThreadErrorMode, SEM_FAILCRITICALERRORS,
@@ -658,12 +685,12 @@ fn drives() -> Vec<PathBuf> {
     (0..26u8)
         .filter(|bit| present >> bit & 1 != 0)
         .map(|bit| format!("{}:\\", char::from(b'A' + bit)))
-        .filter(|root| {
-            let wide = wide(root);
+        .filter_map(|root| {
+            let wide = wide(&root);
             // SAFETY: `wide` ends with a zero and outlives the call.
-            matches!(unsafe { GetDriveTypeW(wide.as_ptr()) }, REMOVABLE | FIXED)
+            let kind = unsafe { GetDriveTypeW(wide.as_ptr()) };
+            matches!(kind, REMOVABLE | FIXED).then(|| (PathBuf::from(root), kind == REMOVABLE))
         })
-        .map(PathBuf::from)
         .collect()
 }
 
@@ -672,9 +699,15 @@ fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain([0]).collect()
 }
 
-/// The volume label of a whole drive.
+struct Volume {
+    name: Option<String>,
+    /// `FAT32`, `exFAT`, `NTFS`. Unknown away from Windows.
+    format: Option<String>,
+}
+
+/// What Windows says about a whole drive.
 #[cfg(windows)]
-fn label(root: &Path) -> Option<String> {
+fn volume(root: &Path) -> Option<Volume> {
     use windows_sys::Win32::Storage::FileSystem::GetVolumeInformationW;
     if root.parent().is_some() {
         return None;
@@ -685,7 +718,8 @@ fn label(root: &Path) -> Option<String> {
     }
     let root = wide(&text);
     let mut name = [0u16; 261];
-    // SAFETY: both buffers outlive the call, the length is the buffer's own,
+    let mut format = [0u16; 261];
+    // SAFETY: the buffers outlive the call, each length is the buffer's own,
     // and the fields that are not asked for are null.
     let answered = unsafe {
         GetVolumeInformationW(
@@ -695,28 +729,31 @@ fn label(root: &Path) -> Option<String> {
             std::ptr::null_mut(),
             std::ptr::null_mut(),
             std::ptr::null_mut(),
-            std::ptr::null_mut(),
-            0,
+            format.as_mut_ptr(),
+            format.len() as u32,
         )
     };
-    let end = name.iter().position(|unit| *unit == 0)?;
-    (answered != 0 && end > 0).then(|| String::from_utf16_lossy(&name[..end]))
+    let text = |units: &[u16]| {
+        let end = units.iter().position(|unit| *unit == 0)?;
+        (end > 0).then(|| String::from_utf16_lossy(&units[..end]))
+    };
+    (answered != 0).then(|| Volume { name: text(&name), format: text(&format) })
 }
 
 /// Everything mounted where a desktop mounts a stick.
 #[cfg(not(windows))]
-fn drives() -> Vec<PathBuf> {
+fn drives() -> Vec<(PathBuf, bool)> {
     let user = std::env::var("USER").unwrap_or_default();
     ["/Volumes".to_string(), format!("/media/{user}"), format!("/run/media/{user}")]
         .iter()
         .filter_map(|place| std::fs::read_dir(place).ok())
-        .flat_map(|entries| entries.flatten().map(|entry| entry.path()))
+        .flat_map(|entries| entries.flatten().map(|entry| (entry.path(), true)))
         .collect()
 }
 
 #[cfg(not(windows))]
-fn label(_: &Path) -> Option<String> {
-    None
+fn volume(_: &Path) -> Option<Volume> {
+    Some(Volume { name: None, format: None })
 }
 
 #[cfg(test)]
@@ -726,14 +763,14 @@ mod tests {
     use std::time::{Duration, Instant};
 
     /// A stick, an imports folder, and a catalogue, gone when it is dropped.
-    struct Bench {
-        dir: PathBuf,
+    pub(super) struct Bench {
+        pub(super) dir: PathBuf,
         library: Arc<Mutex<Library>>,
-        sticks: Sticks,
+        pub(super) sticks: Sticks,
     }
 
     impl Bench {
-        fn new(name: &str) -> Self {
+        pub(super) fn new(name: &str) -> Self {
             Self::with_deck(name, |_| false)
         }
 
@@ -750,7 +787,7 @@ mod tests {
 
         /// A stick called `STICK` with one playlist in a folder. Each track is
         /// its path below `Contents` and the pitch that makes its audio its own.
-        fn stick(&self, tracks: &[(&str, u32)]) -> PathBuf {
+        pub(super) fn stick(&self, tracks: &[(&str, u32)]) -> PathBuf {
             let root = self.dir.join("STICK");
             let mut export = DeviceExport::create(&root).unwrap();
             let folder = export
@@ -776,11 +813,16 @@ mod tests {
             root
         }
 
-        fn run(&self, root: &Path) -> Run {
+        pub(super) fn run(&self, root: &Path) -> Run {
             let stick = Stick::open(root).unwrap();
             let playlists: Vec<u32> = stick.nodes.iter().map(|node| node.id).collect();
-            let body = json!({ "path": root, "playlists": playlists }).to_string();
-            let reply = self.sticks.answer("POST", "/api/sticks/import", body.as_bytes());
+            self.go("import", &json!({ "path": root, "playlists": playlists }))
+        }
+
+        /// Start a run and wait for its end.
+        pub(super) fn go(&self, what: &str, body: &serde_json::Value) -> Run {
+            let path = format!("/api/sticks/{what}");
+            let reply = self.sticks.answer("POST", &path, body.to_string().as_bytes());
             assert_eq!(reply.unwrap().status, 202);
             let started = Instant::now();
             loop {
@@ -793,7 +835,7 @@ mod tests {
             }
         }
 
-        fn library(&self) -> std::sync::MutexGuard<'_, Library> {
+        pub(super) fn library(&self) -> std::sync::MutexGuard<'_, Library> {
             self.library.lock().unwrap()
         }
 
@@ -805,12 +847,16 @@ mod tests {
     impl Drop for Bench {
         fn drop(&mut self) {
             self.sticks.shutdown();
+            // Windows does not remove a database that is open.
+            if let Ok(mut library) = self.library.lock() {
+                *library = Library::memory().unwrap();
+            }
             let _ = std::fs::remove_dir_all(&self.dir);
         }
     }
 
     /// A tenth of a second of mono 16-bit audio.
-    fn wav(path: &Path, pitch: u32) {
+    pub(super) fn wav(path: &Path, pitch: u32) {
         let samples: Vec<u8> = (0..4_410u32)
             .flat_map(|index| ((index * pitch % 2_000) as i16).to_le_bytes())
             .collect();
