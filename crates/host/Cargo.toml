@@ -16,6 +16,7 @@ dj-engine = { workspace = true }
 dj-controllers = { workspace = true }
 dj-library = { workspace = true }
 dj-analyser = { workspace = true }
+dj-pioneer = { workspace = true }
 cpal.workspace = true
 rtrb.workspace = true
 ctrlc.workspace = true
@@ -23,3 +24,9 @@ midir.workspace = true
 serde = { workspace = true }
 serde_json = { workspace = true }
 toml = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true }
+
+[dev-dependencies]
+rekordcrate = { workspace = true }

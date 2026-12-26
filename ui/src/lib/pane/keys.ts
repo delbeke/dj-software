@@ -51,7 +51,7 @@ function typing(target: EventTarget | null): boolean {
 const SEARCH_STEPS: Record<string, number> = { ArrowDown: 1, ArrowUp: -1, PageDown: 10, PageUp: -10 };
 
 export function windowKey(pane: Pane, event: KeyboardEvent) {
-  if (pane.trackDialog || pane.nodeDialog || pane.importDialog || pane.confirm || pane.menu || drag.active) return;
+  if (pane.trackDialog || pane.nodeDialog || pane.importDialog || pane.stickDialog || pane.confirm || pane.menu || drag.active) return;
   const ctrl = event.ctrlKey || event.metaKey;
   const inSearch = event.target === pane.listSearch;
   if (ctrl && !event.shiftKey && event.key.toLowerCase() === "z" && !typing(event.target)) {

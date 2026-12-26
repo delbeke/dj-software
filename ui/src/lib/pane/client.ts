@@ -3,6 +3,7 @@
 
 import { CatalogueError, catalogueParams, host, type CatalogueQuery } from "../api";
 import type { NodeKind, NodeView, Row, SessionView, SmartQuery, Source } from "./model";
+import type { StickNode, StickRun } from "./sticks";
 
 async function send<T>(method: string, path: string, body?: unknown): Promise<T> {
   const response = await fetch(`${host}${path}`, {
@@ -191,4 +192,29 @@ export function importFiles(
   at: number | null,
 ): Promise<ImportResult> {
   return send("POST", "/api/import", { paths, roots, playlistId, at });
+}
+
+export type StickFound = { name: string; path: string };
+
+/** The drives rekordbox has prepared. */
+export function findSticks(): Promise<StickFound[]> {
+  return send("POST", "/api/sticks");
+}
+
+export type Stick = { name: string; nodes: StickNode[]; folder: string | null };
+
+export function openStick(path: string): Promise<Stick> {
+  return send("POST", "/api/sticks/open", { path });
+}
+
+export function importStick(path: string, playlists: number[]): Promise<unknown> {
+  return send("POST", "/api/sticks/import", { path, playlists });
+}
+
+export function stickRun(): Promise<StickRun> {
+  return send("POST", "/api/sticks/run");
+}
+
+export function cancelStick(): Promise<unknown> {
+  return send("POST", "/api/sticks/cancel");
 }

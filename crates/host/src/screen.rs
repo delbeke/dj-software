@@ -25,6 +25,7 @@ use rtrb::RingBuffer;
 use serde::{Deserialize, Serialize};
 
 use crate::analysis::Batch;
+use crate::sticks::Sticks;
 use crate::booth::{Output as DeckOutput, Prepared, Stage};
 use crate::handover::LoadTicket;
 use crate::config::{config_path, Config};
@@ -61,6 +62,7 @@ struct Gate {
     cue_snap: f64,
     /// The loudness auto gain aims for, in LUFS.
     loudness: f64,
+    sticks: Arc<Sticks>,
 }
 
 /// Two connections to the same file. Edits, loads, and the analyser use the
@@ -143,6 +145,15 @@ pub fn serve(options: &ScreenOptions) -> Result<(), HostError> {
         producer,
     ));
     let batch = Batch::start(Arc::clone(&library));
+    let sticks = {
+        let stage = Arc::clone(&stage);
+        Arc::new(Sticks::new(
+            config.library.imports_folder(),
+            Arc::clone(&library),
+            batch.clone(),
+            move |track| (0..2).any(|deck| stage.track(deck) == track),
+        ))
+    };
     let publishing = {
         let stage = Arc::clone(&stage);
         let clients = Arc::clone(&clients);
@@ -181,6 +192,7 @@ pub fn serve(options: &ScreenOptions) -> Result<(), HostError> {
                     auto_cue: config.deck.auto_cue_level(),
                     cue_snap: config.deck.cue_snap_seconds(),
                     loudness: config.mixer.auto_gain_lufs,
+                    sticks: Arc::clone(&sticks),
                 };
                 thread::spawn(move || session(stream, catalogue, Some(gate)));
             }
@@ -198,6 +210,7 @@ pub fn serve(options: &ScreenOptions) -> Result<(), HostError> {
     let xruns = decks.errors();
     drop(decks);
     let _ = publishing.join();
+    sticks.shutdown();
     batch.shutdown();
     remember([0, 1].map(|deck| stage.held(deck)), &desk.loaded, &options.db);
     // Leave the catalogue whole in its file, so copying the file alone is a
@@ -467,6 +480,9 @@ fn write_catalogue(
         };
     }
     let method = request_method(request).unwrap_or("");
+    if let Some(reply) = gate.and_then(|gate| gate.sticks.answer(method, path, body)) {
+        return cors(reply, origin);
+    }
     if let Some(reply) = crate::pane::write(library, gate.map(|gate| &gate.batch), method, path, body)
     {
         return cors(reply, origin);
@@ -2317,6 +2333,7 @@ mod tests {
                 auto_cue: None,
                 cue_snap: 0.0,
                 loudness: -11.0,
+                sticks: Arc::new(Sticks::new(None, Arc::clone(&library), Batch::idle(), |_| false)),
             };
             let stop = Arc::clone(&stop);
             thread::spawn(move || {
