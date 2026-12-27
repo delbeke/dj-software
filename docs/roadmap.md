@@ -355,8 +355,8 @@ How an import behaves is in [direction.md](direction.md#rekordbox-usb-sticks). A
 - [x] An import dialog with progress, a stop that can be picked up again, and a list of what did not come over
 - [ ] Pieter plays an imported playlist on the FLX4 and checks the cues and the grids
 - [x] Export a playlist as Device Library, with grids, cues, and waveforms
-- [ ] Pieter opens an exported stick in rekordbox and compares it
-- [ ] The exported stick tried on a CDJ or an XDJ, and on a player that only reads OneLibrary
+- [x] Pieter opens an exported stick in rekordbox and compares it
+- [ ] The exported stick tried on a CDJ or an XDJ, and on a player that only reads OneLibrary. This waits until there is a player to borrow, because Pieter has none
 - [x] Export as OneLibrary as well, without OpenSSL
 - [ ] Import a stick that only has a OneLibrary
 - [ ] Reach the memory cues of a track from the FLX4
