@@ -3,7 +3,7 @@
 
 import { CatalogueError, catalogueParams, host, type CatalogueQuery } from "../api";
 import type { NodeKind, NodeView, Row, SessionView, SmartQuery, Source } from "./model";
-import type { StickNode, StickRun } from "./sticks";
+import type { StickNode, StickRun, StickTarget } from "./sticks";
 
 async function send<T>(method: string, path: string, body?: unknown): Promise<T> {
   const response = await fetch(`${host}${path}`, {
@@ -209,6 +209,15 @@ export function openStick(path: string): Promise<Stick> {
 
 export function importStick(path: string, playlists: number[]): Promise<unknown> {
   return send("POST", "/api/sticks/import", { path, playlists });
+}
+
+/** The drives a playlist can go to. */
+export function stickTargets(): Promise<StickTarget[]> {
+  return send("POST", "/api/sticks/targets");
+}
+
+export function exportStick(path: string, node: number): Promise<unknown> {
+  return send("POST", "/api/sticks/export", { path, node });
 }
 
 export function stickRun(): Promise<StickRun> {

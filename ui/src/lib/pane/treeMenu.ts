@@ -104,7 +104,10 @@ function nodeItems(pane: Pane, node: NodeView): MenuItem[] {
     { label: "Reanalyse all", action: () => void analyseAll(pane, node, true) },
   );
   if (node.kind !== "folder") {
-    items.push({ label: "Export as M3U…", action: () => void exportPlaylist(pane, node) });
+    items.push(
+      { label: "Export as M3U…", action: () => void exportPlaylist(pane, node) },
+      { label: "Export to rekordbox USB…", action: () => (pane.stickExport = node) },
+    );
   }
   items.push(
     { separator: true },

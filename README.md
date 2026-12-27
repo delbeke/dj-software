@@ -64,6 +64,7 @@ It is free and open source, and still in development. You can mix with it today 
 - Marks tracks you have played, and keeps a history of every session.
 - Recognises a track when you rename or move its file, so its cues and grid stay with it.
 - Imports playlists from a rekordbox USB stick, with their cues, loops, and beat grids.
+- Exports a playlist to a USB stick for CDJ and XDJ players, with cues, loops, beat grids, and waveforms. This has not been tried on a player yet.
 - Plays MP3, WAV, FLAC, OGG, and M4A (AAC).
 
 ## What to know before you try it
@@ -71,7 +72,7 @@ It is free and open source, and still in development. You can mix with it today 
 - The DDJ-FLX4 is the only controller with a mapping. The sampler, keyboard, key shift, and pad FX modes on its pads do nothing yet.
 - It is developed and used on Windows. macOS and Linux are untested.
 - Automatic beat detection expects a steady tempo. A live drummer or a tempo change can throw it off.
-- You can't export to a USB stick for CDJs yet, or import from Traktor or Serato.
+- You can't import from Traktor or Serato.
 - Recording and stems are not built.
 
 The [roadmap](docs/roadmap.md) shows what is finished and what comes next.

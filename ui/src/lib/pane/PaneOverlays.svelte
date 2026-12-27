@@ -8,6 +8,7 @@
   import NodeDialog from "./NodeDialog.svelte";
   import type { Pane } from "./pane.svelte";
   import StickDialog from "./StickDialog.svelte";
+  import StickExport from "./StickExport.svelte";
   import { imported, importedStick, saveTracks } from "./trackActions";
   import TrackDialog from "./TrackDialog.svelte";
 
@@ -75,6 +76,10 @@
 
 {#if pane.stickDialog}
   <StickDialog onclose={() => (pane.stickDialog = false)} ondone={(run) => void importedStick(pane, run)} />
+{/if}
+
+{#if pane.stickExport}
+  <StickExport node={pane.stickExport} onclose={() => (pane.stickExport = null)} />
 {/if}
 
 {#if pane.confirm}

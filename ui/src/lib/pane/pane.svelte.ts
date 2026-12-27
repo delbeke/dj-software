@@ -124,6 +124,7 @@ export class Pane {
   nodeDialog = $state<NodeView | null>(null);
   importDialog = $state<ImportRequest | null>(null);
   stickDialog = $state(false);
+  stickExport = $state<NodeView | null>(null);
   confirm = $state<Confirm | null>(null);
   notice = $state<{ text: string; undo: boolean; error?: boolean } | null>(null);
 

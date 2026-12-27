@@ -199,6 +199,7 @@ export function imported(pane: Pane, result: ImportResult) {
 
 /** Show the playlist an import from a stick made. */
 export async function importedStick(pane: Pane, run: StickRun) {
+  if (run.export) return;
   await pane.refresh();
   if (run.playlists.length) pane.open({ kind: "node", id: run.playlists[0] });
 }

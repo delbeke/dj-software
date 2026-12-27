@@ -83,7 +83,8 @@ Rust has no garbage collector, so nothing pauses the audio callback, and ownersh
 | Wait-free queues between callback and workers | `rtrb` | MIT / Apache-2.0 |
 | Time stretch for key lock, sample-rate conversion | Our own, on `rustfft` | MIT / Apache-2.0 |
 | Library database | `rusqlite` (bundled SQLite) | MIT |
-| Read the USB sticks rekordbox makes | `rekordcrate` | MPL-2.0 |
+| Read and write the USB sticks of CDJ and XDJ players | `rekordcrate` | MPL-2.0 |
+| The encryption of a OneLibrary, without OpenSSL | `aes`, `hmac`, `pbkdf2`, `sha2` | MIT / Apache-2.0 |
 | Search that ignores accents: letters written as plain ASCII | `deunicode` | BSD-3-Clause |
 | MIDI | `midir` | MIT |
 | OSC show stream | `rosc` | MIT / Apache-2.0 |
