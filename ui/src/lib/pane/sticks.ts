@@ -1,6 +1,8 @@
 // Which playlists of a rekordbox stick are chosen, and what a run says about
 // itself. The dialog only draws this.
 
+import { timeLeft } from "./model.ts";
+
 export type StickNode = {
   id: number;
   parentId: number | null;
@@ -17,6 +19,10 @@ export type StickRun = {
   /** The run writes the USB instead of reading it. */
   export: boolean;
   cancelled: boolean;
+  /** The playlist that goes over, or how many when there are more. */
+  what: string;
+  /** The name of the USB. */
+  drive: string;
   done: number;
   total: number;
   title: string;
@@ -25,6 +31,10 @@ export type StickRun = {
   playlists: number[];
   notes: { title: string; reason: string }[];
   error: string | null;
+  /** How much of the work is done, from 0 to 1. */
+  part: number;
+  /** Null while the speed is not known. */
+  leftSeconds: number | null;
 };
 
 /** The playlists in a line of the tree: itself, or everything in a folder. */
@@ -51,21 +61,14 @@ export function depth(nodes: StickNode[], node: StickNode): number {
   return parent ? depth(nodes, parent) + 1 : 0;
 }
 
-const tracks = (count: number) => `${count} ${count === 1 ? "track" : "tracks"}`;
-
-function exported(run: StickRun): string {
-  if (run.error) return "The export stopped. The playlists on the USB are as they were.";
-  if (run.cancelled) return "Stopped. The USB is as it was.";
-  const known = run.known ? `, ${run.known} already on it` : "";
-  return `The playlist is on the USB. ${tracks(run.added)} copied${known}. Eject the USB in Windows before you pull it out.`;
-}
+export const trackCount = (count: number) => `${count} ${count === 1 ? "track" : "tracks"}`;
 
 /** What an export does to this drive, before it starts. */
 export function targetNote(target: StickTarget, nodes: StickNode[], name: string): string {
   const there = nodes.filter((node) => !node.folder && node.name.trim() === name.trim());
   // The one outside every folder is the one an export takes.
   const taken = there.find((node) => node.parentId === null) ?? there[0];
-  if (taken) return `The USB has a playlist with this name, with ${tracks(taken.tracks)}. This export replaces what is in it.`;
+  if (taken) return `The USB has a playlist with this name, with ${trackCount(taken.tracks)}. This export replaces what is in it.`;
   return target.prepared ? "The other playlists on the USB stay." : "Nothing on the USB is deleted.";
 }
 
@@ -74,13 +77,51 @@ export function unreadable(target: StickTarget): boolean {
   return target.format?.toUpperCase() === "NTFS";
 }
 
-/** What a finished run did, in a sentence or two. */
-export function summary(run: StickRun): string {
-  if (run.export) return exported(run);
-  const parts = [`${tracks(run.added)} copied`];
-  if (run.known) parts.push(`${run.known} already in your library`);
-  const text = `${parts.join(", ")}.`;
-  if (run.error) return `The import stopped. ${text}`;
-  if (run.cancelled) return `Stopped before a playlist was made. ${text} Import again to go on from here.`;
-  return text;
+/** Finer than for an analysis near the end: here somebody waits to pull the USB out. */
+function left(seconds: number): string {
+  if (seconds > 55) return timeLeft(Math.max(60, seconds));
+  return seconds < 10 ? "a few seconds left" : `about ${Math.ceil(seconds / 10) * 10} s left`;
+}
+
+/** The words beside the bar. */
+export function progress(run: StickRun): { count: string; left: string; now: string } {
+  // Every track is over, and the library or the playlist is being written.
+  if (run.total && run.done >= run.total) return { count: `${run.total} of ${run.total}`, left: "almost done", now: "Finishing…" };
+  return {
+    count: run.total ? `Track ${run.done + 1} of ${run.total}` : "",
+    left: run.leftSeconds == null ? "" : left(run.leftSeconds),
+    now: run.title || (run.export ? "Reading the playlist…" : "Reading the USB…"),
+  };
+}
+
+export type Outcome = {
+  /** How it ended. */
+  line: string;
+  /** What came of the tracks. */
+  counts: string;
+  /** What to do or know now. */
+  next: string;
+};
+
+/** What a finished run did. */
+export function outcome(run: StickRun): Outcome {
+  const known = run.known ? `, ${run.known} already ${run.export ? "on it" : "in your library"}` : "";
+  const counts = `${trackCount(run.added)} copied${known}`;
+  if (run.export) {
+    if (run.error) return { line: "The export stopped.", counts: "", next: "The playlists on the USB are as they were." };
+    if (run.cancelled) return { line: "Export stopped.", counts: "", next: "The USB is as it was." };
+    return { line: `“${run.what}” is on ${run.drive}.`, counts, next: "Eject the USB in Windows before you pull it out." };
+  }
+  if (run.error) return { line: "The import stopped.", counts, next: "" };
+  if (run.cancelled) return { line: "Import stopped before a playlist was made.", counts, next: "Import again to go on from here." };
+  const line = run.playlists.length > 1 ? `${run.playlists.length} playlists are in your library.` : `“${run.what}” is in your library.`;
+  return { line: run.playlists.length ? line : "No playlist was made.", counts, next: run.playlists.length ? "You can take the USB out." : "" };
+}
+
+/** How much is ticked: `2 playlists, 47 tracks`. A track in both counts twice. */
+export function picked(nodes: StickNode[], chosen: Set<number>): string {
+  const lists = nodes.filter((node) => !node.folder && chosen.has(node.id));
+  if (!lists.length) return "Nothing chosen";
+  const count = lists.reduce((sum, node) => sum + node.tracks, 0);
+  return `${lists.length} ${lists.length === 1 ? "playlist" : "playlists"}, ${trackCount(count)}`;
 }

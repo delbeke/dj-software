@@ -358,6 +358,7 @@ How an import behaves is in [direction.md](direction.md#rekordbox-usb-sticks). A
 - [ ] Pieter opens an exported stick in rekordbox and compares it
 - [ ] The exported stick tried on a CDJ or an XDJ, and on a player that only reads OneLibrary
 - [x] Export as OneLibrary as well, without OpenSSL
+- [x] A progress bar and the time left for an import and an export
 - [ ] Import a stick that only has a OneLibrary
 - [ ] Reach the memory cues of a track from the FLX4
 

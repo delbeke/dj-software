@@ -13,6 +13,7 @@
 //! time and never while it copies, so a LOAD does not wait for a stick.
 
 mod export;
+mod pace;
 
 use std::collections::HashMap;
 use std::fs::File;
@@ -21,6 +22,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
+use std::time::Instant;
 
 use dj_library::{audio_hash, read_tags, CueKind, Grid, Library, NodeKind, Query, TrackEdit};
 use dj_pioneer::{Analysis, Colour, Mark, Stick};
@@ -33,6 +35,10 @@ use crate::screen::{json_body, Reply};
 
 /// Two marks closer than this are the same one. rekordbox rounds to 1 ms.
 const SAME_MARK: f64 = 0.002;
+/// Windows takes a file for a stick faster than the stick does, and catches up
+/// when it is closed. Waiting for the stick this often keeps the progress and
+/// a cancel honest.
+const SETTLE: usize = 4 << 20;
 
 type OnDeck = dyn Fn(i64) -> bool + Send + Sync;
 
@@ -60,6 +66,10 @@ pub(crate) struct Run {
     /// The run writes a stick instead of reading one.
     export: bool,
     cancelled: bool,
+    /// The playlist that goes over, or how many when there are more.
+    what: String,
+    /// The name of the stick.
+    drive: String,
     done: usize,
     total: usize,
     title: String,
@@ -73,6 +83,15 @@ pub(crate) struct Run {
     notes: Vec<Note>,
     /// Why the whole run stopped.
     error: Option<String>,
+    /// How much of the work is done, from 0 to 1.
+    part: f64,
+    /// Seconds. Nothing while the speed is not known.
+    left_seconds: Option<u64>,
+    #[serde(skip)]
+    pace: pace::Pace,
+    /// When the first track started.
+    #[serde(skip)]
+    began: Option<Instant>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -243,7 +262,13 @@ impl Sticks {
 
 impl Shared {
     fn look(&self) -> Run {
-        self.run.lock().map(|run| run.clone()).unwrap_or_default()
+        let mut run = self.run.lock().map(|run| run.clone()).unwrap_or_default();
+        run.part = run.pace.part();
+        run.left_seconds = run
+            .began
+            .filter(|_| run.running)
+            .and_then(|began| run.pace.left(began.elapsed()));
+        run
     }
 
     fn note(&self, change: impl FnOnce(&mut Run)) {
@@ -282,7 +307,20 @@ impl Shared {
                 wanted.push(*id);
             }
         }
-        self.note(|run| run.total = wanted.len());
+        let sizes: Vec<_> = wanted
+            .iter()
+            .map(|id| {
+                let track = stick.track(*id);
+                let size = track.map_or(0, |track| size(&stick.path(track)));
+                let there = track.is_some_and(|track| folder.join(shelf(&track.file)).is_file());
+                (size, there)
+            })
+            .collect();
+        let what = match chosen[..] {
+            [node] => node.name.clone(),
+            _ => format!("{} playlists", chosen.len()),
+        };
+        self.begin(what, &asked.path, sizes);
 
         let mut placed: HashMap<u32, i64> = HashMap::new();
         for id in wanted {
@@ -291,6 +329,7 @@ impl Shared {
             }
             let Some(track) = stick.track(id) else {
                 self.refuse("A track", "the stick lists it without a file");
+                self.stepped();
                 continue;
             };
             let title = if track.title.is_empty() {
@@ -307,7 +346,7 @@ impl Shared {
                 Ok(None) => break,
                 Err(reason) => self.refuse(&title, &reason),
             }
-            self.note(|run| run.done += 1);
+            self.stepped();
             catalogue_changed();
         }
         if self.stopped() {
@@ -315,6 +354,7 @@ impl Shared {
             self.note(|run| run.cancelled = true);
             return Ok(());
         }
+        self.note(|run| run.title.clear());
         for node in chosen {
             let tracks: Vec<i64> = node
                 .tracks
@@ -329,6 +369,26 @@ impl Shared {
             self.note(|run| run.playlists.push(made));
         }
         Ok(())
+    }
+
+    /// What the run is about to do, once that is known.
+    fn begin(&self, what: String, root: &Path, sizes: Vec<(u64, bool)>) {
+        let drive = stick_name(root);
+        self.note(|run| {
+            run.what = what;
+            run.drive = drive;
+            run.total = sizes.len();
+            run.pace = pace::Pace::new(sizes);
+            run.began = Some(Instant::now());
+        });
+    }
+
+    /// A track is finished, or left out.
+    fn stepped(&self) {
+        self.note(|run| {
+            run.done += 1;
+            run.pace.next();
+        });
     }
 
     fn refuse(&self, title: &str, reason: &str) {
@@ -367,10 +427,14 @@ impl Shared {
         };
         let id = match known {
             Some((id, true)) => {
-                self.note(|run| run.known += 1);
+                self.note(|run| {
+                    run.known += 1;
+                    run.pace.known(true);
+                });
                 id
             }
             _ => {
+                self.note(|run| run.pace.known(false));
                 let Some(file) = self.copy(&source, &folder.join(shelf(&track.file)), &hash)? else {
                     return Ok(None);
                 };
@@ -460,6 +524,7 @@ impl Shared {
         let mut from = File::open(source)?;
         let mut to = File::create(target)?;
         let mut block = vec![0u8; 1 << 20];
+        let mut loose = 0;
         loop {
             if self.stopped() {
                 return Ok(false);
@@ -470,6 +535,12 @@ impl Shared {
                 return Ok(true);
             }
             to.write_all(&block[..read])?;
+            loose += read;
+            if loose >= SETTLE {
+                to.sync_data()?;
+                self.note(|run| run.pace.copied(loose as u64));
+                loose = 0;
+            }
         }
     }
 
@@ -624,6 +695,10 @@ fn place(
         };
     }
     inside.ok_or(dj_library::Error::EmptyPlaylist)
+}
+
+fn size(path: &Path) -> u64 {
+    std::fs::metadata(path).map_or(0, |data| data.len())
 }
 
 /// Where a file goes below the stick's folder: as on the stick, without the
@@ -881,6 +956,7 @@ mod tests {
         let root = bench.stick(&[("A/one.wav", 3), ("B/two.wav", 7)]);
         let run = bench.run(&root);
         assert_eq!((run.added, run.known, run.done, run.total), (2, 0, 2, 2), "{run:?}");
+        assert_eq!((run.what.as_str(), run.drive.as_str(), run.part), ("Friday", "STICK", 1.0));
         assert_eq!(run.error, None);
         let nodes = bench.library().nodes().unwrap();
         let names: Vec<_> = nodes.iter().map(|node| node.name.as_str()).collect();

@@ -3,9 +3,9 @@
   import { exportStick, openStick, stickTargets } from "./client";
   import Modal from "./Modal.svelte";
   import type { NodeView } from "./model";
-  import { Follow, why } from "./stickFollow.svelte";
+  import { Follow, runTitle, why } from "./stickFollow.svelte";
   import StickProgress from "./StickProgress.svelte";
-  import { targetNote, unreadable, type StickNode, type StickTarget } from "./sticks";
+  import { targetNote, trackCount, unreadable, type StickNode, type StickTarget } from "./sticks";
 
   let { node, onclose }: { node: NodeView; onclose: () => void } = $props();
 
@@ -73,41 +73,51 @@
 </script>
 
 <Modal
-  title={run && !run.export ? "Import from a rekordbox USB" : `Export “${node.name}” to a USB`}
+  title={run?.running ? runTitle(run) : run && !run.export ? "Import from a rekordbox USB" : "Export to a USB"}
   {onclose}
   onsubmit={run ? undefined : start}
   submitLabel="Export playlist"
   busy={busy || !nodes}
   wide
 >
+  <div class="stick">
   {#if run}
     <StickProgress {run} />
   {:else if found && !found.length}
     <p>No USB was found.</p>
     <p class="dim">Put one in, then look again.</p>
   {:else if found}
-    <div class="folder-row">
-      <select bind:value={path} onchange={() => void read()} disabled={busy} aria-label="USB">
-        {#each found as one}<option value={one.path}>{one.name} ({one.path})</option>{/each}
-      </select>
+    <div class="stick-form">
+      <span class="caption">Playlist</span>
+      <span class="path" title={node.name}>{node.name} <span class="note">{trackCount(node.tracks)}</span></span>
+      <span class="caption">USB</span>
+      <div class="folder-row">
+        <select bind:value={path} onchange={() => void read()} disabled={busy} aria-label="USB">
+          {#each found as one}<option value={one.path}>{one.name} ({one.path})</option>{/each}
+        </select>
+        <button type="button" disabled={busy} onclick={() => void look()}>Look again</button>
+      </div>
+      <div class="under">
+        {#if target && nodes}
+          <p>{targetNote(target, nodes, node.name)}</p>
+          {#if unreadable(target)}
+            <p>It is formatted as NTFS, and players cannot read that. Use a USB that is formatted as FAT32.</p>
+          {/if}
+        {:else if busy}
+          <p class="note">Reading the USB…</p>
+        {/if}
+      </div>
     </div>
-    {#if target && nodes}
-      <p>{targetNote(target, nodes, node.name)}</p>
-      {#if unreadable(target)}
-        <p>This USB is formatted as NTFS, and players cannot read that. Use one that is formatted as FAT32.</p>
-      {/if}
-      <p class="dim">
-        Tracks that are already on the USB are not copied again, but they get the beat grid and the cues they have here.
-      </p>
-    {:else if busy}
-      <p class="dim">Reading the USB…</p>
-    {/if}
+    <p class="note">
+      Tracks that are already on the USB are not copied again, but they get the beat grid and the cues they have here.
+    </p>
   {/if}
   {#if error || follow.error}<p class="error">{error || follow.error}</p>{/if}
+  </div>
   {#snippet footer()}
     {#if run?.running}
       <button type="button" onclick={() => void follow.stop()}>{run.export ? "Stop exporting" : "Stop importing"}</button>
-    {:else if !run}
+    {:else if found && !found.length}
       <button type="button" disabled={busy} onclick={() => void look()}>Look again</button>
     {/if}
   {/snippet}
