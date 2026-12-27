@@ -107,7 +107,7 @@ rekordbox plays an MP3 that LAME tagged one frame later than our decoder does, 2
 
 An export puts one playlist on a stick, for players and not for rekordbox itself. It writes both libraries: the newest players only read OneLibrary, the older ones only Device Library.
 
-- rekordbox calls a Device Library corrupted when its pages are not linked the way it does that itself, also when every row can be read. `crates/pioneer/src/pages.rs` puts them in that form, and an export whose library is not in that form stops before the stick changes.
+- rekordbox calls a Device Library corrupted when its pages are not linked the way it does that itself, also when every row can be read. `crates/pioneer/src/pages.rs` puts them in that form, and an export whose library is not in that form stops before the stick changes. The page a table keeps free comes after the pages it uses, and new rows go to that page first. rekordbox 7.3 stops with an update error when they do not, and names no reason.
 - rekordbox 7.3 and later make both libraries the same when a stick is connected. Every track says which collection it came from and its number there, the same in both libraries, and no two tracks share one. Tracks that did not come from rekordbox get a collection of their own.
 - A stick also gets `exportExt.pdb`, the tags of the Device Library, without tags in it. What rekordbox remembers of the last time it made the libraries the same, `exportSyncCore.db`, is about the old ones, and is set aside as `.bak`.
 - The stick changes at the very end. An export that is stopped or fails leaves the playlists on it as they were. The libraries it replaces stay beside the new ones as `.bak`.

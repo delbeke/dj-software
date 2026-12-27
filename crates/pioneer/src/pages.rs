@@ -3,7 +3,9 @@
 //! `rekordcrate` reads what it writes, but rekordbox is stricter and calls such
 //! a library corrupted. In every file rekordbox makes, a table is a chain of
 //! pages, and the last one points at an empty page that is kept for the next
-//! rows of that table. That page often lies past the end of the file.
+//! rows of that table. That page often lies past the end of the file, and it
+//! always comes after the pages in use: rekordbox 7.3 stops with an update
+//! error when it does not.
 //! [`tidy`] brings a library in that form, and [`check`] tells whether it is.
 
 use std::collections::HashSet;
@@ -278,6 +280,7 @@ pub(crate) fn tidy(
         page_mut(&mut bytes, index).copy_from_slice(&fresh(index, table.kind, &rows));
         table.chain.push(index);
     }
+    grow_into_spares(&mut bytes, &mut tables);
 
     for table in &mut tables {
         let kind = table.kind;
@@ -368,6 +371,45 @@ fn log(page: &mut [u8], tracks: u32, date: &str) {
     page[at + 13..at + 13 + length].copy_from_slice(date.as_bytes());
 }
 
+/// Move rows that went to a page past the spare one of their table, so that
+/// the spare page is the first to be used and the last page is spare.
+fn grow_into_spares(bytes: &mut [u8], tables: &mut [Table]) {
+    let taken: HashSet<u32> = tables.iter().flat_map(|table| table.chain.clone()).collect();
+    for table in tables {
+        let spare = table.spare;
+        let blank = page(bytes, spare).is_none_or(|page| slots(page) == 0);
+        let Some(from) = table.chain[1..].iter().position(|index| *index > spare) else {
+            continue;
+        };
+        // `link` gives a table without a usable spare page a new one.
+        if spare == 0 || !blank || taken.contains(&spare) {
+            continue;
+        }
+        let old = table.chain.split_off(from + 1);
+        let mut places = old.clone();
+        places.push(spare);
+        places.sort_unstable();
+        table.spare = places.pop().unwrap_or(spare);
+        let pages: Vec<Vec<u8>> =
+            old.iter().map(|index| page_mut(bytes, *index).to_vec()).collect();
+        for (&index, mut page) in places.iter().zip(pages) {
+            set32(&mut page, 4, index);
+            page_mut(bytes, index).copy_from_slice(&page);
+        }
+        if page(bytes, table.spare).is_some() {
+            page_mut(bytes, table.spare).fill(0);
+        }
+        let list = page_mut(bytes, table.chain[0]);
+        for slot in 0..usize::from(u16_at(list, 38)).min((PAGE - 60) / 4) {
+            let entry = u32_at(list, 60 + 4 * slot);
+            if let Some(moved) = old.iter().position(|index| *index == entry >> 3) {
+                set32(list, 60 + 4 * slot, places[moved] << 3 | entry & 7);
+            }
+        }
+        table.chain.extend(places);
+    }
+}
+
 /// Point every page at the next one, and the last of a table at its spare.
 fn link(bytes: &mut [u8], tables: &mut [Table]) {
     let mut taken: HashSet<u32> = tables.iter().flat_map(|table| table.chain.clone()).collect();
@@ -419,6 +461,9 @@ pub(crate) fn check(bytes: &[u8]) -> Result<(), Error> {
         let blank = page(bytes, table.spare).is_none_or(|page| page.iter().all(|byte| *byte == 0));
         if !blank || !taken.insert(table.spare) || table.spare >= u32_at(bytes, 12) {
             return wrong("is not free", table.spare);
+        }
+        if table.chain.iter().any(|index| *index > table.spare) {
+            return wrong("is kept free before the pages in use", table.spare);
         }
         for (step, &index) in table.chain.iter().enumerate() {
             let Some(page) = page(bytes, index) else {
@@ -490,6 +535,42 @@ mod tests {
         assert_eq!((u32_at(data, 12), u32_at(data, 16)), (3, 7));
         assert_eq!((u16_at(data, 32), u16_at(data, 34)), (20, 0));
         assert_eq!(u16_at(data, row(data, 19).unwrap() + 2), 19 * 32);
+    }
+
+    #[test]
+    fn new_rows_go_to_the_spare_page_first() {
+        // Page 3 is spare, and the rows went to 4 and 5 instead.
+        let mut bytes = loose(ARTISTS, &artists(3));
+        for (at, value) in [(12, 6), (32, 3), (40, 5)] {
+            set32(&mut bytes, at, value);
+        }
+        set32(page_mut(&mut bytes, 2), 12, 4);
+        bytes.extend([0; PAGE]);
+        for (index, count) in [(4, 4), (5, 5)] {
+            let mut data = fresh(index, ARTISTS, &artists(count));
+            set32(&mut data, 12, index + 1);
+            bytes.extend(data);
+        }
+        let mut told = bytes.clone();
+        for (index, next) in [(2, 4), (4, 5), (5, 3)] {
+            let page = page_mut(&mut told, index);
+            set32(page, 12, next);
+            set32(page, 16, 7);
+            for slot in 0..slots(page) {
+                let at = row(page, slot).unwrap();
+                set16(page, at + 2, slot as u16 * 32);
+            }
+        }
+        set32(page_mut(&mut told, 1), 16, 1);
+        assert!(check(&told).unwrap_err().to_string().contains("before the pages in use"));
+
+        for bytes in [bytes, told] {
+            let tidied = tidy(bytes, None, "2026-12-27").unwrap();
+            let table = &tables(&tidied).unwrap()[0];
+            assert_eq!((&table.chain[..], table.spare), (&[1, 2, 3, 4][..], 5));
+            let counts = table.chain[1..].iter().map(|index| slots(page(&tidied, *index).unwrap()));
+            assert_eq!(counts.collect::<Vec<_>>(), [3, 4, 5]);
+        }
     }
 
     #[test]
