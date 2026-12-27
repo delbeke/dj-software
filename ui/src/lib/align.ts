@@ -1,16 +1,16 @@
 // Where each overview sits on the time both decks share. One pixel is the same
-// time on both, and the playheads stand still at one place while the tracks
-// move under them. So the picture is the mix as it plays, or as it would be if
-// the waiting deck started now.
+// time on both, and both playheads are at one place. So the picture is the mix
+// as it plays, or as it would be if the waiting deck started now. The tracks
+// stand still while everything fits, and the playheads move over them.
 
 import type { View } from "./waveform";
 
 /** A track as it is heard: seconds at the tempo of its deck. */
 export type Lane = { position: number; length: number };
 
-/** Where the playheads stand. What is left of a track matters more than what
- * has been played, so only this part of the width shows the past. */
-export const PLAYHEAD = 0.1;
+/** The part of the width that shows the past at least, once the played part
+ * has to make room. What is left of a track matters more than what was played. */
+export const PAST = 0.1;
 
 export function laneOf(frame: number, duration: number, rate: number, tempo: number): Lane | null {
   if (!(duration > 0) || !(rate > 0) || !(tempo > 0)) return null;
@@ -19,13 +19,18 @@ export function laneOf(frame: number, duration: number, rate: number, tempo: num
 
 /**
  * The part of the track that `index` shows, as fractions of it. The longer
- * track sets the scale: from its first beat, all of it fits after the playhead.
+ * track sets the scale, with `PAST` to spare. The playheads move right as far as
+ * the played part needs, and stop where the rest of a track would no longer fit.
  */
 export function sharedView(index: number, lanes: readonly (Lane | null)[]): View {
   const lane = lanes[index];
   if (!lane) return { origin: 0, span: 1 };
-  const seconds = Math.max(...lanes.map((item) => item?.length ?? 0)) / (1 - PLAYHEAD);
-  return { origin: (lane.position - PLAYHEAD * seconds) / lane.length, span: seconds / lane.length };
+  const loaded = lanes.filter((item) => item !== null);
+  const seconds = Math.max(...loaded.map((item) => item.length)) / (1 - PAST);
+  const played = Math.max(0, ...loaded.map((item) => item.position));
+  const rest = Math.max(0, ...loaded.map((item) => item.length - item.position));
+  const playhead = Math.min(played, seconds - rest);
+  return { origin: (lane.position - playhead) / lane.length, span: seconds / lane.length };
 }
 
 /** Both decks report here on every drawn frame and read their own part back. */
