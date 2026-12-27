@@ -19,13 +19,14 @@ use rekordcrate::pdb::{self, DatabaseType, PageContent, PageType, PlainPageType}
 use rekordcrate::pdb::{PlaylistEntry, PlaylistTreeNodeId, RowGroup, TrackId};
 use rekordcrate::util::{ColorIndex, FileType, Rating};
 use rekordcrate::DeviceExport;
+use sha2::{Digest, Sha512};
 
 use crate::analysis::{Analysis, Mark};
 use crate::anlz;
 use crate::mp3;
 use crate::pages;
 use crate::one_library::{self, OneLibrary, Row};
-use crate::{analysis_paths, Colour, Error, Picture, Stick};
+use crate::{analysis_paths, Colour, Error, Origin, Picture, Stick};
 use crate::{LIBRARY, ONE_LIBRARY, SYNC_STATE, TAG_LIBRARY};
 
 /// What rekordbox allows in the name of a folder and of a file.
@@ -55,6 +56,10 @@ pub struct Sound<'a> {
     pub frames: &'a [[f32; 2]],
     pub sample_rate: u32,
 }
+
+/// The collection our tracks are from, which rekordbox has a number for. It
+/// only has to be another one than that of a rekordbox: "DJsw".
+const COLLECTION: u32 = 0x444a_7377;
 
 pub struct Export {
     root: PathBuf,
@@ -405,6 +410,7 @@ impl Export {
                 })
             })
             .map_err(failed)?;
+        number(&mut db).map_err(failed)?;
         fill(&mut db, self.playlist.0, &self.playlist.1).map_err(failed)?;
         db.flush().map_err(failed)?;
         let before = fs::read(self.root.join(LIBRARY)).ok();
@@ -461,10 +467,32 @@ fn rows(library: &Path, stick: &Path) -> Result<HashMap<u32, Row>, Error> {
             if stick.join(other.trim_start_matches('/')).is_file() {
                 track.artwork_path = other;
             }
-            let (path, master) = analysis.get(&id.0).cloned().unwrap_or_default();
-            (id.0, Row { track, analysis: path, master })
+            let (path, origin) = analysis.get(&id.0).cloned().unwrap_or_default();
+            (id.0, Row { track, analysis: path, origin })
         })
         .collect())
+}
+
+/// Say of every track that has no origin that it is from here, each with a
+/// number of its own, because rekordbox never lets two tracks share one. The
+/// number comes from the path, so the next export gives the same.
+fn number(db: &mut Database<Cursor<Vec<u8>>>) -> rekordcrate::Result<()> {
+    let mut taken: HashSet<Origin> =
+        db.iter_rows::<pdb::Track>()?.map(|row| Ok(Origin::of(row))).collect()?;
+    db.iter_rows::<pdb::Track>()?.filter(|row| Ok(row.unknown2 == 0)).for_each(|row| {
+        let path = row.offsets.inner.file_path.clone().into_string().unwrap_or_default();
+        let hash = Sha512::digest(path.to_lowercase());
+        // As large as the numbers of rekordbox get, and never 0.
+        let start = u32::from_le_bytes([hash[0], hash[1], hash[2], hash[3]]) & 0x0fff_ffff;
+        let mut origin = Origin { collection: COLLECTION, number: start.max(1) };
+        while !taken.insert(origin) {
+            origin.number = origin.number % 0x0fff_ffff + 1;
+        }
+        row.unknown2 = origin.number;
+        row.unknown3 = origin.collection as u16;
+        row.unknown4 = (origin.collection >> 16) as u16;
+        Ok(())
+    })
 }
 
 /// The playlist with this name, one that is in no folder first.
@@ -769,7 +797,7 @@ mod tests {
         let events: Vec<u32> =
             db.iter_rows::<pdb::History>().unwrap().map(|row| Ok(row.num_tracks)).collect().unwrap();
         assert_eq!(events, [2], "one event, with the number of tracks");
-        assert!(bench.root().join(TAG_LIBRARY).is_file(), "rekordbox needs all three");
+        assert!(bench.root().join(TAG_LIBRARY).is_file(), "as on every stick of rekordbox");
         // The settings of the player are the DJ's own.
         assert!(!bench.root().join("PIONEER/MYSETTING.DAT").exists());
     }
@@ -911,11 +939,36 @@ mod tests {
         export.save().unwrap();
         assert_eq!(lists(&bench), [text("Friday", "Two One Two"), text("Saturday", "Three")]);
 
+        // The same origin in both, and no two tracks with the same.
+        let device = |bench: &Bench| {
+            let mut out: Vec<Origin> = analysis_paths(&bench.root().join(LIBRARY))
+                .unwrap()
+                .into_values()
+                .map(|(_, origin)| origin)
+                .collect();
+            out.sort_by_key(|origin| origin.number);
+            out
+        };
+        let newest = |bench: &Bench| -> Vec<Origin> {
+            one(bench)
+                .prepare("SELECT masterDbId, masterContentId FROM content ORDER BY masterContentId")
+                .unwrap()
+                .query_map([], |row| Ok(Origin { collection: row.get(0)?, number: row.get(1)? }))
+                .unwrap()
+                .map(Result::unwrap)
+                .collect()
+        };
+        let origins = device(&bench);
+        assert_eq!(origins, newest(&bench));
+        assert_eq!(origins.iter().collect::<HashSet<_>>().len(), 3);
+        assert!(origins.iter().all(|origin| origin.collection == COLLECTION && origin.number > 0));
+
         // One that is there keeps what an export does not touch.
         let mut export = bench.open();
         export.playlist("Friday", &[three]).unwrap();
         export.save().unwrap();
         assert_eq!(lists(&bench), [text("Friday", "Three"), text("Saturday", "Three")]);
+        assert_eq!((device(&bench), newest(&bench)), (origins.clone(), origins));
         let count: i64 = one(&bench)
             .query_row("SELECT numberOfContents FROM property", [], |row| row.get(0))
             .unwrap();

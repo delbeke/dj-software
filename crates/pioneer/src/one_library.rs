@@ -14,7 +14,7 @@ use sha2::{Digest, Sha512};
 
 use crate::cipher::{Cipher, PAGE, RESERVED};
 use crate::write::{failed, today};
-use crate::{Error, Node, ONE_LIBRARY};
+use crate::{Error, Node, Origin, ONE_LIBRARY};
 
 const SCHEMA: &str = include_str!("one_library.sql");
 
@@ -22,7 +22,7 @@ const SCHEMA: &str = include_str!("one_library.sql");
 pub(crate) struct Row {
     pub(crate) track: rekordcrate::Track,
     pub(crate) analysis: String,
-    pub(crate) master: u32,
+    pub(crate) origin: Origin,
 }
 
 pub(crate) struct OneLibrary {
@@ -207,6 +207,12 @@ fn content(db: &Connection, row: &Row) -> rusqlite::Result<i64> {
         .optional()?;
     if let Some(id) = there {
         db.execute("UPDATE content SET bpmx100 = ?2 WHERE content_id = ?1", [id, tempo])?;
+        // An export from before tracks had an origin.
+        db.execute(
+            "UPDATE content SET masterDbId = ?2, masterContentId = ?3
+             WHERE content_id = ?1 AND ifnull(masterContentId, 0) = 0",
+            params![id, row.origin.collection, row.origin.number],
+        )?;
         return Ok(id);
     }
     let named = |table: &str, name: &str| -> rusqlite::Result<Option<i64>> {
@@ -274,7 +280,7 @@ fn content(db: &Connection, row: &Row) -> rusqlite::Result<i64> {
          VALUES (
             ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17,
             ?18, ?19, ?20, ?21, ?22, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31,
-            ?32, 1, '', 0, ?33, ?34, 41, 788224, 0)",
+            ?32, 1, '', ?33, ?34, ?35, 41, 788224, 0)",
         params![
             track.title,
             track.mix_name,
@@ -309,7 +315,8 @@ fn content(db: &Connection, row: &Row) -> rusqlite::Result<i64> {
             track.isrc,
             track.play_count,
             track.autoload_hotcues,
-            row.master,
+            row.origin.collection,
+            row.origin.number,
             row.analysis,
         ],
     )?;

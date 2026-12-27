@@ -42,7 +42,7 @@ pub use write::{plays, Export, Sound, Tags};
 
 const LIBRARY: &str = "PIONEER/rekordbox/export.pdb";
 const ONE_LIBRARY: &str = "PIONEER/rekordbox/exportLibrary.db";
-/// The tags of the Device Library. rekordbox does not update a stick without it.
+/// The tags of the Device Library. Every stick of rekordbox has it.
 const TAG_LIBRARY: &str = "PIONEER/rekordbox/exportExt.pdb";
 /// What rekordbox 7.3 and later remember of the last time they made both
 /// libraries the same.
@@ -222,9 +222,26 @@ impl Stick {
     }
 }
 
-/// The analysis file of each track, and its number in the collection it came
-/// from. The friendlier rows leave these out.
-fn analysis_paths(library: &Path) -> Result<HashMap<u32, (String, u32)>, Error> {
+/// The collection a track came from, and its number there. rekordbox knows a
+/// track in both libraries by these.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+struct Origin {
+    collection: u32,
+    number: u32,
+}
+
+impl Origin {
+    fn of(row: &pdb::Track) -> Self {
+        Self {
+            collection: u32::from(row.unknown3) | u32::from(row.unknown4) << 16,
+            number: row.unknown2,
+        }
+    }
+}
+
+/// The analysis file of each track, and where it came from. The friendlier
+/// rows leave these out.
+fn analysis_paths(library: &Path) -> Result<HashMap<u32, (String, Origin)>, Error> {
     let unreadable = |err: rekordcrate::Error| Error::Unreadable(err.to_string());
     let file = File::open(library).map_err(|err| Error::Unreadable(err.to_string()))?;
     let mut db = Database::open_non_persistent(BufReader::new(file), DatabaseType::Plain)
@@ -232,7 +249,7 @@ fn analysis_paths(library: &Path) -> Result<HashMap<u32, (String, u32)>, Error> 
     let rows = db.iter_rows::<pdb::Track>().map_err(unreadable)?;
     rows.map(|row| {
         let path = row.offsets.inner.analyze_path.clone();
-        Ok((row.id.0, (path.into_string().unwrap_or_default(), row.unknown2)))
+        Ok((row.id.0, (path.into_string().unwrap_or_default(), Origin::of(row))))
     })
     .collect()
     .map_err(unreadable)
