@@ -1427,10 +1427,113 @@ body.dragging * {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 3px 0;
+  padding: 3px 8px 3px 0;
+}
+
+.stick {
+  display: grid;
+  gap: 14px;
+  padding: 4px 0;
+  font-size: 13px;
+}
+
+.stick select {
+  border: 1px solid #2f333c;
+  border-radius: 4px;
+  background: #0e0f12;
+  padding: 5px 8px;
+}
+
+.stick-form .under {
+  display: grid;
+  grid-column: 2;
+  gap: 4px;
+  min-height: 18px;
+}
+
+/* The rows of the USB dialogs: what it is, then the thing itself. */
+.stick-form {
+  display: grid;
+  grid-template-columns: 64px minmax(0, 1fr);
+  gap: 12px;
+  align-items: baseline;
+}
+
+.stick-form .folder-row select {
+  flex: 1;
+  min-width: 0;
+}
+
+.stick-form .path {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.stick-pick {
+  display: grid;
+  gap: 8px;
+}
+
+.stick-run,
+.stick-end,
+.stick-notes {
+  display: grid;
+  gap: 6px;
+}
+
+.stick-run .counts {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 20px;
+  font-variant-numeric: tabular-nums;
+}
+
+.stick-run .now {
+  overflow: hidden;
+  color: var(--text-quiet);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.stick-end .line {
+  font-size: 15px;
+}
+
+.stick-notes ul {
+  display: grid;
+  gap: 8px;
+  max-height: 32vh;
+  margin: 0;
+  padding: 0;
+  overflow: auto;
+  list-style: none;
+}
+
+.stick-notes li {
+  display: grid;
+}
+
+.bar {
+  height: 8px;
+  background: var(--idle);
+}
+
+.bar > div {
+  height: 100%;
+  background: var(--idle-text);
+  transition: width 400ms linear;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bar > div {
+    transition: none;
+  }
 }
 
 .stick-list .name {
+  flex: 1;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

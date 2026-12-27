@@ -13,7 +13,7 @@ use dj_pioneer::{Analysis, Export, Mark, Sound, Tags, MEMORY_CUES};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-use super::{drives, hex, stick_name, volume, Shared, SAME_MARK};
+use super::{drives, hex, size, stick_name, volume, Shared, SAME_MARK};
 
 /// Gives every export a folder of its own.
 static STAGES: AtomicU32 = AtomicU32::new(0);
@@ -70,10 +70,19 @@ impl Shared {
                 order.push(hit.id);
             }
         }
-        self.note(|run| run.total = order.len());
         let number = STAGES.fetch_add(1, Ordering::Relaxed);
         let stage = std::env::temp_dir().join(format!("dj-stick-{}-{number}", std::process::id()));
         let mut export = Export::open(&asked.path, &stage).map_err(text)?;
+
+        let mut sizes = Vec::new();
+        for id in &order {
+            let source = self.library()?.existing_path(*id).ok().flatten();
+            let hit = hits.iter().find(|hit| hit.id == *id);
+            sizes.push(source.zip(hit).map_or((0, false), |(source, hit)| {
+                (size(&source), !export.alike(&tags(hit), &source).is_empty())
+            }));
+        }
+        self.begin(name.clone(), &asked.path, sizes);
 
         let mut placed = std::collections::HashMap::new();
         for id in order {
@@ -91,7 +100,7 @@ impl Shared {
                 Sent::Refused(reason) => self.refuse(&hit.title, &reason),
                 Sent::Stopped => break,
             }
-            self.note(|run| run.done += 1);
+            self.stepped();
         }
         if self.stopped() {
             self.note(|run| {
@@ -104,6 +113,7 @@ impl Shared {
         if tracks.is_empty() {
             return Err("none of its tracks can go on the drive".into());
         }
+        self.note(|run| run.title.clear());
         export.playlist(&name, &tracks).map_err(text)?;
         export.save().map_err(text)?;
         self.note(|run| run.playlists.push(asked.node));
@@ -139,6 +149,7 @@ impl Shared {
             .alike(&tags, &source)
             .into_iter()
             .find(|(_, path)| same(path));
+        self.note(|run| run.pace.known(known.is_some()));
 
         if let Some((id, _)) = &known {
             let updated = match seconds {
@@ -352,6 +363,7 @@ mod tests {
         }
         let run = bench.send(node);
         assert_eq!((run.added, run.known, run.done, run.total), (2, 0, 2, 2), "{run:?}");
+        assert_eq!((run.what.as_str(), run.drive.as_str(), run.part), ("Friday", "USB", 1.0));
         assert_eq!(run.error, None);
         assert_eq!(run.notes.len(), 1, "the second one has no grid: {run:?}");
 

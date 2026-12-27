@@ -8,6 +8,12 @@ export function why(failure: unknown): string {
   return failure instanceof Error ? failure.message : "The host did not answer.";
 }
 
+/** Over the bar. The run can be another one than the dialog was opened for. */
+export function runTitle(run: StickRun): string {
+  if (!run.what) return run.export ? "Exporting…" : "Importing…";
+  return run.export ? `Exporting “${run.what}” to ${run.drive}` : `Importing “${run.what}” from ${run.drive}`;
+}
+
 export class Follow {
   run = $state<StickRun | null>(null);
   error = $state("");

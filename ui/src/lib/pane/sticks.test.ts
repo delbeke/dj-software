@@ -1,4 +1,4 @@
-import { depth, playlistsIn, summary, targetNote, toggled, unreadable, type StickNode, type StickRun } from "./sticks.ts";
+import { depth, outcome, picked, playlistsIn, progress, targetNote, toggled, unreadable, type StickNode, type StickRun } from "./sticks.ts";
 
 function same(actual: unknown, expected: unknown) {
   const [left, right] = [JSON.stringify(actual), JSON.stringify(expected)];
@@ -22,19 +22,36 @@ const some = toggled(nodes, new Set([4, 5]), nodes[0]);
 same([...some].sort(), [2, 4, 5]);
 same([...toggled(nodes, some, nodes[0])], [5]);
 
+same(picked(nodes, new Set()), "Nothing chosen");
+same(picked(nodes, new Set([5])), "1 playlist, 38 tracks");
+same(picked(nodes, new Set([2, 4])), "2 playlists, 12 tracks");
+
 const run: StickRun = {
-  running: false, export: false, cancelled: false, done: 38, total: 38, title: "",
-  added: 37, known: 1, playlists: [8], notes: [], error: null,
+  running: false, export: false, cancelled: false, what: "Friday", drive: "USB", done: 38, total: 38, title: "",
+  added: 37, known: 1, playlists: [8], notes: [], error: null, part: 1, leftSeconds: null,
 };
-same(summary(run), "37 tracks copied, 1 already in your library.");
-same(summary({ ...run, added: 1, known: 0 }), "1 track copied.");
-same(summary({ ...run, cancelled: true }).startsWith("Stopped before a playlist was made. "), true);
-same(summary({ ...run, error: "the disk is full" }).startsWith("The import stopped. "), true);
+same(outcome(run), { line: "“Friday” is in your library.", counts: "37 tracks copied, 1 already in your library", next: "You can take the USB out." });
+same(outcome({ ...run, added: 1, known: 0 }).counts, "1 track copied");
+same(outcome({ ...run, what: "2 playlists", playlists: [8, 9] }).line, "2 playlists are in your library.");
+same(outcome({ ...run, playlists: [] }).line, "No playlist was made.");
+same(outcome({ ...run, cancelled: true }).next, "Import again to go on from here.");
+same(outcome({ ...run, error: "the disk is full" }).line, "The import stopped.");
 
 const out = { ...run, export: true };
-same(summary(out).startsWith("The playlist is on the USB. 37 tracks copied, 1 already on it."), true);
-same(summary({ ...out, cancelled: true }), "Stopped. The USB is as it was.");
-same(summary({ ...out, error: "the drive is full" }).startsWith("The export stopped. "), true);
+same(outcome(out).line, "“Friday” is on USB.");
+same(outcome(out).counts, "37 tracks copied, 1 already on it");
+same(outcome({ ...out, cancelled: true }).next, "The USB is as it was.");
+same(outcome({ ...out, error: "the drive is full" }).next, "The playlists on the USB are as they were.");
+
+const busy = { ...out, running: true, done: 13, title: "Waterfall", part: 0.3, leftSeconds: 250 };
+same(progress(busy), { count: "Track 14 of 38", left: "about 4 min left", now: "Waterfall" });
+same(progress({ ...busy, leftSeconds: null }).left, "");
+same(
+  [3, 10, 31, 57, 100].map((leftSeconds) => progress({ ...busy, leftSeconds }).left),
+  ["a few seconds left", "about 10 s left", "about 40 s left", "about 1 min left", "about 2 min left"],
+);
+same(progress({ ...busy, done: 38, title: "" }).now, "Finishing…");
+same(progress({ ...busy, done: 0, total: 0, title: "", leftSeconds: null }), { count: "", left: "", now: "Reading the playlist…" });
 
 const usb = { name: "USB", path: "E:\\", prepared: true, format: "FAT32" };
 same(targetNote(usb, nodes, "Friday").includes("with 3 tracks"), true);

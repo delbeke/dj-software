@@ -125,9 +125,15 @@ The key is shown as the catalogue stores it, a note name such as `C#m`. The rule
 - In the list, `·` waits, `◌` in the box ink is being measured, and an orange `!` could not be measured. The reason is on the `!` when the pointer is over it. A white `!` on red is a missing file.
 - A track that is measured again shows `·` and `◌` like a new one.
 
+## The bar
+
+- A bar is for work somebody waits for with a USB stick in their hand: an import and an export. It is 8 px high and square, the box ink on the box ground, so it is as quiet as a box in `idle`. It never turns green, orange, or red. A problem is told in words when the work is done.
+- Under it, `Track 14 of 38` is at the left and `about 4 min left` at the right, and the title of the track is below in the quiet text. The time appears after three seconds. In the last minute it counts in tens of seconds.
+- The bar follows the bytes, not the number of tracks, because one file can be twenty times another.
+
 ## In the code
 
-The colours are custom properties at the top of `ui/src/app.css`. The box is `ui/src/lib/StatusBox.svelte`, its numerals are `glyphs.ts`, and the rules above are `status.ts`. Use those. Do not write a hex value or a second box in a component. A state is worked out in a plain function with a test, and the component only draws it.
+The colours are custom properties at the top of `ui/src/app.css`. The box is `ui/src/lib/StatusBox.svelte`, its numerals are `glyphs.ts`, and the rules above are `status.ts`. The bar is `ui/src/lib/Bar.svelte`. Use those. Do not write a hex value or a second box in a component. A state is worked out in a plain function with a test, and the component only draws it.
 
 The deck strips have this style. The library list does not have its chips yet.
 

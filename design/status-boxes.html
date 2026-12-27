@@ -105,6 +105,8 @@ p{margin:0 0 20px;max-width:70ch;color:#b4b8c1}
 .field output{text-align:right;font-variant-numeric:tabular-nums}
 .field select,.field input[type=number]{grid-column:2/4;background:#1a1d24;border:1px solid #3a3f4a;padding:5px 8px;width:100%}
 .field input[type=range]{width:100%;accent-color:#c9ced8}
+.bar{height:8px;background:var(--idle)}.bar>div{height:100%;background:var(--ink)}
+.run{max-width:580px;font-size:13px}.run>div:not(.bar){display:flex;justify-content:space-between;margin-top:8px}.run .dim{color:#8b909a}
 .sheet{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:24px 20px}
 .sheet figure{margin:0}.sheet .box{width:118px;height:53px}.sheet .box.sq{width:60px}
 .sheet figcaption{margin-top:8px;font-size:14px;color:#b4b8c1;line-height:1.4}.sheet b{color:#e7e8ec;font-weight:600}
@@ -129,6 +131,13 @@ p{margin:0 0 20px;max-width:70ch;color:#b4b8c1}
   </div>
   <h2>Every state</h2>
   <div class="sheet" id="sheet"></div>
+  <h2 style="margin-top:40px">The bar</h2>
+  <p>Only for an import or an export of a USB stick, where somebody waits.</p>
+  <div class="run">
+    <div class="bar" role="progressbar" aria-label="Exporting" aria-valuemin="0" aria-valuemax="100" aria-valuenow="36"><div style="width:36%"></div></div>
+    <div><span>Track 14 of 38</span><span>about 4 min left</span></div>
+    <div class="dim">Tell Me Why</div>
+  </div>
 </main>
 <script>
 {
