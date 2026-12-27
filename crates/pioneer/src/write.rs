@@ -25,7 +25,8 @@ use crate::anlz;
 use crate::mp3;
 use crate::pages;
 use crate::one_library::{self, OneLibrary, Row};
-use crate::{analysis_paths, Colour, Error, Picture, Stick, LIBRARY, ONE_LIBRARY};
+use crate::{analysis_paths, Colour, Error, Picture, Stick};
+use crate::{LIBRARY, ONE_LIBRARY, SYNC_STATE, TAG_LIBRARY};
 
 /// What rekordbox allows in the name of a folder and of a file.
 const FOLDER: usize = 48;
@@ -371,6 +372,17 @@ impl Export {
         }
         for (staged, target) in &self.changed {
             put(target, &fs::read(staged).map_err(disk)?)?;
+        }
+        let tags = self.root.join(TAG_LIBRARY);
+        if !tags.is_file() {
+            put(&tags, &pages::no_tags()?)?;
+        }
+        // It is about the libraries that go now. Without it rekordbox compares
+        // the two again, as on a stick it sees for the first time.
+        let state = self.root.join(SYNC_STATE);
+        if state.is_file() {
+            put(&state.with_extension("db.bak"), &fs::read(&state).map_err(disk)?)?;
+            fs::remove_file(&state).map_err(disk)?;
         }
         put(&other, &one.after)?;
         // From here on a library names the new files, so they stay.
@@ -757,6 +769,7 @@ mod tests {
         let events: Vec<u32> =
             db.iter_rows::<pdb::History>().unwrap().map(|row| Ok(row.num_tracks)).collect().unwrap();
         assert_eq!(events, [2], "one event, with the number of tracks");
+        assert!(bench.root().join(TAG_LIBRARY).is_file(), "rekordbox needs all three");
         // The settings of the player are the DJ's own.
         assert!(!bench.root().join("PIONEER/MYSETTING.DAT").exists());
     }
@@ -803,6 +816,11 @@ mod tests {
         assert_eq!(alike, [(id, bench.root().join("Contents/AC_DC/UnknownAlbum/one.wav"))]);
         assert!(export.place(&tags("One"), &source, 1).is_none());
         assert!(export.update(id, &marks(125.0), 10.0).unwrap());
+        // What rekordbox left there.
+        let mut theirs = pages::no_tags().unwrap();
+        theirs[20] = 9;
+        fs::write(bench.root().join(TAG_LIBRARY), &theirs).unwrap();
+        fs::write(bench.root().join(SYNC_STATE), b"state").unwrap();
         assert_eq!(Stick::open(&bench.root()).unwrap().analysis(
             Stick::open(&bench.root()).unwrap().track(id).unwrap()
         ), Some(marks(120.0)), "nothing changes before it is saved");
@@ -811,7 +829,9 @@ mod tests {
         let stick = Stick::open(&bench.root()).unwrap();
         assert_eq!(stick.analysis(stick.track(id).unwrap()), Some(marks(125.0)));
         let backups = bench.files().len() - before.len();
-        assert_eq!(backups, 2, "one of each library, {:?}", bench.files());
+        assert_eq!(backups, 3, "each library and the state, {:?}", bench.files());
+        assert_eq!(fs::read(bench.root().join(TAG_LIBRARY)).unwrap(), theirs);
+        assert!(!bench.root().join(SYNC_STATE).exists());
     }
 
     #[test]

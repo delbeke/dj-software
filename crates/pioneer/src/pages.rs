@@ -17,6 +17,8 @@ const HEAP: usize = 40;
 const GROUP: usize = 16;
 const NONE: u32 = 0x03ff_ffff;
 const EMPTY_SLOT: u32 = NONE << 3;
+/// How many pages an index page can list.
+const SLOTS: usize = 1004;
 
 const TRACKS: u32 = 0;
 const ARTISTS: u32 = 2;
@@ -114,6 +116,63 @@ fn fresh(index: u32, kind: u32, rows: &[Vec<u8>]) -> Vec<u8> {
     set16(&mut page, 28, (PAGE - HEAP - used - table) as u16);
     set16(&mut page, 30, used as u16);
     page
+}
+
+/// A page that starts a table and has no rows itself.
+fn index_page(index: u32, kind: u32) -> Vec<u8> {
+    let mut page = vec![0; PAGE];
+    for (at, value) in [(4, index), (8, kind), (16, 1), (24, 0x64 << 24)] {
+        set32(&mut page, at, value);
+    }
+    set32(&mut page, 32, 0x1fff_1fff);
+    set32(&mut page, 36, SLOTS as u32);
+    set32(&mut page, 40, index);
+    set32(&mut page, 48, NONE);
+    set32(&mut page, 56, 0x1fff << 16);
+    for slot in 0..SLOTS {
+        set32(&mut page, 60 + 4 * slot, EMPTY_SLOT);
+    }
+    page
+}
+
+/// The library of tags for a stick that has none, with no tags in it. The one
+/// row it does have names the collection the tags come from: 0, for none, as
+/// in the OneLibrary.
+pub(crate) fn no_tags() -> Result<Vec<u8>, Error> {
+    const KINDS: u32 = 9;
+    const SOURCE: u32 = 7;
+    let mut bytes = vec![0; PAGE];
+    for (at, value) in [(4, PAGE as u32), (8, KINDS), (12, 2 * KINDS + 1), (16, 5), (20, 1)] {
+        set32(&mut bytes, at, value);
+    }
+    let mut row = vec![0; 60];
+    row[1] = 7;
+    // Where its texts are, all of them empty.
+    row[28..40].copy_from_slice(&[3, 0x22, 0x23, 0x24, 0x25, 0x26, 3, 3, 3, 3, 3, 0]);
+    let mut tables = Vec::new();
+    for kind in 0..KINDS {
+        let first = 2 * kind + 1;
+        bytes.extend(index_page(first, kind));
+        let mut chain = vec![first];
+        if kind == SOURCE {
+            let mut page = fresh(first + 1, kind, &[row.clone()]);
+            set32(&mut page, 16, 1);
+            set16(&mut page, 32, 1);
+            set16(&mut page, group(0) + 2, 1);
+            bytes.extend(page);
+            chain.push(first + 1);
+        } else {
+            bytes.extend([0; PAGE]);
+        }
+        let at = 28 + 16 * kind as usize;
+        set32(&mut bytes, at, kind);
+        set32(&mut bytes, at + 8, first);
+        tables.push(Table { kind, spare: if kind == SOURCE { 0 } else { first + 1 }, chain });
+    }
+    link(&mut bytes, &mut tables);
+    bytes.truncate(2 * KINDS as usize * PAGE);
+    check(&bytes)?;
+    Ok(bytes)
 }
 
 /// The event rekordbox writes when it is done with a stick.
@@ -431,6 +490,14 @@ mod tests {
         assert_eq!((u32_at(data, 12), u32_at(data, 16)), (3, 7));
         assert_eq!((u16_at(data, 32), u16_at(data, 34)), (20, 0));
         assert_eq!(u16_at(data, row(data, 19).unwrap() + 2), 19 * 32);
+    }
+
+    #[test]
+    fn a_library_without_tags_has_its_nine_tables() {
+        let bytes = no_tags().unwrap();
+        let tables = tables(&bytes).unwrap();
+        assert_eq!(tables.iter().map(|table| table.kind).collect::<Vec<_>>(), Vec::from_iter(0..9));
+        assert_eq!((bytes.len(), tables[7].chain.len()), (18 * PAGE, 2));
     }
 
     #[test]

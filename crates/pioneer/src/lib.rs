@@ -42,6 +42,11 @@ pub use write::{plays, Export, Sound, Tags};
 
 const LIBRARY: &str = "PIONEER/rekordbox/export.pdb";
 const ONE_LIBRARY: &str = "PIONEER/rekordbox/exportLibrary.db";
+/// The tags of the Device Library. rekordbox does not update a stick without it.
+const TAG_LIBRARY: &str = "PIONEER/rekordbox/exportExt.pdb";
+/// What rekordbox 7.3 and later remember of the last time they made both
+/// libraries the same.
+const SYNC_STATE: &str = "PIONEER/rekordbox/exportSyncCore.db";
 
 #[derive(Debug)]
 pub enum Error {
