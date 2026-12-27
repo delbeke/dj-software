@@ -92,6 +92,19 @@ Stored with the track, in the database, not only in a side cache:
 
 A file cache for the heavy waveform is fine as an extra. The database is what gets backed up and what a filter runs against. Mixxx's split (beats and cues in SQLite, waveform blobs beside it) is the lesson; a cache keyed only by mtime is not enough on its own ([05-analysis](research/05-analysis.md)).
 
+### rekordbox USB sticks
+
+A stick that rekordbox prepared for CDJs is a source to copy from. It is only read, and nothing in the library points at it, so it can be pulled out afterwards.
+
+- New audio is copied to `DJ Imports` in the music folder, in a folder named after the stick. `library.imports` in `dj.toml` moves it.
+- A track the library already has, by its audio, is not copied. It only joins the playlist.
+- Your own work wins. An imported cue takes an empty pad. An imported grid replaces one the analyser measured, never one set by hand. Title, rating, colour, and key come over for a new track only.
+- Playlists land in a folder named after the stick. Importing the same one again changes nothing. When it has changed on the stick, the new one gets a number and yours stays.
+- A track on a deck keeps its cues and grid, and the dialog says so.
+- The names and colours of cues are dropped, because a mark here has neither.
+
+rekordbox plays an MP3 that LAME tagged one frame later than our decoder does, 26 ms at 44.1 kHz. The import takes that off. Export has to put it back.
+
 ## Config
 
 Many options, one file, and a default for every key so a new install mixes without editing it. Changing a default is a file edit or a control write. Restart is only required for things that open a device: sound card, sample rate, buffer size, and whether a network port is bound.

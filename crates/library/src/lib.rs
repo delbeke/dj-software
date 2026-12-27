@@ -20,7 +20,7 @@ pub use edit::TrackEdit;
 pub use fold::fold;
 pub use history::{PlayHit, SessionSummary};
 pub use scan::Scan;
-pub use tags::{ExtraTags, FileFacts};
+pub use tags::{read_tags, ExtraTags, FileFacts};
 pub use tree::{EntryHit, Node, NodeEdit, NodeKind};
 
 use std::path::{Path, PathBuf};
@@ -588,6 +588,18 @@ impl Library {
             }
         }
         Ok(None)
+    }
+
+    /// The track with this audio, wherever its files are.
+    pub fn track_with_hash(&self, hash: &[u8; 32]) -> Result<Option<i64>> {
+        self.conn
+            .query_row(
+                "SELECT id FROM tracks WHERE audio_hash = ?1",
+                [hash.as_slice()],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(Error::from)
     }
 
     pub fn track_at(&self, root_id: i64, relative_path: &str) -> Result<Option<i64>> {

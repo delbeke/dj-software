@@ -18,6 +18,7 @@ import {
 import { sourceKey, type NodeView, type Row } from "./model";
 import { freeName } from "./nodeActions";
 import { plural, type Pane } from "./pane.svelte";
+import type { StickRun } from "./sticks";
 
 function uniqueTracks(list: Row[]): number[] {
   return [...new Set(list.map((row) => row.id))];
@@ -194,4 +195,10 @@ export function imported(pane: Pane, result: ImportResult) {
     );
   }
   void pane.refresh();
+}
+
+/** Show the playlist an import from a stick made. */
+export async function importedStick(pane: Pane, run: StickRun) {
+  await pane.refresh();
+  if (run.playlists.length) pane.open({ kind: "node", id: run.playlists[0] });
 }

@@ -7,7 +7,8 @@
   import { saveNode } from "./nodeActions";
   import NodeDialog from "./NodeDialog.svelte";
   import type { Pane } from "./pane.svelte";
-  import { imported, saveTracks } from "./trackActions";
+  import StickDialog from "./StickDialog.svelte";
+  import { imported, importedStick, saveTracks } from "./trackActions";
   import TrackDialog from "./TrackDialog.svelte";
 
   let { pane }: { pane: Pane } = $props();
@@ -70,6 +71,10 @@
     onclose={() => (pane.importDialog = null)}
     ondone={(result) => imported(pane, result)}
   />
+{/if}
+
+{#if pane.stickDialog}
+  <StickDialog onclose={() => (pane.stickDialog = false)} ondone={(run) => void importedStick(pane, run)} />
 {/if}
 
 {#if pane.confirm}

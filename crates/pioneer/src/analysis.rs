@@ -1,0 +1,300 @@
+//! The beat grid and the cues of one track, from its analysis files.
+//!
+//! rekordbox stores a time as whole milliseconds, and a grid as one time per
+//! beat. A grid with one tempo is fitted through all of its beats, which gives
+//! back the fraction the rounding took.
+
+use std::io::Cursor;
+use std::path::Path;
+
+use binrw::BinRead;
+use rekordcrate::anlz::{Beat, Content, CueListType, CueType, ANLZ};
+
+use crate::mp3;
+
+/// Everything in seconds from the first sample our decoder gives.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Analysis {
+    pub grid: Option<Grid>,
+    /// Pad and mark. Pad `0` is hot cue A.
+    pub hot: Vec<(u8, Mark)>,
+    pub memory: Vec<Mark>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Grid {
+    /// One tempo. `first` is a first beat of a bar.
+    Fixed { bpm: f64, first: f64 },
+    /// Every beat, from a first beat of a bar on.
+    Beats { bpm: f64, beats: Vec<f64> },
+}
+
+/// A cue, or a loop when it has an end.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Mark {
+    pub start: f64,
+    pub end: Option<f64>,
+}
+
+/// How far a beat may lie from the fitted line before the grid counts as one
+/// that changes tempo.
+const STRAIGHT: f64 = 0.004;
+
+pub(crate) fn read(folder: &Path, audio: &Path) -> Option<Analysis> {
+    let dat = parse(&folder.join("ANLZ0000.DAT"))?;
+    let ext = parse(&folder.join("ANLZ0000.EXT"));
+    let columns = ext.iter().flat_map(|file| &file.sections).find_map(|section| {
+        match &section.content {
+            Content::WaveformDetail(wave) => Some(wave.data.len()),
+            _ => None,
+        }
+    });
+    let late = mp3::late(audio, columns);
+
+    let mut out = Analysis::default();
+    // The newer list has every pad. The older ones hold the pads an old
+    // player knows, so they only fill what the newer one leaves open.
+    for file in ext.iter().chain([&dat]) {
+        for section in &file.sections {
+            if let Content::ExtendedCueList(list) = &section.content {
+                for cue in &list.cues {
+                    let mark = mark(&cue.cue_type, cue.time, cue.loop_time, late);
+                    out.add(&list.list_type, cue.hot_cue, mark);
+                }
+            }
+        }
+    }
+    for file in ext.iter().chain([&dat]) {
+        for section in &file.sections {
+            if let Content::CueList(list) = &section.content {
+                for cue in &list.cues {
+                    let mark = mark(&cue.cue_type, cue.time, cue.loop_time, late);
+                    out.add(&list.list_type, cue.hot_cue, mark);
+                }
+            }
+        }
+    }
+    out.hot.sort_by_key(|(pad, _)| *pad);
+    out.memory.sort_by(|a, b| a.start.total_cmp(&b.start));
+    out.grid = dat.sections.iter().find_map(|section| match &section.content {
+        Content::BeatGrid(grid) => fit(&grid.beats, late),
+        _ => None,
+    });
+    Some(out)
+}
+
+fn parse(path: &Path) -> Option<ANLZ> {
+    let bytes = std::fs::read(path).ok()?;
+    ANLZ::read(&mut Cursor::new(bytes)).ok()
+}
+
+impl Analysis {
+    fn add(&mut self, list: &CueListType, pad: u32, mark: Mark) {
+        match list {
+            CueListType::HotCues => {
+                let Some(pad) = pad.checked_sub(1).and_then(|pad| u8::try_from(pad).ok()) else {
+                    return;
+                };
+                if self.hot.iter().all(|(taken, _)| *taken != pad) {
+                    self.hot.push((pad, mark));
+                }
+            }
+            CueListType::MemoryCues => {
+                // The two lists round the end of a loop differently.
+                let known = self.memory.iter().any(|known| {
+                    (known.start - mark.start).abs() < 0.002
+                        && known.end.is_some() == mark.end.is_some()
+                });
+                if !known {
+                    self.memory.push(mark);
+                }
+            }
+        }
+    }
+}
+
+fn mark(kind: &CueType, start: u32, end: u32, late: f64) -> Mark {
+    let seconds = |ms: u32| (f64::from(ms) / 1000.0 - late).max(0.0);
+    Mark {
+        start: seconds(start),
+        end: (*kind == CueType::Loop && end != u32::MAX && end > start).then(|| seconds(end)),
+    }
+}
+
+fn fit(beats: &[Beat], late: f64) -> Option<Grid> {
+    let times: Vec<f64> = beats
+        .iter()
+        .map(|beat| f64::from(beat.time) / 1000.0 - late)
+        .collect();
+    let bar = beats
+        .iter()
+        .zip(&times)
+        .position(|(beat, time)| beat.beat_number == 1 && *time >= 0.0)?;
+    let stated = f64::from(beats[bar].tempo) / 100.0;
+    if beats.len() < 2 {
+        return (stated > 0.0).then_some(Grid::Fixed {
+            bpm: stated,
+            first: times[bar],
+        });
+    }
+    let count = times.len() as f64;
+    let middle = (count - 1.0) / 2.0;
+    let mean = times.iter().sum::<f64>() / count;
+    let (mut over, mut under) = (0.0, 0.0);
+    for (index, time) in times.iter().enumerate() {
+        let from = index as f64 - middle;
+        over += from * (time - mean);
+        under += from * from;
+    }
+    let period = over / under;
+    if !(period.is_finite() && period > 0.0) {
+        return None;
+    }
+    let line = |index: usize| mean + (index as f64 - middle) * period;
+    let straight = beats.iter().all(|beat| beat.tempo == beats[0].tempo)
+        && times
+            .iter()
+            .enumerate()
+            .all(|(index, time)| (time - line(index)).abs() <= STRAIGHT);
+    if !straight {
+        return Some(Grid::Beats {
+            bpm: if stated > 0.0 { stated } else { 60.0 / period },
+            beats: times[bar..].to_vec(),
+        });
+    }
+    // The tempo rekordbox shows, when it runs through the whole track within
+    // a millisecond of the fit. Otherwise its two decimals hide the rest.
+    let drift = (60.0 / stated - period).abs() * middle;
+    let bpm = if stated > 0.0 && drift < 0.001 {
+        stated
+    } else {
+        60.0 / period
+    };
+    Some(Grid::Fixed {
+        bpm,
+        first: line(bar).max(0.0),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn beats(bpm: f64, stated: u16, start_ms: f64, first: u16, count: usize) -> Vec<Beat> {
+        (0..count)
+            .map(|index| Beat {
+                beat_number: (first - 1 + index as u16) % 4 + 1,
+                tempo: stated,
+                time: (start_ms + index as f64 * 60_000.0 / bpm).floor() as u32,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn rounded_beats_give_the_tempo_back() {
+        let Some(Grid::Fixed { bpm, first }) = fit(&beats(124.0, 12_400, 71.0, 4, 741), 0.0) else {
+            panic!("one tempo");
+        };
+        assert_eq!(bpm, 124.0);
+        // The grid starts on beat 4, so the bar starts one beat later.
+        assert!((first - (0.071 + 60.0 / 124.0)).abs() < 0.001, "{first}");
+    }
+
+    #[test]
+    fn a_tempo_between_two_decimals_does_not_drift() {
+        // rekordbox shows 124.76 for this one.
+        let Some(Grid::Fixed { bpm, .. }) = fit(&beats(124.7643, 12_476, 97.0, 1, 867), 0.0) else {
+            panic!("one tempo");
+        };
+        assert!((bpm - 124.7643).abs() < 0.0005, "{bpm}");
+    }
+
+    #[test]
+    fn a_tempo_that_changes_keeps_every_beat() {
+        let mut list = beats(120.0, 12_000, 0.0, 3, 8);
+        for (index, beat) in list.iter_mut().enumerate().skip(4) {
+            beat.tempo = 10_000;
+            beat.time = 2_000 + (index as u32 - 4) * 600;
+        }
+        let Some(Grid::Beats { beats, .. }) = fit(&list, 0.0) else {
+            panic!("two tempos");
+        };
+        assert_eq!(beats, [1.0, 1.5, 2.0, 2.6, 3.2, 3.8]);
+    }
+
+    #[test]
+    fn a_late_file_moves_the_grid_and_not_before_the_start() {
+        let list = beats(120.0, 12_000, 10.0, 1, 100);
+        let Some(Grid::Fixed { first, .. }) = fit(&list, 0.026) else {
+            panic!("one tempo");
+        };
+        assert!((first - 1.984).abs() < 0.001, "the next bar, {first}");
+        assert_eq!(mark(&CueType::Point, 0, u32::MAX, 0.026).start, 0.0);
+    }
+
+    /// One `ANLZ` file with these sections: name, header past 12 bytes, content.
+    fn file(sections: &[(&[u8; 4], Vec<u8>, Vec<u8>)]) -> Vec<u8> {
+        let mut body = Vec::new();
+        for (name, head, content) in sections {
+            body.extend_from_slice(*name);
+            body.extend_from_slice(&(12 + head.len() as u32).to_be_bytes());
+            body.extend_from_slice(&((12 + head.len() + content.len()) as u32).to_be_bytes());
+            body.extend_from_slice(head);
+            body.extend_from_slice(content);
+        }
+        let mut out = b"PMAI".to_vec();
+        out.extend_from_slice(&28u32.to_be_bytes());
+        out.extend_from_slice(&(28 + body.len() as u32).to_be_bytes());
+        out.extend_from_slice(&[0; 16]);
+        out.extend_from_slice(&body);
+        out
+    }
+
+    /// A list of cues in the older form: pad, start, end.
+    fn cues(hot: bool, list: &[(u32, u32, u32)]) -> (&'static [u8; 4], Vec<u8>, Vec<u8>) {
+        let mut head = u32::from(hot).to_be_bytes().to_vec();
+        head.extend_from_slice(&[0, 0]);
+        head.extend_from_slice(&(list.len() as u16).to_be_bytes());
+        head.extend_from_slice(&[0xff; 4]);
+        let mut content = Vec::new();
+        for (pad, start, end) in list {
+            content.extend_from_slice(b"PCPT");
+            content.extend_from_slice(&28u32.to_be_bytes());
+            content.extend_from_slice(&56u32.to_be_bytes());
+            content.extend_from_slice(&pad.to_be_bytes());
+            content.extend_from_slice(&[0, 0, 0, 0, 0, 0x10, 0, 0, 0xff, 0xff, 0xff, 0xff]);
+            content.extend_from_slice(&[if *end == u32::MAX { 1 } else { 2 }, 0, 3, 0xe8]);
+            content.extend_from_slice(&start.to_be_bytes());
+            content.extend_from_slice(&end.to_be_bytes());
+            content.extend_from_slice(&[0; 16]);
+        }
+        (b"PCOB", head, content)
+    }
+
+    #[test]
+    fn cues_and_loops_come_from_both_files_once() {
+        let dir = std::env::temp_dir().join(format!("dj-anlz-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let none = u32::MAX;
+        let dat = file(&[
+            cues(true, &[(2, 9_000, none), (1, 25, 7_894)]),
+            cues(false, &[(0, 1_000, 2_000), (0, 500, none)]),
+        ]);
+        let ext = file(&[
+            cues(true, &[(4, 100, none), (2, 8_000, none)]),
+            cues(false, &[(0, 1_000, 2_001)]),
+        ]);
+        std::fs::write(dir.join("ANLZ0000.DAT"), dat).unwrap();
+        std::fs::write(dir.join("ANLZ0000.EXT"), ext).unwrap();
+        let found = read(&dir, Path::new("track.wav")).unwrap();
+        let point = |start| Mark { start, end: None };
+        let looped = |start, end| Mark { start, end: Some(end) };
+        assert_eq!(
+            found.hot,
+            [(0, looped(0.025, 7.894)), (1, point(8.0)), (3, point(0.1))]
+        );
+        assert_eq!(found.memory, [point(0.5), looped(1.0, 2.001)]);
+        assert_eq!(found.grid, None);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}

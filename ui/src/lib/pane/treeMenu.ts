@@ -26,10 +26,11 @@ export function openTreeMenu(pane: Pane, event: MouseEvent, target: TreeTarget) 
 function itemsFor(pane: Pane, target: TreeTarget): MenuItem[] {
   switch (target.kind) {
     case "empty":
-      return creating(pane, null);
+      return [...creating(pane, null), { separator: true }, fromStick(pane)];
     case "collection":
       return [
         { label: "Add files…", action: () => startImport(pane, null, null) },
+        fromStick(pane),
         { label: "Analyse what is missing", action: () => void analyseMissing(pane) },
         { separator: true },
         { label: "Reset played state", action: () => void resetPlayed(pane, target) },
@@ -56,6 +57,10 @@ function itemsFor(pane: Pane, target: TreeTarget): MenuItem[] {
     case "node":
       return nodeItems(pane, target.node);
   }
+}
+
+function fromStick(pane: Pane): MenuItem {
+  return { label: "Import from rekordbox USB…", action: () => (pane.stickDialog = true) };
 }
 
 function creating(pane: Pane, parent: number | null): MenuItem[] {

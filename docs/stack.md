@@ -83,6 +83,7 @@ Rust has no garbage collector, so nothing pauses the audio callback, and ownersh
 | Wait-free queues between callback and workers | `rtrb` | MIT / Apache-2.0 |
 | Time stretch for key lock, sample-rate conversion | Our own, on `rustfft` | MIT / Apache-2.0 |
 | Library database | `rusqlite` (bundled SQLite) | MIT |
+| Read the USB sticks rekordbox makes | `rekordcrate` | MPL-2.0 |
 | Search that ignores accents: letters written as plain ASCII | `deunicode` | BSD-3-Clause |
 | MIDI | `midir` | MIT |
 | OSC show stream | `rosc` | MIT / Apache-2.0 |
@@ -154,7 +155,7 @@ Control binds to localhost by default. The show stream is off until the config t
 ## Repository layout
 
 ```text
-crates/        Rust workspace (engine, analyser, library, controllers, show, protocol, host)
+crates/        Rust workspace (engine, analyser, library, pioneer, controllers, show, protocol, host)
 ui/            Tauri app and Svelte front end
 mappings/      Controller mapping files we write ourselves (ddj-flx4 first)
 experiments/   Python notebooks and scripts for analysis experiments; not shipped

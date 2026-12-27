@@ -4,6 +4,9 @@
 [library]
 # Seconds a track has to be heard on the main output before it counts as played.
 played_after_seconds = 30
+# Where the audio of a rekordbox stick is copied to, in a folder per stick.
+# Left out, it is "DJ Imports" in your music folder.
+# imports = 'D:\Music\DJ Imports'
 
 [deck]
 # A track with no stored main cue waits on its first sound.
