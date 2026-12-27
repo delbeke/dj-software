@@ -1134,9 +1134,18 @@ body.dragging * {
   opacity: 0.8;
 }
 
+/* A layer of its own: an outline on the deck lies under the waves and the boxes. */
 .deck.drop-deck {
-  outline: 2px solid #5b8def;
-  outline-offset: -2px;
+  position: relative;
+}
+
+.deck.drop-deck::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  border: 2px solid #5b8def;
+  pointer-events: none;
 }
 
 .context-menu {
