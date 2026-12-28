@@ -289,6 +289,8 @@ Many options, one file, a default for every key. Live controls win after launch.
 - [x] The controller's sound card is used when it is plugged in at the start, and the default output otherwise
 - [x] A controller plugged in after the start connects, and the sound moves to its card. The search rests while it is connected and starts again when it is gone
 - [x] When the controller is unplugged, the decks go on through the default output, and the sound goes back when it returns
+- [x] When a deck plays and none of the sound arrives at the card, the card is opened again
+- [ ] Find out why Windows sometimes opens the FLX4 without playing anything. Opening it 24 times in a row did not show it
 - [x] Plugging in the FLX4 after the start checked on the unit: buttons, lights, fader positions, and sound. The same after unplugging it, with a deck stopped and with one playing
 - [x] The crossfader can be switched off in the settings strip, and `mixer.crossfader` sets how it starts
 - [ ] One config file with a default for every key

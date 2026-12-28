@@ -178,6 +178,11 @@ pub fn serve(options: &ScreenOptions) -> Result<(), HostError> {
         if let Some(plug) = plug.as_mut() {
             plug.look(&mut decks);
         }
+        if decks.check_sound(Instant::now()) {
+            if let Some(plug) = plug.as_mut() {
+                plug.card_lost();
+            }
+        }
         match listener.accept() {
             Ok((stream, _)) => {
                 let catalogue = Catalogue {

@@ -22,6 +22,7 @@ use dj_protocol::{CuePoint, DeckState, GainState, LiveState};
 use rtrb::Consumer;
 
 use crate::handover::{Handover, LoadTicket};
+use crate::heard::{Meter, Sent, Verdict, Watch};
 use crate::output::{render_engine, Directed};
 use crate::panel::Panel;
 use crate::snapshot::{DeckCues, DeckShot, Snapshot, DECKS};
@@ -413,6 +414,12 @@ pub struct Output {
     stage: Arc<Stage>,
     home: (SyncSender<Rig>, Receiver<Rig>),
     errors: Arc<AtomicU64>,
+    /// What the callback writes, and what the card in use makes of it.
+    sent: Arc<Sent>,
+    meter: Option<Meter>,
+    watch: Watch,
+    #[cfg(test)]
+    reopened: bool,
 }
 
 impl Output {
@@ -439,6 +446,11 @@ impl Output {
             stage,
             home,
             errors: Arc::new(AtomicU64::new(0)),
+            sent: Arc::default(),
+            meter: None,
+            watch: Watch::default(),
+            #[cfg(test)]
+            reopened: false,
         }
     }
 
@@ -481,6 +493,38 @@ impl Output {
         true
     }
 
+    /// Open the card again when a deck plays and none of it arrives there. See
+    /// [`crate::heard`]. Called many times a second. True when the card did
+    /// not open and the sound is on another output now.
+    pub fn check_sound(&mut self, now: Instant) -> bool {
+        let Sink::Card { name, .. } = &self.sink else {
+            return false;
+        };
+        let heard = self.meter.as_ref().and_then(Meter::peak);
+        match self.watch.look(now, self.sent.take(), heard) {
+            Verdict::Fine => false,
+            Verdict::Reopen => {
+                let name = name.clone();
+                #[cfg(test)]
+                {
+                    self.reopened = true;
+                }
+                eprintln!("No sound arrives at {name}. Opening it again.");
+                match self.move_to(&name) {
+                    Ok(()) => false,
+                    Err(err) => {
+                        eprintln!("{err}");
+                        !self.is_on(&name)
+                    }
+                }
+            }
+            Verdict::GiveUp => {
+                eprintln!("Still no sound at {name}. Restart the app, or unplug the card.");
+                false
+            }
+        }
+    }
+
     pub fn on_clock(&self) -> bool {
         matches!(self.sink, Sink::Clock { .. })
     }
@@ -493,6 +537,7 @@ impl Output {
             return;
         }
         self.sink = Sink::Nothing;
+        self.watch = Watch::default();
         self.start(opened);
     }
 
@@ -520,12 +565,14 @@ impl Output {
         let channels = opened.channels;
         let stage = Arc::clone(&self.stage);
         let errors = Arc::clone(&self.errors);
+        let sent = Arc::clone(&self.sent);
         let stream = opened
             .device
             .build_output_stream(
                 &opened.config,
                 move |data: &mut [f32], _: &cpal::OutputCallbackInfo| {
                     lent.service(&stage, data, channels);
+                    sent.note(data);
                 },
                 move |_err| {
                     errors.fetch_add(1, Ordering::Relaxed);
@@ -537,6 +584,7 @@ impl Output {
             .play()
             .map_err(|err| HostError::Stream(err.to_string()))?;
         println!("{} · {} Hz · {channels} ch", opened.name, opened.rate);
+        self.meter = Meter::of(&opened.name);
         self.sink = Sink::Card {
             name: opened.name,
             _stream: stream,
@@ -666,6 +714,67 @@ mod tests {
         assert_eq!(open(Some("Speakers"), true).as_deref(), Some("Speakers"));
         assert_eq!(open(Some("gone"), true), None, "a name is not replaced");
         assert_eq!(first_open(None, None, plugged(true)).unwrap(), "default");
+    }
+
+    /// Needs the FLX4 and a second output that is silent. The tone is at
+    /// -34 dBFS and only on the main channels:
+    /// `cargo test -p dj-host a_card_that_takes -- --ignored --nocapture`
+    #[test]
+    #[ignore = "plays on the FLX4"]
+    fn a_card_that_takes_the_sound_and_plays_none_is_opened_again() {
+        let (mut queue, commands) = rtrb::RingBuffer::new(8);
+        let stage = Stage::new();
+        let mut output = Output::idle(Arc::clone(&stage), commands);
+        let mut rig = output.home.1.try_recv().unwrap();
+        let tone = (0..48_000 * 20)
+            .map(|frame| [0.02 * (frame as f32 * 0.0576).sin(); 2])
+            .collect();
+        rig.engine.deck_mut(0).unwrap().load(Audio::from_frames(48_000, tone));
+        output.home.0.try_send(rig).ok().unwrap();
+        queue
+            .push(Directed {
+                deck: 0,
+                command: dj_engine::Command::Play,
+            })
+            .unwrap();
+        output.start(open_device(Some("FLX4")));
+        assert!(output.is_on("FLX4"));
+
+        let listen = |output: &mut Output, millis: u64| {
+            let until = Instant::now() + Duration::from_millis(millis);
+            let (mut loudest, mut changes) = (0.0f32, 0);
+            let mut measured = output.meter.is_some();
+            while Instant::now() < until {
+                assert!(!output.check_sound(Instant::now()));
+                let peak = output.meter.as_ref().and_then(Meter::peak);
+                measured &= peak.is_some();
+                loudest = loudest.max(peak.unwrap_or(0.0));
+                changes += usize::from(std::mem::take(&mut output.reopened));
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            assert!(measured, "the card has a meter");
+            (loudest, changes)
+        };
+        let (heard, changes) = listen(&mut output, 4_000);
+        println!("healthy: heard {heard}, opened again {changes} times");
+        assert!(heard > 0.01);
+        assert_eq!(changes, 0);
+
+        // The fault cannot be ordered, so listen at an output nobody uses.
+        use cpal::traits::HostTrait;
+        let other = cpal::default_host()
+            .output_devices()
+            .unwrap()
+            .filter_map(|device| device.name().ok())
+            .find(|name| !name.contains("FLX4"))
+            .expect("a second output");
+        output.meter = Meter::of(&other);
+        println!("{other}: {:?}", output.meter.as_ref().map(Meter::peak));
+        let (heard, changes) = listen(&mut output, 6_000);
+        println!("fault: heard {heard}, opened again {changes} times");
+        assert_eq!(changes, 1, "one repair is enough");
+        assert!(heard > 0.01, "the sound is back");
+        assert!(output.is_on("FLX4"));
     }
 
     #[test]

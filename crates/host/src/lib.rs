@@ -9,6 +9,7 @@ mod controller;
 mod desk;
 mod gain;
 mod handover;
+mod heard;
 #[cfg(test)]
 #[path = "../../engine/tests/heap/mod.rs"]
 mod heap;

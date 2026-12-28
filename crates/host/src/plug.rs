@@ -213,6 +213,16 @@ impl Plug {
         }
     }
 
+    /// The controller's card did not open again, and the sound went elsewhere.
+    /// Bring it back as after an unplug.
+    pub(crate) fn card_lost(&mut self) {
+        if self.with_sound && self.is_connected() {
+            let now = Instant::now();
+            self.returning = true;
+            self.card = Some((now + CARD, now + LOOK));
+        }
+    }
+
     fn look_for_card(&mut self, now: Instant, decks: &mut Output) {
         let Some((until, next)) = self.card else {
             return;
