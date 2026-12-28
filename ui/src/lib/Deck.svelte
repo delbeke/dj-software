@@ -11,7 +11,7 @@
   import { drag } from "./pane/drag.svelte";
   import { attachWaveform, liveLoop, loopKey, type Edit } from "./waveform";
 
-  type Stamp = DeckLive & { receivedAt: number };
+  type Stamp = DeckLive & { at: number };
 
   let {
     index,
@@ -80,7 +80,7 @@
     return {
       position,
       speed: state.speed,
-      receivedAt: state.receivedAt,
+      at: state.at,
       loopStart: inLoop ? state.loopStart : null,
       loopEnd: inLoop ? state.loopEnd : null,
       duration: state.duration,
@@ -89,26 +89,24 @@
 
   $effect(() => {
     const state = live;
-    const duration = state?.duration || view?.durationFrames || 0;
-    if (!state) {
-      head = null;
-      ghostHead = null;
-    } else {
-      head = follow(head, sample(state, state.position, true));
-      ghostHead =
-        state.slipPosition == null
-          ? null
-          : follow(ghostHead, sample(state, state.slipPosition, false));
-    }
+    const now = performance.now();
+    head = state && follow(head, sample(state, state.position, true), now);
+    ghostHead =
+      state?.slipPosition == null ? null : follow(ghostHead, sample(state, state.slipPosition, false), now);
+  });
+
+  // One loop for as long as the deck is on the screen. The frame's own time is
+  // even; the moment its callback runs is not.
+  onMount(() => {
     let handle = 0;
     const tick = (now: number) => {
       const frame = head ? drawnAt(head, now) : 0;
       shown = frame;
-      const span = duration > 0 ? duration : 0;
+      const span = length > 0 ? length : 0;
       const fraction = track ? (span > 0 ? frame / span : 0) : -1;
       const unheard = ghostHead ? drawnAt(ghostHead, now) : -1;
       const ghostFraction = track && unheard >= 0 && span > 0 ? unheard / span : -1;
-      const firingFrame = state?.firingCue;
+      const firingFrame = live?.firingCue;
       const firingFraction =
         track && firingFrame != null && span > 0 ? firingFrame / span : -1;
       detail?.centre(looking(span));

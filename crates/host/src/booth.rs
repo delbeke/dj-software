@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicBool, AtomicI64, AtomicPtr, AtomicU64, Ordering};
 use std::sync::mpsc::{sync_channel, Receiver, SyncSender};
 use std::sync::Arc;
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use cpal::traits::{DeviceTrait, StreamTrait};
 use cpal::StreamConfig;
@@ -63,6 +63,8 @@ pub struct Stage {
     load_lock: AtomicBool,
     /// The newest snapshot, and what the controller tells the screen.
     panel: Arc<Panel>,
+    /// Zero on the clock the screen gets its times in.
+    opened: Instant,
 }
 
 impl Stage {
@@ -76,6 +78,7 @@ impl Stage {
             installs: AtomicU64::new(0),
             load_lock: AtomicBool::new(true),
             panel: Arc::new(Panel::new(&Engine::new(48_000))),
+            opened: Instant::now(),
         })
     }
 
@@ -150,8 +153,10 @@ impl Stage {
         }
     }
 
-    pub fn publish(&self, engine: &Engine) {
+    /// `at` is when the callback asked for the buffer.
+    pub fn publish(&self, engine: &Engine, at: Instant) {
         let mut shot = Snapshot::of(engine);
+        shot.at = at;
         shot.revision = self.installs.load(Ordering::Relaxed);
         for (index, deck) in shot.decks.iter_mut().enumerate() {
             if let Some(deck) = deck {
@@ -163,11 +168,18 @@ impl Stage {
         self.panel.publish(shot);
     }
 
+    /// Milliseconds on the clock the screen gets its times in.
+    fn clock(&self, at: Instant) -> f64 {
+        at.saturating_duration_since(self.opened).as_secs_f64() * 1000.0
+    }
+
     /// The message for the screen.
     pub fn live(&self) -> LiveState {
         let shot = self.panel.look(|shot| *shot);
         LiveState {
             revision: shot.revision,
+            at: self.clock(shot.at),
+            sent: self.clock(Instant::now()),
             decks: shot
                 .decks
                 .iter()
@@ -310,9 +322,10 @@ pub fn service(
     data: &mut [f32],
     channels: u16,
 ) {
+    let at = Instant::now();
     stage.install(engine);
     render_engine(engine, commands, data, channels);
-    stage.publish(engine);
+    stage.publish(engine, at);
 }
 
 fn cue_points(cues: &DeckCues) -> Vec<CuePoint> {
@@ -617,6 +630,21 @@ mod tests {
     fn put(stage: &Stage, deck: usize, load: Prepared) {
         let ticket = stage.accept(deck).expect("a deck");
         stage.offer(deck, &ticket, load);
+    }
+
+    #[test]
+    fn a_position_comes_with_the_moment_its_buffer_was_asked_for() {
+        let stage = Stage::new();
+        let engine = Engine::new(48_000);
+        let asked = Instant::now();
+        std::thread::sleep(Duration::from_millis(5));
+        stage.publish(&engine, asked);
+        let first = stage.live();
+        assert!(first.sent - first.at >= 5.0, "{} after {}", first.sent, first.at);
+        stage.publish(&engine, asked + Duration::from_millis(10));
+        let second = stage.live();
+        assert!((second.at - first.at - 10.0).abs() < 1e-6, "{} after {}", second.at, first.at);
+        assert!(second.sent >= first.sent);
     }
 
     #[test]

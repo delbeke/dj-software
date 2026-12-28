@@ -105,6 +105,23 @@ The same shader draws the beat grid. `Frame.grid` carries up to 64 sections (sta
 
 Mixxx spends more care on *when* the marker is shown (DAC time and vsync). openDJ spends more care on *what* is in the texture (RMS, mips, real samples, phrases) and on keeping the draw off the CPU. Both refuse to let the widget read the engine's playhead directly.
 
+## Smooth movement in a web view
+
+Our screen drew with WebGL2 from the start and still did not move evenly. The renderer was not the cause. Measured in Edge at 120 Hz and 175% scaling, on a WASAPI card, with the zoomed wave 1072 pixels wide:
+
+| | Before | After |
+|---|---|---|
+| Position against its arrival at the page | up to 7 ms off | does not matter |
+| Unevenness of the step between two frames, 95th percentile | 9% | 0.1% |
+| Change in the picture after a move by whole pixels, against its contrast | 32% | 0 |
+| Script time per frame, median | 0.7 ms | 0.3 to 0.4 ms |
+
+- **Time.** The card asks for a buffer every 10 ms, the host sends every 16 ms, and a frame comes every 8 ms. A position without its moment is off by the beat between those three. The callback stamps the snapshot when it is asked for the buffer, and the page finds the distance between the two clocks from the quickest message of the last seconds (`HostClock` in `ui/src/lib/motion.ts`). What is left is under a millisecond and fades over half a second.
+- **The frame's own time.** `requestAnimationFrame` hands the callback the time of the frame. `performance.now()` inside it has the jitter of the script. The frame's time can lie before the last message, so the line has to run backwards too.
+- **Shimmer.** The slices in a window were grouped into one column per pixel, again for every position, so each group changed as the window moved. The whole track is now one texture, uploaded once. The shader averages the slices a pixel covers, at any fraction of a pixel. The overview creeps a pixel or two a second, where that averaging makes the peaks swell and shrink, so it moves by whole pixels.
+- **Pixels.** At 175% a canvas is not a whole number of device pixels wide, and a rounded size gets stretched by the browser. `ResizeObserver` with `device-pixel-content-box` gives the size it really has.
+- **Left alone.** `desynchronized: true` skips the compositor, which saves latency and not jitter, and can tear.
+
 ## What we should take
 
 - Store peaks during analysis. Never scan the file to paint a frame.

@@ -141,6 +141,8 @@ export function paintTags(
   context.textAlign = "center";
   context.strokeStyle = SELECTED;
   context.lineWidth = 2;
+  // Letters go where the flag is, not on the nearest whole pixel.
+  context.textRendering = "geometricPrecision";
   for (const tag of tags) {
     if (tag.selected) {
       context.fillStyle = SELECTED;

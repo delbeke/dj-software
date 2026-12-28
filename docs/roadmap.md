@@ -314,6 +314,8 @@ The screen loads a track over localhost and listens for position and speed. This
 - [ ] Real samples at high zoom
 - [ ] Playhead latency compensation from the sound card's delay
 - [x] Make the movement look smooth
+- [x] The waves slide without jitter or shimmer: a position comes with its moment, and a move does not cut the picture anew ([04-waveforms.md](research/04-waveforms.md#smooth-movement-in-a-web-view))
+- [ ] Pieter looks at the movement in the app window with his own tracks
 - [x] The overviews share one scale, and the next track lines up with the playhead of the playing one ([direction.md](direction.md#screen))
 - [ ] Align track mode: both tracks zoomed out, a gesture moves the grid
 

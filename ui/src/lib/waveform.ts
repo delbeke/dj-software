@@ -78,6 +78,9 @@ export function leadIn(playhead: number, firing: number, view: View): { from: nu
   return to > from ? { from, to } : null;
 }
 
+/** A track has more slices than a texture may be wide, so they go on in the next row. */
+const TEXTURE_WIDTH = 4096;
+
 const VERT = `#version 300 es
 layout(location = 0) in vec2 position;
 out vec2 uv;
@@ -92,6 +95,12 @@ precision highp float;
 in vec2 uv;
 out vec4 color;
 uniform sampler2D wave;
+// The place in the texture at the left edge, as a whole texel and the rest.
+// One float for both runs out of digits near the end of a long track.
+uniform int texelAt;
+uniform float texelPart;
+uniform float texelSpan;
+uniform int texels;
 uniform float beatOrigin;
 uniform float beatEvery;
 uniform float cueAt[24];
@@ -112,18 +121,42 @@ uniform float ghost;
 uniform float firing;
 uniform float leadFrom;
 uniform float leadTo;
-uniform float sampleAt;
-uniform float sampleSpan;
 uniform float detailView;
 uniform float banded;
 
+vec4 texel(int index) {
+  if (index < 0 || index >= texels) return vec4(0.0);
+  return texelFetch(wave, ivec2(index % ${TEXTURE_WIDTH}, index / ${TEXTURE_WIDTH}), 0);
+}
+
+// How much of the pixel a band of this level fills. A band without any level
+// fills nothing, also on the pixel that lies on the centre line.
+float filled(float level, float dist, float aa) {
+  return smoothstep(level + aa, level - aa, dist) * min(1.0, level / aa);
+}
+
+// The levels at a place between texels.
+vec4 levelAt(float place) {
+  float from = floor(place - 0.5);
+  int index = texelAt + int(from);
+  return mix(texel(index), texel(index + 1), place - 0.5 - from);
+}
+
 void main() {
-  // Outside the track (before the start, after the end) is empty. Clamping
-  // would smear the first or last slice across that gap.
-  float heard = sampleAt + uv.x * sampleSpan;
-  float onTrack = step(0.0, heard) * step(heard, 1.0);
+  float place = texelPart + uv.x * texelSpan;
+  float wide = max(fwidth(place), 1.0e-6);
+  // Outside the track (before the start, after the end) is empty.
+  float onTrack = clamp((float(texelAt) + place) / wide + 0.5, 0.0, 1.0)
+    * clamp((float(texels - texelAt) - place) / wide + 0.5, 0.0, 1.0);
+  // Everything the pixel covers counts for its part. The same slices then look
+  // the same wherever they are between two pixels, so the wave slides.
   // Banded: low, mid, high, peak. An older picture: body, unused, unused, peak.
-  vec4 level = texture(wave, vec2(clamp(heard, 0.0, 1.0), 0.5)) * onTrack;
+  int taps = clamp(int(ceil(wide)), 1, 8);
+  vec4 level = vec4(0.0);
+  for (int i = 0; i < taps; i++) {
+    level += levelAt(place + ((float(i) + 0.5) / float(taps) - 0.5) * wide);
+  }
+  level *= onTrack / float(taps);
   float peak = max(level.a, max(level.r, max(level.g, level.b)));
   // Full scale stops short of the top and bottom. The band that is left is
   // where the beat marks stay visible, because a loud peak cannot cover them.
@@ -137,7 +170,7 @@ void main() {
   // The overview can show time before and after the track. The window's own
   // ground there makes the ends of the track visible, also a silent one.
   if (detailView < 0.5) bg = mix(vec3(0.055, 0.059, 0.071), bg, onTrack);
-  float peakAmt = smoothstep(peak + aa, peak - aa, dist) * onTrack;
+  float peakAmt = filled(peak, dist, aa) * onTrack;
   vec3 shade;
   if (banded > 0.5) {
     // Lows at the back, highs in front, so each band shows where it is
@@ -146,13 +179,13 @@ void main() {
     // of slices, its loudest sample is near full scale, and the fringe would
     // be a solid bar.
     shade = mix(bg, ${glsl(BAND.peak)}, peakAmt * detailView);
-    shade = mix(shade, ${glsl(BAND.low)}, smoothstep(level.r + aa, level.r - aa, dist) * onTrack);
+    shade = mix(shade, ${glsl(BAND.low)}, filled(level.r, dist, aa) * onTrack);
     // The front two are partly see-through, so a band keeps showing where
     // another lies over it.
-    shade = mix(shade, ${glsl(BAND.mid)}, smoothstep(level.g + aa, level.g - aa, dist) * onTrack * ${BAND_OPACITY.mid.toFixed(2)});
-    shade = mix(shade, ${glsl(BAND.high)}, smoothstep(level.b + aa, level.b - aa, dist) * onTrack * ${BAND_OPACITY.high.toFixed(2)});
+    shade = mix(shade, ${glsl(BAND.mid)}, filled(level.g, dist, aa) * onTrack * ${BAND_OPACITY.mid.toFixed(2)});
+    shade = mix(shade, ${glsl(BAND.high)}, filled(level.b, dist, aa) * onTrack * ${BAND_OPACITY.high.toFixed(2)});
   } else {
-    float bodyAmt = smoothstep(level.r + aa, level.r - aa, dist) * onTrack;
+    float bodyAmt = filled(level.r, dist, aa) * onTrack;
     shade = mix(bg, vec3(0.80, 0.86, 0.92), peakAmt);
     shade = mix(shade, vec3(0.38, 0.52, 0.66), bodyAmt);
   }
@@ -276,13 +309,15 @@ const EDIT_BEATS = 4;
 const OPEN_BAR = "#7fe3dc";
 const BAR_FONT = "600 11px 'Segoe UI', system-ui, sans-serif";
 const DETAIL_SECONDS = 8;
+/** The columns of the overview are made again at most this often while its scale moves. */
+const COLUMNS_MS = 200;
 
 export function attachWaveform(
   canvas: HTMLCanvasElement,
   detail = false,
   overlay: HTMLCanvasElement | null = null,
 ) {
-  const context = canvas.getContext("webgl2", { alpha: false, antialias: false });
+  const context = canvas.getContext("webgl2", { alpha: false, antialias: false, depth: false });
   if (!context) {
     return {
       draw(_wave: Wave) {},
@@ -301,9 +336,19 @@ export function attachWaveform(
   const tags = overlay?.getContext("2d") ?? null;
   const gl: WebGL2RenderingContext = context;
   const program = programOf(gl, VERT, FRAG);
+  gl.useProgram(program);
+  // Asking for a location is slow, so each is asked for once.
+  const places = new Map<string, WebGLUniformLocation | null>();
+  const at = (name: string) => {
+    let place = places.get(name);
+    if (place === undefined) places.set(name, (place = gl.getUniformLocation(program, name)));
+    return place;
+  };
   const buffer = gl.createBuffer();
   gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
   gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
+  gl.enableVertexAttribArray(0);
+  gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
   const texture = gl.createTexture();
   gl.bindTexture(gl.TEXTURE_2D, texture);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
@@ -312,23 +357,50 @@ export function attachWaveform(
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
   gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
 
-  const observer = new ResizeObserver(() => {
+  // The size in device pixels as the browser lays the canvas out. Rounding it
+  // here from CSS pixels can be one off, and the browser then stretches the
+  // picture, which blurs it by a different amount in every column.
+  let size = { width: 0, height: 0, cssWidth: 0, cssHeight: 0 };
+  const observer = new ResizeObserver(([entry]) => {
+    const css = entry.contentRect;
+    const device = entry.devicePixelContentBoxSize?.[0];
+    size = {
+      width: Math.max(1, device?.inlineSize ?? Math.round(css.width * devicePixelRatio)),
+      height: Math.max(1, device?.blockSize ?? Math.round(css.height * devicePixelRatio)),
+      cssWidth: css.width,
+      cssHeight: css.height,
+    };
+    for (const each of overlay ? [canvas, overlay] : [canvas]) {
+      each.width = size.width;
+      each.height = size.height;
+    }
+    gl.viewport(0, 0, size.width, size.height);
     paint();
   });
-  observer.observe(canvas);
+  try {
+    observer.observe(canvas, { box: "device-pixel-content-box" });
+  } catch {
+    observer.observe(canvas);
+  }
   let playAt = -1;
   let ghostAt = -1;
   let firingAt = -1;
   let viewOrigin = 0;
   let viewSpan = 1;
-  let waveAt = 0;
-  let waveSpan = 1;
-  let drawnKey = "";
+  /** What the last picture was made for. The same again is not drawn. */
+  let drawnFor = "";
+  let tagged = false;
+  const labels = new Map<string, number>();
   let editing: Edit = null;
   let centreAt: number | null = null;
-  // What the overview shows, and its picture of the whole track.
   let shownView: View = { origin: 0, span: 1 };
-  let whole: Projected | null = null;
+  /** The columns in the texture. Null when they have to be made again. */
+  let columns: number | null = null;
+  let columnsAt = 0;
+  /** The scale has moved on from the columns, which are to follow. */
+  let behind = false;
+  /** Each texel is one pixel wide. */
+  let perPixel = false;
   // The zoom of an open grid keeps the tempo it opened with. Otherwise an
   // edit of the BPM would also zoom.
   let zoomBpm: number | null = null;
@@ -345,39 +417,16 @@ export function attachWaveform(
   };
 
   function paint() {
-    const width = Math.max(1, Math.floor(canvas.clientWidth * devicePixelRatio));
-    const height = Math.max(1, Math.floor(canvas.clientHeight * devicePixelRatio));
-    if (canvas.width !== width || canvas.height !== height) {
-      canvas.width = width;
-      canvas.height = height;
-    }
-    gl.viewport(0, 0, canvas.width, canvas.height);
-    gl.useProgram(program);
-    gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
-    gl.enableVertexAttribArray(0);
-    gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
-    gl.activeTexture(gl.TEXTURE0);
-    gl.bindTexture(gl.TEXTURE_2D, texture);
-    const projected = frameView(width);
-    viewOrigin = projected.origin;
-    viewSpan = projected.span;
-    waveAt = projected.sampleAt;
-    waveSpan = projected.sampleSpan;
-    const key = `${projected.bytes.length}:${projected.start}:${projected.end}`;
-    if (key !== drawnKey) {
-      gl.texImage2D(
-        gl.TEXTURE_2D,
-        0,
-        gl.RGBA8,
-        projected.bytes.length / 4,
-        1,
-        0,
-        gl.RGBA,
-        gl.UNSIGNED_BYTE,
-        projected.bytes,
-      );
-      drawnKey = key;
-    }
+    if (size.width === 0) return;
+    ({ origin: viewOrigin, span: viewSpan } = visible());
+    const count = upload();
+    const texel = perPixel
+      ? { at: Math.round((viewOrigin / viewSpan) * size.width), part: 0, span: size.width }
+      : texelWindow(count, viewOrigin, viewSpan);
+    gl.uniform1i(at("texels"), count);
+    gl.uniform1i(at("texelAt"), texel.at);
+    gl.uniform1f(at("texelPart"), texel.part);
+    gl.uniform1f(at("texelSpan"), texel.span);
     const duration = current.durationFrames ?? 0;
     const rate = current.sampleRate ?? 0;
     const beatEvery =
@@ -385,10 +434,10 @@ export function attachWaveform(
         ? (rate * 60) / current.bpm / duration
         : 0;
     const origin = duration > 0 && current.originFrame != null ? current.originFrame / duration : 0;
-    gl.uniform1f(gl.getUniformLocation(program, "beatOrigin"), intoView(origin));
-    gl.uniform1f(gl.getUniformLocation(program, "beatEvery"), beatEvery / viewSpan);
-    gl.uniform1f(gl.getUniformLocation(program, "detailView"), detail ? 1 : 0);
-    gl.uniform1f(gl.getUniformLocation(program, "banded"), parsed.bands ? 1 : 0);
+    gl.uniform1f(at("beatOrigin"), intoView(origin));
+    gl.uniform1f(at("beatEvery"), beatEvery / viewSpan);
+    gl.uniform1f(at("detailView"), detail ? 1 : 0);
+    gl.uniform1f(at("banded"), parsed.bands ? 1 : 0);
     const cueAt = new Float32Array(MAX_CUES);
     const cueKind = new Float32Array(MAX_CUES);
     const cueEnd = new Float32Array(MAX_CUES);
@@ -406,11 +455,11 @@ export function attachWaveform(
         cueCount += 1;
       }
     }
-    gl.uniform1fv(gl.getUniformLocation(program, "cueAt"), cueAt);
-    gl.uniform1fv(gl.getUniformLocation(program, "cueKind"), cueKind);
-    gl.uniform1fv(gl.getUniformLocation(program, "cueEnd"), cueEnd);
-    gl.uniform1fv(gl.getUniformLocation(program, "cueLoops"), cueLoops);
-    gl.uniform1i(gl.getUniformLocation(program, "cueCount"), cueCount);
+    gl.uniform1fv(at("cueAt"), cueAt);
+    gl.uniform1fv(at("cueKind"), cueKind);
+    gl.uniform1fv(at("cueEnd"), cueEnd);
+    gl.uniform1fv(at("cueLoops"), cueLoops);
+    gl.uniform1i(at("cueCount"), cueCount);
     const loopStart = new Float32Array(MAX_LOOPS);
     const loopEnd = new Float32Array(MAX_LOOPS);
     let loopCount = 0;
@@ -422,35 +471,32 @@ export function attachWaveform(
         loopCount += 1;
       }
     }
-    gl.uniform1fv(gl.getUniformLocation(program, "loopStart"), loopStart);
-    gl.uniform1fv(gl.getUniformLocation(program, "loopEnd"), loopEnd);
-    gl.uniform1i(gl.getUniformLocation(program, "loopCount"), loopCount);
+    gl.uniform1fv(at("loopStart"), loopStart);
+    gl.uniform1fv(at("loopEnd"), loopEnd);
+    gl.uniform1i(at("loopCount"), loopCount);
     const active = duration > 0 ? deckLoop.active : null;
-    gl.uniform1f(gl.getUniformLocation(program, "activeOn"), active ? 1 : 0);
+    gl.uniform1f(at("activeOn"), active ? 1 : 0);
     gl.uniform1f(
-      gl.getUniformLocation(program, "activeStart"),
+      at("activeStart"),
       active ? intoView(active.startFrame / duration) : 0,
     );
     gl.uniform1f(
-      gl.getUniformLocation(program, "activeEnd"),
+      at("activeEnd"),
       active ? intoView(active.endFrame / duration) : 0,
     );
     const pending = duration > 0 ? deckLoop.pending : null;
-    gl.uniform1f(gl.getUniformLocation(program, "pendingOn"), pending != null ? 1 : 0);
+    gl.uniform1f(at("pendingOn"), pending != null ? 1 : 0);
     gl.uniform1f(
-      gl.getUniformLocation(program, "pendingIn"),
+      at("pendingIn"),
       pending != null ? intoView(pending / duration) : 0,
     );
-    gl.uniform1i(gl.getUniformLocation(program, "wave"), 0);
-    gl.uniform1f(gl.getUniformLocation(program, "sampleAt"), projected.sampleAt);
-    gl.uniform1f(gl.getUniformLocation(program, "sampleSpan"), projected.sampleSpan);
-    gl.uniform1f(gl.getUniformLocation(program, "playhead"), needle());
-    gl.uniform1f(gl.getUniformLocation(program, "ghost"), ghostNeedle());
-    gl.uniform1f(gl.getUniformLocation(program, "firing"), firingNeedle());
+    gl.uniform1f(at("playhead"), needle());
+    gl.uniform1f(at("ghost"), ghostNeedle());
+    gl.uniform1f(at("firing"), firingNeedle());
     // Only in the zoomed wave. The overview keeps the mark alone.
     const lead = detail ? leadIn(playAt, firingAt, { origin: viewOrigin, span: viewSpan }) : null;
-    gl.uniform1f(gl.getUniformLocation(program, "leadFrom"), lead?.from ?? 0);
-    gl.uniform1f(gl.getUniformLocation(program, "leadTo"), lead?.to ?? 0);
+    gl.uniform1f(at("leadFrom"), lead?.from ?? 0);
+    gl.uniform1f(at("leadTo"), lead?.to ?? 0);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
     paintOverlay();
   }
@@ -458,28 +504,34 @@ export function attachWaveform(
   /** The heads and numbered flags. The lines under them are the shader's. */
   function paintOverlay() {
     if (!overlay || !tags) return;
-    const cssWidth = overlay.clientWidth;
-    const cssHeight = overlay.clientHeight;
-    const width = Math.max(1, Math.floor(cssWidth * devicePixelRatio));
-    const height = Math.max(1, Math.floor(cssHeight * devicePixelRatio));
-    if (overlay.width !== width || overlay.height !== height) {
-      overlay.width = width;
-      overlay.height = height;
-    }
+    const { cssWidth, cssHeight } = size;
     const placed = visibleTags(cssWidth);
-    paintTags(tags, placed, cssWidth, cssHeight, devicePixelRatio);
-    if (detail && editing?.kind === "grid") paintBars(tags, cssWidth, cssHeight);
+    const bars = detail && editing?.kind === "grid";
+    // Most of the time there is nothing to draw and nothing to wipe.
+    if (placed.length === 0 && !bars && !tagged) return;
+    tagged = placed.length > 0 || bars;
+    paintTags(tags, placed, cssWidth, cssHeight, size.width / cssWidth);
+    if (bars) paintBars(tags, cssWidth, cssHeight);
+  }
+
+  function labelWidth(label: string): number {
+    if (!tags) return 0;
+    let width = labels.get(label);
+    if (width === undefined) {
+      tags.font = FLAG_FONT;
+      labels.set(label, (width = tags.measureText(label).width));
+    }
+    return width;
   }
 
   function visibleTags(cssWidth: number) {
-    if (tags) tags.font = FLAG_FONT;
     return layoutTags(
       current.cues,
       current.durationFrames ?? 0,
       viewOrigin,
       viewSpan,
       cssWidth,
-      (label) => tags?.measureText(label).width ?? 0,
+      labelWidth,
       editing?.kind === "mark" ? editing.mark : null,
     );
   }
@@ -502,30 +554,56 @@ export function attachWaveform(
     }
   }
 
-  function frameView(width: number): Projected {
-    if (!detail) return wholeTrack(width);
+  function visible(): View {
+    if (!detail) {
+      // The overview creeps, a pixel or two a second. Its columns are one pixel
+      // wide, so between two pixels their heights would swell and shrink. It
+      // moves by whole pixels, with everything on it.
+      const pixel = shownView.span / Math.max(1, size.width);
+      return { origin: Math.round(shownView.origin / pixel) * pixel, span: shownView.span };
+    }
     const span = visibleSpan(current, editing ? EDIT_BEATS : DETAIL_BEATS, zoomBpm);
-    const fraction = centreAt ?? (playAt < 0 ? 0 : playAt);
+    const fraction = centreAt ?? Math.max(0, playAt);
     // The detail needle stays at the centre. Before the start, and after
     // the end, that leaves an empty side instead of sliding the needle.
-    return projectWindow(parsed, width, fraction - span / 2, span);
+    return { origin: fraction - span / 2, span };
   }
 
-  /** The overview slides over one picture of the whole track, a column for
-   * each pixel. Columns cut anew for every position would shimmer. */
-  function wholeTrack(width: number): Projected {
-    const { origin, span } = shownView;
-    const columns = Math.max(1, Math.round(width / span));
-    if (whole?.bytes.length !== columns * 4) whole = projectWindow(parsed, columns, 0, 1);
-    return { ...whole, origin, span, sampleAt: origin, sampleSpan: span };
+  /**
+   * Put the whole track in the texture, and only when it or its scale changes.
+   * The zoomed wave has every slice. A pixel of the overview covers hundreds,
+   * so there it is a column for each pixel. A window over it is all that moves.
+   */
+  function upload(): number {
+    const slices = parsed.peak.length;
+    const wanted = Math.max(1, detail ? slices : Math.min(slices, Math.round(size.width / viewSpan)));
+    // The scale follows the tempo fader, and making the columns takes too long
+    // to do on every frame of a move.
+    const now = performance.now();
+    behind = columns != null && columns !== wanted && now - columnsAt < COLUMNS_MS;
+    perPixel = !detail && !behind && wanted < slices;
+    if (columns != null && (behind || columns === wanted)) return columns;
+    columns = wanted;
+    columnsAt = now;
+    const rows = Math.max(1, Math.ceil(wanted / TEXTURE_WIDTH));
+    const bytes = new Uint8Array(TEXTURE_WIDTH * rows * 4);
+    for (let x = 0; x < wanted && slices > 0; x++) {
+      const from = Math.floor((x * slices) / wanted);
+      const to = Math.max(from + 1, Math.floor(((x + 1) * slices) / wanted));
+      bytes.set(column(parsed, from, to), x * 4);
+    }
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, TEXTURE_WIDTH, rows, 0, gl.RGBA, gl.UNSIGNED_BYTE, bytes);
+    return wanted;
   }
 
   function intoView(fraction: number): number {
     return (fraction - viewOrigin) / viewSpan;
   }
 
+  /** Where the playhead is, also between two pixels of the overview. */
   function needle(): number {
-    return marker(playAt);
+    const x = marker(playAt);
+    return x < 0 || detail ? x : (playAt - shownView.origin) / shownView.span;
   }
 
   function ghostNeedle(): number {
@@ -543,29 +621,11 @@ export function attachWaveform(
     return x;
   }
 
-  function mark() {
-    const width = Math.max(1, Math.floor(canvas.clientWidth * devicePixelRatio));
-    const height = Math.max(1, Math.floor(canvas.clientHeight * devicePixelRatio));
-    if (canvas.width !== width || canvas.height !== height) {
-      paint();
-      return;
-    }
-    gl.viewport(0, 0, canvas.width, canvas.height);
-    gl.useProgram(program);
-    gl.uniform1f(gl.getUniformLocation(program, "sampleAt"), waveAt);
-    gl.uniform1f(gl.getUniformLocation(program, "sampleSpan"), waveSpan);
-    gl.uniform1f(gl.getUniformLocation(program, "playhead"), needle());
-    gl.uniform1f(gl.getUniformLocation(program, "ghost"), ghostNeedle());
-    gl.uniform1f(gl.getUniformLocation(program, "firing"), firingNeedle());
-    gl.drawArrays(gl.TRIANGLES, 0, 3);
-  }
-
   return {
     draw(wave: Wave) {
       current = wave;
       parsed = readWaveform(wave.peaks);
-      drawnKey = "";
-      whole = null;
+      columns = null;
       paint();
     },
     /** New cues for the same file: the picture stays, the marks move. */
@@ -596,8 +656,8 @@ export function attachWaveform(
     },
     /** The mark under `x`, in CSS pixels from the left. With `y`, only its head counts. */
     markAt(x: number, y: number | null = null): CueMark | null {
-      const tags = visibleTags(canvas.clientWidth);
-      const tag = y == null ? tagAt(tags, x) : headAt(tags, x, y, canvas.clientHeight);
+      const tags = visibleTags(size.cssWidth);
+      const tag = y == null ? tagAt(tags, x) : headAt(tags, x, y, size.cssHeight);
       return tag ? (current.cues.find((cue) => cue.kind === tag.kind && cue.slot === tag.slot) ?? null) : null;
     },
     /** The deck's own loop. Drawn over the stored loops of the track. */
@@ -609,8 +669,14 @@ export function attachWaveform(
       playAt = fraction;
       ghostAt = ghostFraction;
       firingAt = firingFraction;
-      if (detail || shownView.origin !== viewOrigin || shownView.span !== viewSpan) paint();
-      else mark();
+      const { origin, span } = visible();
+      // The playhead of the overview creeps as well. A sixteenth of a pixel is
+      // not visible, so most frames need no new picture.
+      const fine = (at: number) => (detail ? at : Math.round((at / span) * size.width * 16));
+      const next = `${origin}:${span}:${fine(playAt)}:${fine(ghostAt)}:${firingAt}`;
+      if (next === drawnFor && !behind) return;
+      drawnFor = next;
+      paint();
     },
     drop() {
       observer.disconnect();
@@ -618,61 +684,11 @@ export function attachWaveform(
   };
 }
 
-type Projected = {
-  bytes: Uint8Array;
-  origin: number;
-  span: number;
-  start: number;
-  end: number;
-  sampleAt: number;
-  sampleSpan: number;
-};
-
-export type SliceWindow = {
-  start: number;
-  end: number;
-  origin: number;
-  span: number;
-  sampleAt: number;
-  sampleSpan: number;
-};
-
-/** The picture is whole slices. A zoomed window stays centred on the playhead,
- * including when that puts part of the window before the first slice or after
- * the last. That side has no slices, so it draws empty. Within the picture the
- * window shifts by a fraction of a slice, so the wave slides instead of stepping.
- */
-export function sliceWindow(count: number, origin: number, span: number): SliceWindow {
-  if (count <= 0) {
-    return { start: 0, end: 0, origin: 0, span: 1, sampleAt: 0, sampleSpan: 1 };
-  }
-  if (span >= 1 && origin === 0) {
-    return { start: 0, end: count, origin: 0, span: 1, sampleAt: 0, sampleSpan: 1 };
-  }
-  const slices = Math.max(1, span * count);
-  const exact = origin * count;
-  const start = Math.max(0, Math.min(count, Math.floor(exact)));
-  const end = Math.max(start, Math.min(count, Math.ceil(exact + slices - 1e-9)));
-  const covered = end - start;
-  if (covered <= 0) {
-    const past = exact + slices <= 0;
-    return {
-      start,
-      end,
-      origin: exact / count,
-      span: slices / count,
-      sampleAt: past ? 1 : -1,
-      sampleSpan: 0,
-    };
-  }
-  return {
-    start,
-    end,
-    origin: exact / count,
-    span: slices / count,
-    sampleAt: (exact - start) / covered,
-    sampleSpan: slices / covered,
-  };
+/** Where a window begins and how wide it is, in texels of a picture of `count`.
+ * The start is a whole texel and the rest, which may lie before the first. */
+export function texelWindow(count: number, origin: number, span: number): { at: number; part: number; span: number } {
+  const at = Math.floor(origin * count);
+  return { at, part: origin * count - at, span: span * count };
 }
 
 function visibleSpan(wave: Wave, beats: number, zoomBpm: number | null): number {
@@ -691,43 +707,6 @@ export type Picture = {
   body: Uint8Array;
   bands: { low: Uint8Array; mid: Uint8Array; high: Uint8Array } | null;
 };
-
-function projectWindow(picture: Picture, width: number, origin: number, span: number): Projected {
-  const columns = new Uint8Array(Math.max(1, width) * 4);
-  const count = picture.peak.length;
-  if (count === 0 || width === 0) {
-    return { bytes: columns, origin: 0, span: 1, start: 0, end: 0, sampleAt: 0, sampleSpan: 1 };
-  }
-  const placed = sliceWindow(count, origin, span);
-  const start = placed.start;
-  const end = placed.end;
-  const used = end - start;
-  if (used <= 0) {
-    return {
-      bytes: columns,
-      origin: placed.origin,
-      span: placed.span,
-      start,
-      end,
-      sampleAt: placed.sampleAt,
-      sampleSpan: placed.sampleSpan,
-    };
-  }
-  for (let x = 0; x < width; x++) {
-    const from = start + Math.floor((x * used) / width);
-    const to = Math.min(count, Math.max(from + 1, start + Math.floor(((x + 1) * used) / width)));
-    columns.set(column(picture, from, to), x * 4);
-  }
-  return {
-    bytes: columns,
-    origin: placed.origin,
-    span: placed.span,
-    start,
-    end,
-    sampleAt: placed.sampleAt,
-    sampleSpan: placed.sampleSpan,
-  };
-}
 
 /** One texel for slices `from` up to `to`: the RMS of each band with its
  * trim, or of the body for an older picture, and the loudest peak. */

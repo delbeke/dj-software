@@ -19,8 +19,8 @@ pub const PROTOCOL_VERSION: u32 = 1;
 /// Where one deck is, for a screen that draws the playhead.
 ///
 /// `position` is a source frame. `speed` is source frames per second, and it
-/// is zero while the deck is paused. The screen extrapolates between messages
-/// and caps that guess at a tenth of a second.
+/// is zero while the deck is paused. The position was true at `LiveState::at`.
+/// The screen extrapolates from there and caps that guess at 0.3 seconds.
 ///
 /// `slip_position` is the unheard playhead while a slip is running, in the
 /// same frames. It is absent otherwise. The screen moves it with `speed` and
@@ -112,6 +112,12 @@ pub struct CuePoint {
 /// deck. They are totals, not events, so a screen that misses a message still
 /// moves by the right amount: it acts on the change since the last one it saw.
 ///
+/// `at` is when the sound card asked for the buffer the decks are shown after,
+/// and `sent` when the message left. Both are milliseconds on a clock of the
+/// host that only a restart sets back. The screen finds the distance to its
+/// own clock from `sent`, and then knows when a position was true, however
+/// long the message took.
+///
 /// `master` is the deck that leads the mix, absent until one plays. `sync` is
 /// `off`, `semi`, or `on` for both decks.
 /// `crossfader` is whether the crossfader is in the mix, not where it stands.
@@ -123,6 +129,8 @@ pub struct CuePoint {
 #[serde(rename_all = "camelCase")]
 pub struct LiveState {
     pub revision: u64,
+    pub at: f64,
+    pub sent: f64,
     pub decks: Vec<DeckState>,
     pub browse: i64,
     pub browse_presses: u64,
