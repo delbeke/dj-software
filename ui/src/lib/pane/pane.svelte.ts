@@ -5,6 +5,7 @@
 
 import { tick, untrack } from "svelte";
 import { CatalogueError, type AnalysisLive, type CatalogueQuery } from "../api";
+import { keep, stored } from "../prefs";
 import { readCollection, readRows, readTree } from "./client";
 import type { MenuItem } from "./ContextMenu.svelte";
 import {
@@ -59,23 +60,6 @@ export const EVERYTHING: CatalogueQuery = { text: "", key: "", minBpm: "", maxBp
 
 export function plural(count: number, word: string): string {
   return `${count} ${word}${count === 1 ? "" : "s"}`;
-}
-
-function stored<T>(key: string, fallback: T): T {
-  try {
-    const text = localStorage.getItem(key);
-    return text ? (JSON.parse(text) as T) : fallback;
-  } catch {
-    return fallback;
-  }
-}
-
-function keep(key: string, value: unknown) {
-  try {
-    localStorage.setItem(key, JSON.stringify(value));
-  } catch {
-    // A full or blocked store only loses the preference.
-  }
 }
 
 /** Made while a component starts, because it registers effects. */
