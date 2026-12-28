@@ -141,7 +141,10 @@ vec4 texel(int index) {
 // How much of the pixel a band of this level fills. A band without any level
 // fills nothing, also on the pixel that lies on the centre line.
 float filled(float level, float dist, float aa) {
-  return smoothstep(level + aa, level - aa, dist) * min(1.0, level / aa);
+  // On a steep part the level passes many pixels of height within one of width.
+  // A sharp edge there would jump from pixel to pixel while the wave slides.
+  float soft = max(aa, detailView * abs(dFdx(level)));
+  return smoothstep(level + soft, level - soft, dist) * min(1.0, level / aa);
 }
 
 // The levels at a place between texels.
