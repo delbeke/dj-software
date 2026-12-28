@@ -488,6 +488,9 @@ impl Engine {
                 self.decks[deck].apply(Command::Pause);
             }
             Command::JumpCue(slot) => self.jump_cue(deck, slot),
+            Command::PressCue(slot) if self.decks[deck].cue(slot).is_some() => {
+                self.jump_cue(deck, slot);
+            }
             Command::ReturnToCue => {
                 if self.decks[deck].cue(CueSlot::Main).is_none() {
                     return;

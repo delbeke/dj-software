@@ -54,6 +54,8 @@ fn commands_and_rendering_do_not_allocate() {
         }
         engine.apply(1, Command::LoopRoll(0.5));
         engine.apply(1, Command::JumpCue(CueSlot::Hot(0)));
+        engine.apply(1, Command::PressCue(CueSlot::Hot(0)));
+        engine.apply(1, Command::PressCue(CueSlot::Hot(1)));
         engine.apply(1, Command::BeatJump(4.0));
         engine.apply(0, Command::SetCrossfader(0.3));
         engine.apply(0, Command::SetGain(0.8));

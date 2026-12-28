@@ -137,9 +137,10 @@ enum Action {
     JogTouch,
     JogTicks,
     Shift,
+    /// A pad: jump to its cue, or set one when it is empty.
     HotCue,
-    /// Shift and a pad: set an empty pad, clear a set one.
-    HotCueEdit,
+    /// Shift and a pad: clear it.
+    HotCueClear,
     HeadphoneCue,
     /// The master in the headphones, on or off.
     MasterCue,
@@ -400,10 +401,10 @@ impl FileBind {
             ));
         }
         let slot = match (&action, self.slot) {
-            (Action::HotCue | Action::HotCueEdit, Some(slot)) if (1..=8).contains(&slot) => {
+            (Action::HotCue | Action::HotCueClear, Some(slot)) if (1..=8).contains(&slot) => {
                 slot - 1
             }
-            (Action::HotCue | Action::HotCueEdit, _) => {
+            (Action::HotCue | Action::HotCueClear, _) => {
                 return Err(format!("{} needs a slot from 1 to 8", self.action))
             }
             _ => 0,
@@ -523,7 +524,7 @@ impl Action {
             "jog-ticks" => Self::JogTicks,
             "shift" => Self::Shift,
             "hot-cue" => Self::HotCue,
-            "hot-cue-edit" => Self::HotCueEdit,
+            "hot-cue-clear" => Self::HotCueClear,
             "headphone-cue" => Self::HeadphoneCue,
             "master-cue" => Self::MasterCue,
             "eq" => Self::Eq,
@@ -739,8 +740,8 @@ impl Session {
             Action::Cue if pressed => Command::CuePress,
             Action::Cue => Command::CueRelease,
             // A pad only jumps, playing or paused. An empty pad does nothing.
-            Action::HotCue => Command::JumpCue(CueSlot::Hot(bind.slot)),
-            Action::HotCueEdit => Command::ToggleCue(CueSlot::Hot(bind.slot)),
+            Action::HotCue => Command::PressCue(CueSlot::Hot(bind.slot)),
+            Action::HotCueClear => Command::ClearCue(CueSlot::Hot(bind.slot)),
             Action::Sync => Command::Sync,
             Action::Master => Command::SetMaster,
             Action::StartOnNextCue if now.armed(deck) => Command::ClearStartOnNextCue,
@@ -1738,7 +1739,7 @@ range = 0.08
     }
 
     #[test]
-    fn a_flx4_pad_jumps_and_shift_with_the_pad_sets_or_clears() {
+    fn a_flx4_pad_jumps_or_sets_and_shift_with_the_pad_clears() {
         let mut session = Session::new(
             Map::parse(include_str!("../../../mappings/ddj-flx4.toml")).expect("flx4 map"),
         );
@@ -1756,23 +1757,23 @@ range = 0.08
         // Channels count from 0 here: 7 and 9 are the plain pads, 8 and 10 shifted.
         assert_eq!(
             pad(7, 0, 127, true),
-            on(0, Command::JumpCue(CueSlot::Hot(0)))
+            on(0, Command::PressCue(CueSlot::Hot(0)))
         );
         assert_eq!(
             pad(7, 0, 127, false),
-            on(0, Command::JumpCue(CueSlot::Hot(0)))
+            on(0, Command::PressCue(CueSlot::Hot(0)))
         );
         assert_eq!(
             pad(9, 7, 127, false),
-            on(1, Command::JumpCue(CueSlot::Hot(7)))
+            on(1, Command::PressCue(CueSlot::Hot(7)))
         );
         assert_eq!(
             pad(8, 0, 127, true),
-            on(0, Command::ToggleCue(CueSlot::Hot(0)))
+            on(0, Command::ClearCue(CueSlot::Hot(0)))
         );
         assert_eq!(
             pad(10, 7, 127, false),
-            on(1, Command::ToggleCue(CueSlot::Hot(7)))
+            on(1, Command::ClearCue(CueSlot::Hot(7)))
         );
         assert!(pad(7, 0, 0, true).is_empty(), "a pad release does nothing");
         assert!(

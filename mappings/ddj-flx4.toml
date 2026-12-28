@@ -15,7 +15,7 @@
 #                      # browse-press, fx, fx-depth, and fx-beats
 # action = "play"      # play, cue, start-on-next-cue, headphone-cue,
 #                      # master-cue, sync, master, loop-in, loop-out, loop-exit, tempo, crossfader, level,
-#                      # jog-touch, jog-ticks, shift, hot-cue, hot-cue-edit,
+#                      # jog-touch, jog-ticks, shift, hot-cue, hot-cue-clear,
 #                      # eq, trim, filter, cue-mix, beat-loop, beat-loop-exit,
 #                      # loop-roll, beat-jump, loop-halve, loop-double,
 #                      # browse, browse-press, load, pad-mode, fx,
@@ -27,7 +27,7 @@
 # scale = 0.16         # one jog tick, as a fraction of recorded speed
 # fast = 10.0          # shift: the platter top seeks this many times further
 # search = true        # jog-touch or jog-ticks sent only while shift is held
-# slot = 1             # hot-cue and hot-cue-edit: the pad, 1 to 8
+# slot = 1             # hot-cue and hot-cue-clear: the pad, 1 to 8
 # beats = 4.0          # loop length, or jump distance with back negative
 # band = "low"         # eq: low, mid, or high
 # fine = 32            # the low byte's CC, for a 14-bit fader or knob
@@ -560,7 +560,7 @@ number = 83
 deck = 2
 action = "loop-double"
 
-# Left deck, top-left pad. A press jumps to the hot cue, playing or paused. An empty pad does nothing.
+# Left deck, top-left pad. A press jumps to the hot cue, playing or paused. An empty pad stores one.
 [[input]]
 message = "note"
 channel = 8
@@ -694,7 +694,7 @@ deck = 2
 action = "hot-cue"
 slot = 8
 
-# Shift and a pad sets an empty hot cue and clears a set one. The FLX4 shifts
+# Shift and a pad clears the hot cue. The FLX4 shifts
 # pads in hardware: the same note numbers arrive one channel up, 9 for the
 # left deck and 11 for the right.
 
@@ -703,7 +703,7 @@ message = "note"
 channel = 9
 number = 0
 deck = 1
-action = "hot-cue-edit"
+action = "hot-cue-clear"
 slot = 1
 
 [[input]]
@@ -711,7 +711,7 @@ message = "note"
 channel = 9
 number = 1
 deck = 1
-action = "hot-cue-edit"
+action = "hot-cue-clear"
 slot = 2
 
 [[input]]
@@ -719,7 +719,7 @@ message = "note"
 channel = 9
 number = 2
 deck = 1
-action = "hot-cue-edit"
+action = "hot-cue-clear"
 slot = 3
 
 [[input]]
@@ -727,7 +727,7 @@ message = "note"
 channel = 9
 number = 3
 deck = 1
-action = "hot-cue-edit"
+action = "hot-cue-clear"
 slot = 4
 
 [[input]]
@@ -735,7 +735,7 @@ message = "note"
 channel = 9
 number = 4
 deck = 1
-action = "hot-cue-edit"
+action = "hot-cue-clear"
 slot = 5
 
 [[input]]
@@ -743,7 +743,7 @@ message = "note"
 channel = 9
 number = 5
 deck = 1
-action = "hot-cue-edit"
+action = "hot-cue-clear"
 slot = 6
 
 [[input]]
@@ -751,7 +751,7 @@ message = "note"
 channel = 9
 number = 6
 deck = 1
-action = "hot-cue-edit"
+action = "hot-cue-clear"
 slot = 7
 
 [[input]]
@@ -759,7 +759,7 @@ message = "note"
 channel = 9
 number = 7
 deck = 1
-action = "hot-cue-edit"
+action = "hot-cue-clear"
 slot = 8
 
 [[input]]
@@ -767,7 +767,7 @@ message = "note"
 channel = 11
 number = 0
 deck = 2
-action = "hot-cue-edit"
+action = "hot-cue-clear"
 slot = 1
 
 [[input]]
@@ -775,7 +775,7 @@ message = "note"
 channel = 11
 number = 1
 deck = 2
-action = "hot-cue-edit"
+action = "hot-cue-clear"
 slot = 2
 
 [[input]]
@@ -783,7 +783,7 @@ message = "note"
 channel = 11
 number = 2
 deck = 2
-action = "hot-cue-edit"
+action = "hot-cue-clear"
 slot = 3
 
 [[input]]
@@ -791,7 +791,7 @@ message = "note"
 channel = 11
 number = 3
 deck = 2
-action = "hot-cue-edit"
+action = "hot-cue-clear"
 slot = 4
 
 [[input]]
@@ -799,7 +799,7 @@ message = "note"
 channel = 11
 number = 4
 deck = 2
-action = "hot-cue-edit"
+action = "hot-cue-clear"
 slot = 5
 
 [[input]]
@@ -807,7 +807,7 @@ message = "note"
 channel = 11
 number = 5
 deck = 2
-action = "hot-cue-edit"
+action = "hot-cue-clear"
 slot = 6
 
 [[input]]
@@ -815,7 +815,7 @@ message = "note"
 channel = 11
 number = 6
 deck = 2
-action = "hot-cue-edit"
+action = "hot-cue-clear"
 slot = 7
 
 [[input]]
@@ -823,7 +823,7 @@ message = "note"
 channel = 11
 number = 7
 deck = 2
-action = "hot-cue-edit"
+action = "hot-cue-clear"
 slot = 8
 
 # Pad modes. The FLX4 switches pad mode itself: each mode button changes the
