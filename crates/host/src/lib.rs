@@ -29,6 +29,7 @@ mod plug;
 mod screen;
 mod snapshot;
 mod sticks;
+mod wake;
 mod ws;
 
 use std::fs::File;

@@ -418,6 +418,8 @@ pub struct Output {
     sent: Arc<Sent>,
     meter: Option<Meter>,
     watch: Watch,
+    /// Part of the name of the controller's card, which has to be woken.
+    sleeper: Option<String>,
     #[cfg(test)]
     reopened: bool,
 }
@@ -432,6 +434,7 @@ impl Output {
         commands: Consumer<Directed>,
     ) -> Self {
         let mut output = Self::idle(stage, commands);
+        output.sleeper = controller.map(str::to_lowercase);
         output.start(first_open(device_query, controller, open_device));
         output
     }
@@ -449,6 +452,7 @@ impl Output {
             sent: Arc::default(),
             meter: None,
             watch: Watch::default(),
+            sleeper: None,
             #[cfg(test)]
             reopened: false,
         }
@@ -562,6 +566,13 @@ impl Output {
         let mut lent = self
             .lend(opened.rate)
             .ok_or_else(|| HostError::Stream("the last sound card did not close".into()))?;
+        let sleeper = self.sleeper.as_ref();
+        if sleeper.is_some_and(|name| opened.name.to_lowercase().contains(name)) {
+            // It may be awake already, so go on without this.
+            if let Err(err) = crate::wake::wake(&opened.name) {
+                eprintln!("{} could not be woken and may stay silent: {err}", opened.name);
+            }
+        }
         let channels = opened.channels;
         let stage = Arc::clone(&self.stage);
         let errors = Arc::clone(&self.errors);
@@ -714,6 +725,37 @@ mod tests {
         assert_eq!(open(Some("Speakers"), true).as_deref(), Some("Speakers"));
         assert_eq!(open(Some("gone"), true), None, "a name is not replaced");
         assert_eq!(first_open(None, None, plugged(true)).unwrap(), "default");
+    }
+
+    /// Needs the FLX4, headphones on it, and somebody who listens. Nothing may
+    /// use the card for two minutes before. Without the wake there is one beep
+    /// at a time, which should not be heard, and with it there are two:
+    /// `cargo test -p dj-host a_card_that_sleeps -- --ignored --nocapture`
+    #[test]
+    #[ignore = "plays on the FLX4, for somebody to listen to"]
+    fn a_card_that_sleeps_is_woken() {
+        for (beeps, sleeper) in [(1, None), (2, Some("flx4".to_string()))] {
+            let (mut queue, commands) = rtrb::RingBuffer::new(8);
+            let mut output = Output::idle(Stage::new(), commands);
+            output.sleeper = sleeper;
+            let mut rig = output.home.1.try_recv().unwrap();
+            let sound = (0..48_000 * 12)
+                .map(|frame| {
+                    let at = frame % 144_000;
+                    let on = at / 14_400 < beeps && at % 14_400 < 7_200;
+                    [if on { 0.08 * (frame as f32 * 0.0785).sin() } else { 0.0 }; 2]
+                })
+                .collect();
+            rig.engine.deck_mut(0).unwrap().load(Audio::from_frames(48_000, sound));
+            output.home.0.try_send(rig).ok().unwrap();
+            for command in [dj_engine::Command::SetHeadphoneCue(true), dj_engine::Command::Play] {
+                queue.push(Directed { deck: 0, command }).unwrap();
+            }
+            println!("{beeps}");
+            output.start(open_device(Some("FLX4")));
+            assert!(output.is_on("FLX4"));
+            std::thread::sleep(Duration::from_secs(11));
+        }
     }
 
     /// Needs the FLX4 and a second output that is silent. The tone is at
