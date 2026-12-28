@@ -391,6 +391,15 @@ export function alsoLimit(listed: Row[], cap = ALSO_CAP): number {
   return new Set(listed.map((row) => row.id)).size + cap + 1;
 }
 
+/**
+ * What a drag that starts on `row` takes: the selected rows of its part of the
+ * list, or `row` alone when it is not one of them. That holds with Ctrl too:
+ * after a load the cursor is on the next track, not on the one that plays.
+ */
+export function draggedRows(part: Row[], row: Row, selected: Set<string>): Row[] {
+  return selected.has(rowKey(row)) ? part.filter((item) => selected.has(rowKey(item))) : [row];
+}
+
 // --- Sets -----------------------------------------------------------------
 
 /**
