@@ -16,3 +16,6 @@ tauri-plugin-dialog = "2"
 [features]
 default = ["custom-protocol"]
 custom-protocol = ["tauri/custom-protocol"]
+
+# A workspace of its own, so it also builds from a git worktree inside the repository.
+[workspace]
