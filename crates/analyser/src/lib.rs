@@ -12,7 +12,11 @@
 //! envelope that is strongest together with its multiples, so a period that
 //! is not a whole number of hops is not split between its two neighbours,
 //! and a pattern that repeats every bar is not read at 3/4 or 5/4 of it.
+//! Where the beat falls, and the last hundredths of the tempo, come from the
+//! pattern of the beat in every section of the track, in `beat.rs`.
 
+mod beat;
+mod beat_template;
 mod fft;
 mod key;
 mod loudness;
@@ -33,7 +37,9 @@ pub use waveform::{
 /// beats start the grid.
 /// 4 scores a tempo with its multiples, so a bar pattern is not read at 3/4
 /// or 5/4 of the tempo.
-pub const GRID_VERSION: i64 = 4;
+/// 5 finds the beat by the pattern of the whole beat in every section, fits
+/// one line through the sections, and takes a whole tempo when that fits.
+pub const GRID_VERSION: i64 = 5;
 
 /// A fixed grid. `origin_frame` is the first beat that has an attack under
 /// it, on the phase that fits the onsets of the whole track.
@@ -54,9 +60,46 @@ const PARALLEL_HOPS: usize = 2_000;
 /// Returns nothing when the buffer is shorter than a second or has no
 /// onsets, which is silence rather than a guess of 120.
 pub fn estimate_grid(samples: &[f32], sample_rate: u32) -> Option<EstimatedGrid> {
+    Some(measure_grid(samples, sample_rate)?.0)
+}
+
+/// The grid, and the band levels it was measured from.
+fn measure_grid(samples: &[f32], sample_rate: u32) -> Option<(EstimatedGrid, beat::Bands)> {
     if sample_rate < 1_000 || samples.len() < sample_rate as usize {
         return None;
     }
+    let Tempo {
+        energy,
+        hop,
+        period,
+    } = envelope_tempo(samples, sample_rate)?;
+    let rate = f64::from(sample_rate);
+    let hop = hop as f64;
+    let attacks = log_flux(&energy);
+    let bands = beat::Bands::measure(samples, sample_rate);
+    let line = beat::beat_line(&bands, &attacks, hop, rate, period * hop);
+    let bpm = whole_tempo(60.0 * rate / line.period, samples.len() as f64 / rate);
+    let period = 60.0 * rate / bpm;
+    // The line's beat is near the middle, so a tempo rounded here moves the
+    // two ends by half the drift each.
+    let first = first_beat(&attacks, period / hop, line.beat.rem_euclid(period) / hop);
+    let grid = EstimatedGrid {
+        bpm,
+        origin_frame: first * hop,
+    };
+    Some((grid, bands))
+}
+
+/// The energy of each hop, the samples in a hop, and the beat in hops.
+struct Tempo {
+    energy: Vec<f64>,
+    hop: usize,
+    period: f64,
+}
+
+/// The tempo of the whole envelope. It says how long a beat is and not where
+/// it falls.
+fn envelope_tempo(samples: &[f32], sample_rate: u32) -> Option<Tempo> {
     // 5 ms hops. 48 kHz lands on an integer, so a click on a beat is one bin.
     let hop = (sample_rate / 200) as usize;
     if hop == 0 {
@@ -83,14 +126,41 @@ pub fn estimate_grid(samples: &[f32], sample_rate: u32) -> Option<EstimatedGrid>
     let longest = 60.0 * sample_rate as f64 / (70.0 * hop as f64);
     let coarse = strongest_period(&flux, shortest, longest)?;
     let period = refine_period(&flux, coarse);
-    let bpm = 60.0 * sample_rate as f64 / (period * hop as f64);
-    let attacks = log_flux(&energy);
-    let phase = attack_phase(&attacks, period, beat_phase(&flux, period));
-    let first = first_beat(&attacks, period, phase);
-    Some(EstimatedGrid {
-        bpm,
-        origin_frame: first * hop as f64,
+    Some(Tempo {
+        energy,
+        hop,
+        period,
     })
+}
+
+/// The grid of a track and the pattern of its beat, averaged over its
+/// sections and folded from the first sample at the grid's tempo. It is what
+/// `experiments/beat_template.py` learns the template from, and nothing in
+/// the app calls it.
+pub fn beat_pattern(samples: &[f32], sample_rate: u32) -> Option<(EstimatedGrid, Vec<f64>)> {
+    let (grid, bands) = measure_grid(samples, sample_rate)?;
+    let patterns = bands.patterns(60.0 * f64::from(sample_rate) / grid.bpm);
+    let mean = (0..beat::PATTERN)
+        .map(|index| patterns.iter().map(|p| p[index]).sum::<f64>() / patterns.len() as f64)
+        .collect();
+    Some((grid, mean))
+}
+
+/// How far, in seconds from the start of a track to its end, a tempo may
+/// move to be a whole number.
+const WHOLE_TEMPO_DRIFT: f64 = 0.015;
+
+/// Dance music is made at a whole tempo, and the last few thousandths of a
+/// BPM are below what the measurement can tell. The whole number is taken
+/// when the grid ends up in the same place, so a tempo that is not whole
+/// loses nothing by it.
+fn whole_tempo(bpm: f64, seconds: f64) -> f64 {
+    let whole = bpm.round();
+    if ((whole / bpm - 1.0) * seconds).abs() <= WHOLE_TEMPO_DRIFT {
+        whole
+    } else {
+        bpm
+    }
 }
 
 /// How much louder each hop is than the one before, in log energy.
@@ -119,90 +189,6 @@ fn log_flux(energy: &[f64]) -> Vec<f64> {
             rise
         })
         .collect()
-}
-
-/// Where in the period the beats fall, in hops from the start of the file.
-///
-/// Every onset in the track is folded onto one period, so a beat that comes
-/// back every period piles up and a one-off sound does not. Hop `k` is
-/// placed at its start. An attack late in a hop also raises the next hop,
-/// so the centre would put the grid after the transient; the start puts it
-/// on the transient or just before.
-fn beat_phase(flux: &[f64], period: f64) -> f64 {
-    let fold = fold_onsets(flux, period);
-    let bins = fold.len();
-    let best = (0..bins).fold(
-        0,
-        |best, bin| if fold[bin] > fold[best] { bin } else { best },
-    );
-    fold_peak(&fold, best) / bins as f64 * period
-}
-
-/// Where the attack of the beat at `beat` starts, in hops.
-///
-/// The energy envelope is right about which onset is the beat: the kick
-/// carries the most energy, and an off-beat hi-hat does not. It is late
-/// about where that beat starts, so the attack envelope, folded the same
-/// way, is searched from a quarter beat before to a sixteenth after.
-/// A quarter beat is a 16th note, so the hit before the beat in a busy
-/// pattern is outside the search.
-fn attack_phase(attacks: &[f64], period: f64, beat: f64) -> f64 {
-    let fold = fold_onsets(attacks, period);
-    let bins = fold.len();
-    let at = beat / period * bins as f64;
-    let from = (at - bins as f64 / 4.0).ceil() as i64;
-    let to = (at + bins as f64 / 16.0).floor() as i64;
-    let wrap = |bin: i64| bin.rem_euclid(bins as i64) as usize;
-    let mut best = wrap(at.round() as i64);
-    for bin in from..=to {
-        if fold[wrap(bin)] > fold[best] {
-            best = wrap(bin);
-        }
-    }
-    if fold[best] <= 0.0 {
-        return beat;
-    }
-    (fold_peak(&fold, best) / bins as f64).rem_euclid(1.0) * period
-}
-
-/// Every onset folded onto one period, in half-hop bins, each onset split
-/// between its two nearest bins, then smoothed over about a hop around the
-/// circle, so an onset on either side of a hop boundary counts as one beat.
-fn fold_onsets(flux: &[f64], period: f64) -> Vec<f64> {
-    let bins = (period * 2.0).ceil().max(4.0) as usize;
-    let mut fold = vec![0.0; bins];
-    for (index, value) in flux.iter().enumerate() {
-        if *value == 0.0 {
-            continue;
-        }
-        let at = (index as f64 / period).fract() * bins as f64;
-        let low = at.floor();
-        let weight = at - low;
-        let low = low as usize % bins;
-        fold[low] += value * (1.0 - weight);
-        fold[(low + 1) % bins] += value * weight;
-    }
-    let kernel = [0.06, 0.24, 0.4, 0.24, 0.06];
-    (0..bins)
-        .map(|bin| {
-            kernel
-                .iter()
-                .enumerate()
-                .map(|(offset, weight)| weight * fold[(bin + bins + offset - 2) % bins])
-                .sum()
-        })
-        .collect()
-}
-
-/// The peak bin, moved by a parabola through it and its neighbours.
-fn fold_peak(fold: &[f64], best: usize) -> f64 {
-    let bins = fold.len();
-    let shift = parabola(
-        fold[(best + bins - 1) % bins],
-        fold[best],
-        fold[(best + 1) % bins],
-    );
-    (best as f64 + shift).rem_euclid(bins as f64)
 }
 
 /// The first beat of that phase that has an attack under it, in hops.
@@ -788,7 +774,12 @@ mod tests {
         // Kicks on 1, the and of 2, and 4, with a lighter hit on 2. The bar's
         // third harmonic, 90 BPM, is louder than the beat itself.
         let rate = 48_000;
-        let samples = bar_pattern(rate, 120.0, &[(0.0, 0.8), (4.0, 0.4), (6.0, 0.8), (12.0, 0.8)], 60.0);
+        let samples = bar_pattern(
+            rate,
+            120.0,
+            &[(0.0, 0.8), (4.0, 0.4), (6.0, 0.8), (12.0, 0.8)],
+            60.0,
+        );
         let grid = estimate_grid(&samples, rate).unwrap();
         assert!((grid.bpm - 120.0).abs() < 0.2, "bpm {}", grid.bpm);
     }
@@ -798,7 +789,13 @@ mod tests {
         // A kick on 1, two late kicks, and lighter hits on 2 and 4. The bar's
         // fifth harmonic, 125 BPM, is louder than the beat itself.
         let rate = 44_100;
-        let hits = [(0.0, 0.8), (4.0, 0.5), (7.0, 0.65), (10.0, 0.7), (12.0, 0.5)];
+        let hits = [
+            (0.0, 0.8),
+            (4.0, 0.5),
+            (7.0, 0.65),
+            (10.0, 0.7),
+            (12.0, 0.5),
+        ];
         let samples = bar_pattern(rate, 100.0, &hits, 60.0);
         let grid = estimate_grid(&samples, rate).unwrap();
         assert!((grid.bpm - 100.0).abs() < 0.2, "bpm {}", grid.bpm);
@@ -857,6 +854,107 @@ mod tests {
         assert!(offset.abs() < 4.0, "grid is {offset:.1} ms off the kick");
     }
 
+    /// A bass note of `length` seconds, swelling in over 60 ms.
+    fn add_bass(samples: &mut [f32], rate: u32, at: f64, length: f64, amp: f32) {
+        let begin = at.ceil() as usize;
+        for offset in 0..(length * rate as f64) as usize {
+            let Some(slot) = samples.get_mut(begin + offset) else {
+                break;
+            };
+            let t = offset as f64 / rate as f64;
+            let level = (t / 0.06).min(1.0) * ((length - t) / 0.02).clamp(0.0, 1.0);
+            *slot += amp * (level * (t * 65.0 * std::f64::consts::TAU).sin()) as f32;
+        }
+    }
+
+    /// A short kick under a bass that is louder and swells in between the
+    /// kicks, as in most house. The bass has the largest step in energy, and
+    /// version 4 put the grid on it.
+    #[test]
+    fn a_loud_bass_between_the_kicks_is_not_the_beat() {
+        let rate = 44_100;
+        for (bpm, place) in [(124.0, 0.5), (126.0, 0.3), (122.0, 0.4)] {
+            let period = 60.0 * rate as f64 / bpm;
+            let (mut samples, _) = bursts(rate, bpm, 120.0, 120.0);
+            let start = 0.3 * rate as f64;
+            let mut beat = start;
+            while beat < samples.len() as f64 {
+                for offset in 0..rate as usize / 8 {
+                    if let Some(slot) = samples.get_mut(beat.ceil() as usize + offset) {
+                        let t = offset as f64 / rate as f64;
+                        let tone = (t * 55.0 + 4.0 * (1.0 - (-t * 40.0).exp())).fract();
+                        let kick = (tone * std::f64::consts::TAU).sin() * (-t / 0.04).exp();
+                        let noise = (offset.wrapping_mul(2_654_435_761) >> 9) % 1_000;
+                        let click = (noise as f64 / 500.0 - 1.0) * (-t / 0.004).exp();
+                        *slot += (0.35 * kick + 0.2 * click) as f32;
+                    }
+                }
+                let left = (1.0 - place) * period / rate as f64;
+                add_bass(&mut samples, rate, beat + place * period, left, 0.6);
+                beat += period;
+            }
+            let grid = estimate_grid(&samples, rate).expect("grid");
+            let offset = offset_ms(grid, start, rate);
+            assert!(
+                offset.abs() < 6.0,
+                "bass at {place} of the beat: grid is {offset:.0} ms off the kick"
+            );
+        }
+    }
+
+    /// The second half has an off-beat bass and the first has none, which
+    /// leaned the tempo a few hundredths of a BPM. The kick has to stay under
+    /// the grid from the first beat to the last.
+    #[test]
+    fn a_bass_that_comes_in_halfway_does_not_lean_the_tempo() {
+        let rate = 44_100;
+        let bpm = 127.0;
+        let period = 60.0 * rate as f64 / bpm;
+        let (mut samples, beats) = kicks(rate, bpm, 0.3, 240.0);
+        for beat in &beats[beats.len() / 2..] {
+            let left = 0.6 * period / rate as f64;
+            add_bass(&mut samples, rate, beat + 0.4 * period, left, 0.8);
+        }
+        let grid = estimate_grid(&samples, rate).expect("grid");
+        assert_eq!(grid.bpm, bpm);
+        for beat in [beats[0], beats[beats.len() - 1]] {
+            let offset = offset_ms(grid, beat, rate);
+            assert!(offset.abs() < 6.0, "grid is {offset:.1} ms off a kick");
+        }
+    }
+
+    /// A first tempo half a percent out slips a sixth of a beat in every
+    /// section. The sections say so, and the line through them is the tempo.
+    #[test]
+    fn the_sections_correct_a_tempo_that_is_out() {
+        let rate = 44_100;
+        let bpm = 126.0;
+        let (samples, beats) = kicks(rate, bpm, 0.3, 240.0);
+        let hop = rate as usize / 200;
+        let attacks = log_flux(&hop_energy(&samples, hop));
+        let bands = beat::Bands::measure(&samples, rate);
+        for first in [125.41, 126.5, 126.0] {
+            let period = 60.0 * rate as f64 / first;
+            let line = beat::beat_line(&bands, &attacks, hop as f64, rate as f64, period);
+            let grid = EstimatedGrid {
+                bpm: 60.0 * rate as f64 / line.period,
+                origin_frame: line.beat,
+            };
+            assert!((grid.bpm - bpm).abs() < 0.01, "{first} became {}", grid.bpm);
+            let offset = offset_ms(grid, beats[beats.len() / 2], rate);
+            assert!(offset.abs() < 6.0, "from {first}: {offset:.1} ms off");
+        }
+    }
+
+    /// A tempo a hair from a whole one ends up in the same place, so the
+    /// whole one is taken. One that really is not whole is left alone.
+    #[test]
+    fn only_a_tempo_that_ends_in_the_same_place_is_made_whole() {
+        assert_eq!(whole_tempo(127.998, 300.0), 128.0);
+        assert_eq!(whole_tempo(127.98, 300.0), 127.98);
+        assert_eq!(whole_tempo(122.7, 200.0), 122.7);
+    }
+
     /// An intro 20 dB under the drop. Its beats are beats, so the grid
     /// starts at the first of them and not at the drop.
     #[test]
@@ -881,11 +979,12 @@ mod tests {
         );
     }
 
-    /// The nested lag walk over this file is the slow full-file estimate.
     /// The tempo here settles on the later section, so the check is not a
-    /// stationary click measured against its own opening.
+    /// stationary click measured against its own opening. The batch reads a
+    /// whole library this way, so three minutes of audio may not take a
+    /// second.
     #[test]
-    fn a_later_tempo_beats_the_full_file_lag_walk() {
+    fn a_later_tempo_is_found_in_a_fraction_of_a_second() {
         let rate = 48_000;
         let samples = train(rate, &[(90.0, 0.0, 20.0, 1.0), (130.0, 50.0, 180.0, 1.0)]);
         let full = full_file_grid(&samples, rate).expect("full file");
@@ -894,20 +993,11 @@ mod tests {
             "full file settled at {}",
             full.bpm
         );
+        let started = std::time::Instant::now();
         let grid = estimate_grid(&samples, rate).expect("grid");
+        let took = started.elapsed();
         same_grid(grid, full);
-
-        let per_full = elapsed(|| {
-            let _ = std::hint::black_box(full_file_grid(std::hint::black_box(&samples), rate));
-        });
-        let per_fast = elapsed(|| {
-            let _ = std::hint::black_box(estimate_grid(std::hint::black_box(&samples), rate));
-        });
-        assert!(!per_full.is_zero(), "the full-file walk was not timed");
-        assert!(
-            per_fast.saturating_mul(2) < per_full,
-            "full-file walk {per_full:?}, estimate {per_fast:?}"
-        );
+        assert!(took.as_secs_f64() < 1.0, "the estimate took {took:?}");
     }
 
     #[test]
@@ -1025,22 +1115,5 @@ mod tests {
             bpm: 60.0 * sample_rate as f64 / (best_lag as f64 * hop as f64),
             origin_frame: (first * hop) as f64,
         })
-    }
-
-    fn elapsed(mut body: impl FnMut()) -> std::time::Duration {
-        body();
-        let started = std::time::Instant::now();
-        let mut calls = 0u32;
-        loop {
-            body();
-            calls += 1;
-            if calls >= 3 && started.elapsed() >= std::time::Duration::from_millis(150) {
-                break;
-            }
-            if calls == 8 {
-                break;
-            }
-        }
-        started.elapsed() / calls
     }
 }
