@@ -6,7 +6,7 @@
 //! This is a phase vocoder that reads the file at random instead of as a
 //! stream. Every [`HOP`] output frames it cuts a grain from around the point
 //! the playhead is heading for, turns the phase of each part of the spectrum
-//! so it continues the previous grain, and adds it to the output. Four things
+//! so it continues the previous grain, and adds it to the output. Five things
 //! keep a mix sounding like the recording:
 //!
 //! - Low, middle, and high frequencies use long, medium, and short grains.
@@ -14,9 +14,12 @@
 //! - The phase is turned per spectral peak, not per bin, and by the same
 //!   amount in both channels. A note keeps its shape and its place in the
 //!   stereo picture.
-//! - The parts of the spectrum that an attack brings in are copied from the
-//!   file unturned, at the moment the playhead reaches the attack. A kick is
-//!   the recorded kick, on the beat.
+//! - An attack is copied from the file unturned, at the moment the playhead
+//!   reaches it. A kick is the recorded kick, on the beat. Only a bass note
+//!   that was already sounding carries on through it.
+//! - Notes that were in step in the recording are kept in step. The harmonics
+//!   of a voice drift apart when each is only made to continue itself, which
+//!   sounds hollow. See [`Band::fall_in`].
 //! - Well below the recorded speed, hiss gets a new phase in every grain. The
 //!   grains overlap so much there that it would repeat itself and ring.
 //!
@@ -41,7 +44,7 @@ const BANDS: usize = 3;
 /// Grain lengths in output frames, long to short, and the frequency where
 /// each hands over to the next.
 const SIZES: [usize; BANDS] = [4096, 2048, 1024];
-const SPLITS: [f32; BANDS - 1] = [700.0, 4_500.0];
+const SPLITS: [f32; BANDS - 1] = [1_300.0, 4_500.0];
 /// Ratio from a split to each end of its crossing.
 const CROSSING: f32 = 1.2;
 /// The longest grain. The stretcher reads this far ahead of the playhead.
@@ -56,15 +59,20 @@ const EAR_BANDS: usize = 8;
 /// kick stays closest to the recording. Below 1 the shift fades once the
 /// attack has passed, so the sound after it does not fall behind the playhead.
 const KEEP: f32 = 0.8;
+/// Grains the detector looks back over. What is not louder than all of them is
+/// the flutter of a sound that goes on, not an attack.
+const LOOK_BACK: usize = 5;
 /// A band this far below the loudest one is not listened to, as a power ratio.
 const MASK: f32 = 1e-4;
-/// Rise in level, summed over the detector's bands, that is worth a look.
-const NOVELTY: f32 = 3.0;
+/// Rise in level, summed over the detector's bands, that is an attack.
+const NOVELTY: f32 = 4.0;
 /// Attacks that can be inside the longest grain at once.
 const ONSETS: usize = 4;
-/// How much louder a bin has to be after an attack than before it to count as
-/// part of the attack.
-const RISE: f32 = 1.4;
+/// Below this frequency an attack is copied only where it makes the sound
+/// [`RISE`] times louder. A bass note cut and started anew loses its weight for
+/// longer than the attack hides.
+const BASS: f32 = 300.0;
+const RISE: f32 = 2.0;
 /// Frames over which a grain is split in front of an attack.
 const SPLIT: usize = 64;
 /// Output rate the grain lengths and the splits were chosen for. They are the
@@ -75,6 +83,22 @@ const NOMINAL_RATE: f32 = 48_000.0;
 const MAX_BASE: f64 = 4.4;
 /// The grain's centre may slide towards its place by this much of a hop.
 const CATCH_UP: f64 = 0.06;
+
+/// How far each band may be from its place in time, in output frames, to keep
+/// its parts in step.
+const REACH: [f64; BANDS] = [480.0, 480.0, 120.0];
+/// Share of the agreement a delay loses at the end of its reach.
+const FAR: f32 = 0.5;
+/// How much better another delay has to agree before a band moves to it.
+const STAY: f32 = 0.05;
+/// Most steps of one size from the best score to the best agreement.
+const CLIMB: usize = 48;
+/// Agreement from which a band is pulled into step, and at which it is pulled
+/// the hardest. One voice is near 1. A chord has no delay that fits all of its
+/// notes, and pulling at those would only detune them.
+const IN_STEP: [f32; 2] = [0.55, 0.85];
+/// The hardest pull, as a share of the frequency. This is 10 cents.
+const PULL: f32 = 0.0058;
 
 /// Slowing down by less than the first share leaves hiss alone. From the second
 /// on, all of it is made anew.
@@ -184,8 +208,24 @@ struct Band {
     turn: Vec<C>,
     turn_new: Vec<C>,
     power: Vec<f32>,
+    /// The peaks of this grain, left by [`Self::follow`].
+    peaks: Vec<Peak>,
+    /// Output frames by which the band is heard later than its place.
+    delay: f64,
+    reach: f64,
     /// Per attack, how much louder each bin is after it than before it.
     rise: [Vec<f32>; ONSETS],
+}
+
+/// A peak in the spectrum, and the bins around it that turn with it.
+struct Peak {
+    from: usize,
+    until: usize,
+    top: usize,
+    /// Its frequency as an angle per frame. The bin alone is too coarse: in the
+    /// bass, a tenth of a bin is a third of a semitone.
+    angle: f64,
+    loudness: f32,
 }
 
 /// Listens just ahead of the longest grain for an attack.
@@ -194,7 +234,8 @@ struct Ear {
     window: Vec<f32>,
     work: Vec<C>,
     edges: [usize; EAR_BANDS + 1],
-    level: [f32; EAR_BANDS],
+    /// Level at the last grains, the newest first.
+    levels: [[f32; EAR_BANDS]; LOOK_BACK],
     /// Loudest band, fading.
     masked: f32,
     /// Rise in level at the last two grains, the older one first.
@@ -439,6 +480,7 @@ impl KeyLock {
         // Share of the time by which this tempo is off the recorded one.
         let drift = (1.0 - step / self.base).abs().min(1.0) as f32;
         let slower = (1.0 - step / self.base) as f32;
+        let slip = HOP as f64 - travelled;
         let amount = ((slower - RENEW[0]) / (RENEW[1] - RENEW[0])).clamp(0.0, 1.0);
         for index in 0..BANDS {
             if index == 1 {
@@ -447,7 +489,14 @@ impl KeyLock {
             let (longer, rest) = self.bands.split_at_mut(index);
             let band = &mut rest[0];
             let cut = &self.cut[..SPAN + HOP];
-            band.carry_on(longer.last(), cut, &self.onsets, drift, &mut self.scratch);
+            band.carry_on(
+                longer.last(),
+                cut,
+                &self.onsets,
+                drift,
+                slip,
+                &mut self.scratch,
+            );
             if self.hiss.amount > 0.0 {
                 band.renew(&self.onsets, &mut self.hiss);
             }
@@ -524,6 +573,9 @@ impl Band {
             turn: vec![ONE; size / 2 + 1],
             turn_new: vec![ONE; size / 2 + 1],
             power: vec![0.0; size / 2 + 1],
+            peaks: Vec::with_capacity(size / 2 + 1),
+            delay: 0.0,
+            reach: REACH[index],
             rise: std::array::from_fn(|_| vec![0.0; size / 2 + 1]),
         }
     }
@@ -535,13 +587,14 @@ impl Band {
 
     /// Cut this band's grain and turn it so it continues the previous one. It is
     /// left in `earlier`. `cut` is the longest grain with one hop of source
-    /// before it.
+    /// before it. `slip` is how many frames less than a hop the source moved.
     fn carry_on(
         &mut self,
         longer: Option<&Band>,
         cut: &[[f32; 2]],
         onsets: &[Onset; ONSETS],
         drift: f32,
+        slip: f64,
         scratch: &mut [C],
     ) {
         let size = self.size;
@@ -564,11 +617,13 @@ impl Band {
         if self.fresh {
             self.fresh = false;
             self.turn.fill(ONE);
+            self.delay = 0.0;
         } else {
             let grain = &cut[inset..][..size];
             let edge = edge.map_or(usize::MAX, |edge| edge + HOP);
             transform_before(forward, window, grain, edge, &mut self.earlier, scratch);
             self.follow(drift);
+            self.fall_in(slip, scratch);
         }
         if let Some(slot) = self.split {
             self.copy_attack(slot, onsets[slot]);
@@ -655,8 +710,7 @@ impl Band {
     /// previous one is then part of what carries on.
     fn choose_split(&mut self, onsets: &[Onset; ONSETS]) {
         let size = self.size as f64;
-        let inside =
-            |onset: &Onset| onset.live && onset.at < size / 2.0 && onset.at >= 0.0;
+        let inside = |onset: &Onset| onset.live && onset.at < size / 2.0 && onset.at >= 0.0;
         let split = (0..ONSETS)
             .filter(|slot| inside(&onsets[*slot]))
             .max_by(|a, b| onsets[*a].at.total_cmp(&onsets[*b].at));
@@ -688,6 +742,7 @@ impl Band {
             (bin.saturating_sub(2).max(first)..bin).all(|other| power[other] < here)
                 && (bin + 1..=(bin + 2).min(last)).all(|other| power[other] <= here)
         };
+        self.peaks.clear();
         let mut from = first;
         let mut peak = (first..=last).find(|bin| is_peak(*bin));
         while from <= last {
@@ -725,20 +780,125 @@ impl Band {
                 *slot = turn;
                 turn *= step;
             }
+            let top = peak.unwrap_or(from);
+            let moved = self.now[top] * self.earlier[top].conj()
+                + self.now[size - top].conj() * self.earlier[size - top];
+            let by_bin = 2.0 * std::f64::consts::PI * top as f64 / size as f64;
+            let whole = C::from_polar(1.0, (by_bin * HOP as f64) as f32);
+            let off = (moved * whole.conj()).arg();
+            self.peaks.push(Peak {
+                from,
+                until,
+                top,
+                angle: (by_bin + f64::from(off) / HOP as f64).max(0.0),
+                loudness: (from..until)
+                    .map(|bin| self.power[bin].sqrt() * self.gain[bin])
+                    .sum(),
+            });
             from = until;
             peak = next;
         }
     }
 
-    /// What the attack brings in is copied from the file, only shifted to
-    /// the moment it is due. Every grain that holds the attack then agrees
-    /// about it, which is what keeps it sharp. A note that was sounding
-    /// already carries on as it was.
+    /// Bring the peaks back in step with each other.
+    ///
+    /// [`Self::follow`] lets every peak continue itself, so after a while the
+    /// harmonics of one voice no longer line up. If the whole band were a plain
+    /// copy of the file, only heard `d` frames late, every turn would follow
+    /// from `d`. Find the `d` that explains the turns best, and pull each peak
+    /// towards it, slowly enough that nothing sounds out of tune.
+    fn fall_in(&mut self, slip: f64, scratch: &mut [C]) {
+        let size = self.size;
+        let (first, last) = self.bins().into_inner();
+        // The inverse transform of the turns is their agreement with every
+        // delay at once. `earlier` is free until the grain is put together.
+        self.earlier.fill(ZERO);
+        let mut total = 0.0;
+        for bin in first..=last {
+            let weight = self.power[bin].sqrt() * self.gain[bin];
+            self.earlier[bin] = self.turn[bin] * weight;
+            total += weight;
+        }
+        self.delay -= slip;
+        if total < 1e-6 {
+            return;
+        }
+        self.inverse
+            .process_with_scratch(&mut self.earlier, scratch);
+        let (agreed, reach) = (&self.earlier, self.reach);
+        let score = |delay: f64| {
+            let near = 1.0 - FAR * (delay / reach).powi(2) as f32;
+            agreed[(delay as i64).rem_euclid(size as i64) as usize].re / total * near
+        };
+        let mut best = f32::MIN;
+        if self.delay.abs() <= reach {
+            best = score(self.delay.round()) + STAY;
+        }
+        let mut moved = None;
+        let most = reach as i64;
+        for delay in -most..=most {
+            let score = score(delay as f64);
+            if score > best {
+                best = score;
+                moved = Some(delay as f64);
+            }
+        }
+        if let Some(mut delay) = moved {
+            // The best score is a little nearer to 0 than the best agreement.
+            // Left there, every move would turn a bass note the same way, and
+            // that is a change of pitch.
+            let mut agreement = self.agreement(delay);
+            for step in [1.0, 0.25, 0.0625] {
+                for way in [step, -step] {
+                    for _ in 0..CLIMB {
+                        let next = self.agreement(delay + way);
+                        if next <= agreement {
+                            break;
+                        }
+                        agreement = next;
+                        delay += way;
+                    }
+                }
+            }
+            self.delay = delay;
+        }
+        let agreement = self.agreement(self.delay) / total;
+        let pull = ((agreement - IN_STEP[0]) / (IN_STEP[1] - IN_STEP[0])).clamp(0.0, 1.0);
+        for peak in &self.peaks {
+            let aim = C::from_polar(1.0, (-peak.angle * self.delay) as f32);
+            // A steady turn per hop is a change of frequency.
+            let most = PULL * pull * (peak.angle * HOP as f64) as f32;
+            let off = (aim * self.turn[peak.top].conj()).arg();
+            let turn = C::from_polar(1.0, off.clamp(-most, most));
+            for slot in &mut self.turn[peak.from..peak.until] {
+                *slot *= turn;
+            }
+        }
+    }
+
+    /// How well a plain copy `delay` frames late explains the turns, summed
+    /// over the loudness of the peaks.
+    fn agreement(&self, delay: f64) -> f32 {
+        self.peaks
+            .iter()
+            .map(|peak| {
+                let along = C::from_polar(1.0, (peak.angle * delay) as f32);
+                (self.turn[peak.top] * along).re * peak.loudness
+            })
+            .sum()
+    }
+
+    /// The attack is copied from the file, only shifted to the moment it is
+    /// due. Every grain that holds the attack then agrees about it, which is
+    /// what keeps it sharp. A bass note that was sounding already carries on
+    /// as it was.
     fn copy_attack(&mut self, slot: usize, onset: Onset) {
         let shift = onset.due - onset.at;
         let per_bin = -2.0 * std::f64::consts::PI * shift / self.size as f64;
+        let bass = (BASS * self.size as f32 / NOMINAL_RATE) as usize;
+        self.delay = shift;
         for bin in self.bins() {
-            self.turn_new[bin] = if self.rise[slot][bin] > RISE {
+            self.turn_new[bin] = if bin >= bass || self.rise[slot][bin] > RISE {
                 let angle = (per_bin * bin as f64) as f32;
                 C::new(angle.cos(), angle.sin())
             } else {
@@ -856,14 +1016,14 @@ impl Ear {
             window: hann(EAR),
             work: vec![ZERO; EAR],
             edges: edges.map(|hz: f32| ((hz * EAR as f32 / rate).round() as usize).min(EAR / 2)),
-            level: [f32::MAX; EAR_BANDS],
+            levels: [[f32::MAX; EAR_BANDS]; LOOK_BACK],
             masked: 0.0,
             novelty: [0.0; 2],
         }
     }
 
     fn deafen(&mut self) {
-        self.level = [f32::MAX; EAR_BANDS];
+        self.levels = [[f32::MAX; EAR_BANDS]; LOOK_BACK];
         self.novelty = [0.0; 2];
     }
 
@@ -882,11 +1042,14 @@ impl Ear {
         self.masked = loudest.max(self.masked * 0.7);
         let floor = (EAR as f32 * 3e-4).powi(2) + self.masked * MASK;
         let mut novelty = 0.0;
-        for (energy, old) in energy.iter().zip(&mut self.level) {
-            let level = (energy + floor).ln();
-            novelty += (level - *old).max(0.0);
-            *old = level;
+        let mut levels = [0.0; EAR_BANDS];
+        for (band, level) in levels.iter_mut().enumerate() {
+            *level = (energy[band] + floor).ln();
+            let before = self.levels.iter().map(|levels| levels[band]);
+            novelty += (*level - before.fold(f32::MIN, f32::max)).max(0.0);
         }
+        self.levels.rotate_right(1);
+        self.levels[0] = levels;
         let [older, last] = self.novelty;
         self.novelty = [last, novelty];
         last > NOVELTY && last >= older && last > novelty
@@ -985,5 +1148,48 @@ fn hann(size: usize) -> Vec<f32> {
 impl std::fmt::Debug for KeyLock {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("KeyLock")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Two seconds of a chord with some hiss, and `kicks` thumps in it.
+    fn attacks_heard(kicks: usize) -> usize {
+        let mut seed = 1u32;
+        let mut frames: Vec<[f32; 2]> = (0..96_000)
+            .map(|index| {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                let hiss = (seed >> 8) as f32 / (1u32 << 24) as f32 - 0.5;
+                let t = index as f32 / NOMINAL_RATE;
+                let chord: f32 = [110.0, 164.8, 196.0, 246.9, 293.7, 440.0, 1_318.5]
+                    .map(|hz: f32| (2.0 * PI * hz * t).sin())
+                    .iter()
+                    .sum();
+                [chord * 0.05 + hiss * 0.02; 2]
+            })
+            .collect();
+        for kick in 0..kicks {
+            for index in 0..9_600 {
+                let t = index as f32 / NOMINAL_RATE;
+                let thump = (2.0 * PI * (50.0 * t + 5.4 * (1.0 - (-t / 0.03).exp()))).sin();
+                frames[6_000 + kick * 24_000 + index][0] += thump * (-t / 0.05).exp() * 0.8;
+            }
+        }
+        let mut planner = FftPlanner::new();
+        let mut ear = Ear::new(NOMINAL_RATE, &mut planner);
+        let mut scratch = vec![ZERO; ear.fft.get_inplace_scratch_len()];
+        (0..(frames.len() - EAR) / HOP)
+            .filter(|hop| ear.hears(&frames[hop * HOP..][..EAR], &mut scratch))
+            .count()
+    }
+
+    /// The flutter of a held chord used to count as dozens of attacks a
+    /// second, and each one broke up the notes.
+    #[test]
+    fn only_attacks_are_heard_as_attacks() {
+        assert_eq!(attacks_heard(0), 0);
+        assert_eq!(attacks_heard(3), 3);
     }
 }
