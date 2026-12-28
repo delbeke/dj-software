@@ -4,6 +4,7 @@
     clock,
     COLUMNS,
     dateLabel,
+    draggedRows,
     rowKey,
     type Column,
     type ColumnId,
@@ -157,11 +158,10 @@
     scroller?.focus({ preventScroll: true });
     // A drag takes the chosen rows of the part it starts in. The collection's
     // rows are copied, never moved.
-    const part = fromAlso ? also : rows;
-    const dragged = part.filter((item) => chosen.has(rowKey(item)));
+    const dragged = draggedRows(fromAlso ? also : rows, row, chosen);
     const payload = fromAlso
-      ? { kind: "rows" as const, source: collection, rows: dragged.length ? dragged : [row], canMove: false }
-      : { kind: "rows" as const, source, rows: dragged.length ? dragged : [row], canMove };
+      ? { kind: "rows" as const, source: collection, rows: dragged, canMove: false }
+      : { kind: "rows" as const, source, rows: dragged, canMove };
     beginDrag(event, payload, handlers);
   }
 

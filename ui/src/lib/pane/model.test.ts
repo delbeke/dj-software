@@ -4,6 +4,7 @@ import {
   analyseChoices,
   analysisLine,
   camelotOrder,
+  draggedRows,
   folderHolds,
   moveKeys,
   nextSort,
@@ -178,5 +179,10 @@ same(offered(at(1, "queued")), ["Analyse next: 1"]);
 same(offered(at(1, "running")), ["Analysing…: "]);
 same(offered(at(1, "needed", true)), ["Analyse: "], "a missing file cannot be measured");
 same(offered(at(1, "done"), at(2, "needed"), at(2, "needed"), at(3, "failed"), at(4, "done", true)), ["Analyse 2 missing: 2,3", "Reanalyse all 3: 1,2,3"]);
+
+const dragList = [row(1), row(2), row(3)];
+const dragIds = (from: Row, ...keys: string[]) => draggedRows(dragList, from, new Set(keys)).map((item) => item.id);
+same(dragIds(dragList[0], "t2"), [1], "a row outside the selection goes alone");
+same(dragIds(dragList[2], "t1", "t3"), [1, 3], "a selected row takes the selection");
 
 console.log("model ok");
