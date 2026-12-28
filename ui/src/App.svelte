@@ -7,6 +7,7 @@
   import ContextMenu, { type MenuItem } from "./lib/pane/ContextMenu.svelte";
   import type { Row } from "./lib/pane/model";
   import LibraryPane from "./lib/pane/LibraryPane.svelte";
+  import { HostClock } from "./lib/motion";
   import { inWindow } from "./lib/pane/native";
   import { keepReading } from "./lib/retry";
   import SettingsStrip from "./lib/SettingsStrip.svelte";
@@ -22,7 +23,9 @@
   let catalogue = $state(0);
   let analysis = $state.raw<AnalysisLive | null>(null);
   const shown: (number | null)[] = [null, null];
-  let live = $state<(DeckLive & { receivedAt: number })[]>([blank(), blank()]);
+  /** `at` is when the deck was at its position, on this page's clock. */
+  let live = $state.raw<(DeckLive & { at: number })[]>([blank(), blank()]);
+  const clock = new HostClock();
   let pane = $state<ReturnType<typeof LibraryPane> | null>(null);
   // The controller's browse, press, and load counts as last seen. They are
   // totals, so the screen acts on the change; a new connection starts from
@@ -52,7 +55,7 @@
     }
   }
 
-  function blank(): DeckLive & { receivedAt: number } {
+  function blank(): DeckLive & { at: number } {
     return {
       trackId: null,
       position: 0,
@@ -64,7 +67,7 @@
       loopEnd: null,
       slipPosition: null,
       firingCue: null,
-      receivedAt: 0,
+      at: 0,
     };
   }
 
@@ -204,9 +207,10 @@
         if (message.revision < revision) return;
         revision = message.revision;
         const now = performance.now();
-        const next = message.decks.slice(0, 2).map((deck) => ({ ...deck, receivedAt: now }));
+        const at = message.at != null && message.sent != null ? clock.local(message.at, message.sent, now) : now;
+        const next = message.decks.slice(0, 2).map((deck) => ({ ...deck, at }));
         while (next.length < 2) next.push(blank());
-        live = next as [(typeof live)[0], (typeof live)[0]];
+        live = next;
         desk = { tempoRange: message.tempoRange, quantize: message.quantize, master: message.master, sync: message.sync, fx: message.fx, crossfader: message.crossfader, loadLock: message.loadLock, autoGain: message.autoGain, limitDb: message.limitDb };
         strip.settle(now);
       },

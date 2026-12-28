@@ -234,6 +234,9 @@ export type AnalysisLive = {
 
 export type LiveMessage = {
   revision: number;
+  /** When the decks were where the message says, and when it left, in milliseconds on the host's clock. */
+  at?: number;
+  sent?: number;
   decks: DeckLive[];
   /** Bumped by every catalogue change: an edit, a finished analysis, a play. */
   catalogue?: number;

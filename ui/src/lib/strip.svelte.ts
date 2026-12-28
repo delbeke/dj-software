@@ -35,7 +35,7 @@ export type StripDeck = {
   cues: CueMark[];
 };
 
-type Stamp = DeckLive & { receivedAt: number };
+type Stamp = DeckLive & { at: number };
 type Sent =
   | { kind: "grid"; deck: number; track: number; value: Grid | null; at: number }
   | { kind: "mark"; deck: number; track: number; mark: MarkId; value: CueMark | null; at: number };
@@ -299,7 +299,7 @@ export class Strip {
   /** The playhead now, a moment past the last message while the deck plays. */
   here(index: number): number {
     const live = this.live()[index];
-    const since = Math.min(0.1, Math.max(0, (performance.now() - live.receivedAt) / 1000));
+    const since = Math.min(0.1, Math.max(0, (performance.now() - live.at) / 1000));
     return Math.min(Math.max(0, live.position + live.speed * since), live.duration || Infinity);
   }
 

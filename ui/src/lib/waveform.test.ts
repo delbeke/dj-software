@@ -1,57 +1,27 @@
 import type { DeckLive } from "./api.ts";
-import { BAND_GAIN, column, isHotLoop, leadIn, liveLoop, loopKey, NO_LOOP, readWaveform, sliceWindow } from "./waveform.ts";
+import { BAND_GAIN, column, isHotLoop, leadIn, liveLoop, loopKey, NO_LOOP, readWaveform, texelWindow } from "./waveform.ts";
 
 function check(name: string, ok: boolean) {
   if (!ok) throw new Error(name);
 }
 
-function centre(count: number, origin: number, span: number): number {
-  const window = sliceWindow(count, origin, span);
-  const covered = window.end - window.start;
-  const slice =
-    window.start + (window.sampleAt + 0.5 * window.sampleSpan) * covered;
-  return slice / count;
-}
-
-const count = 2_000;
-const span = 0.25;
-const play = 0.4;
-const origin = play - span / 2;
+const texels = 150_357;
+const zoom = 0.025;
+const place = (origin: number) => {
+  const window = texelWindow(texels, origin, zoom);
+  return window.at + window.part + window.span / 2;
+};
+check("the zoomed wave is centred on the playhead", Math.abs(place(0.4 - zoom / 2) - 0.4 * texels) < 1e-6);
 check(
-  "the zoomed wave stays centred on the playhead",
-  Math.abs(centre(count, origin, span) - play) < 1e-6,
+  "a move of a part of a slice moves the wave by that part",
+  [0.1, 0.5, 1.3].every((slices) => Math.abs(place(0.4 + slices / texels) - place(0.4) - slices) < 1e-6),
 );
-
-const step = 1.5 / count;
-check(
-  "crossing a slice does not pull the wave back",
-  Math.abs(centre(count, origin + step, span) - (play + step)) < 1e-6,
-);
-
-check(
-  "at the start the needle stays centred and the left side is outside the picture",
-  Math.abs(centre(count, 0 - span / 2, span) - 0) < 1e-6 &&
-    sliceWindow(count, 0 - span / 2, span).sampleAt < 0,
-);
-
-check(
-  "at the end the needle stays centred and the right side runs past the picture",
-  Math.abs(centre(count, 1 - span / 2, span) - 1) < 1e-6 &&
-    sliceWindow(count, 1 - span / 2, span).sampleAt +
-      sliceWindow(count, 1 - span / 2, span).sampleSpan >
-      1,
-);
-
-const whole = sliceWindow(count, 0, 1);
-check(
-  "the overview stays the whole track",
-  whole.start === 0 &&
-    whole.end === count &&
-    whole.sampleAt === 0 &&
-    whole.sampleSpan === 1 &&
-    whole.origin === 0 &&
-    whole.span === 1,
-);
+const early = texelWindow(texels, -zoom / 2, zoom);
+check("before the start the window begins outside the picture", early.at < 0 && early.part >= 0 && early.part < 1);
+const late = texelWindow(texels, 1 - zoom / 2, zoom);
+check("after the end it runs past the picture", late.at + late.part + late.span > texels);
+const whole = texelWindow(texels, 0, 1);
+check("the overview is the whole track", whole.at === 0 && whole.part === 0 && whole.span === texels);
 
 function deckWith(fields: Partial<DeckLive>): DeckLive {
   return {

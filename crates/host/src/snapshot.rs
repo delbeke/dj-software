@@ -4,6 +4,8 @@
 //! whole, in a [`crate::latest::Latest`]. The screen, the controller, and the
 //! write-back to the catalogue all read this one, so they agree on the moment.
 
+use std::time::Instant;
+
 use dj_engine::{
     BeatGrid, CueSlot, Deck, Engine, EqBand, FxTarget, Pad, Quantize, SyncMode, HOT_CUES,
     MEMORY_CUES,
@@ -17,6 +19,9 @@ pub struct Snapshot {
     /// False until the callback has rendered a buffer. The cues are not
     /// written back before that.
     pub rendered: bool,
+    /// When the callback asked for this buffer. The time it takes to render
+    /// varies, so the end of the buffer would make the position look uneven.
+    pub at: Instant,
     /// Absent for a deck the engine does not have.
     pub decks: [Option<DeckShot>; DECKS],
     /// Counts the files that went onto a deck.
@@ -92,6 +97,7 @@ impl Snapshot {
         let target = engine.fx_target();
         Self {
             rendered: true,
+            at: Instant::now(),
             decks: std::array::from_fn(|index| DeckShot::of(engine, index)),
             revision: 0,
             master: engine.master().and_then(|deck| u8::try_from(deck).ok()),
