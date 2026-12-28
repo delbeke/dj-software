@@ -157,6 +157,53 @@ fn the_cue_button_returns_and_pauses_when_the_jump_lands() {
 }
 
 #[test]
+fn a_pad_press_stores_an_empty_pad_and_jumps_to_a_set_one() {
+    let rate = 48_000;
+    let pad = CueSlot::Hot(3);
+    let mut engine = Engine::new(rate);
+    engine.deck_mut(0).unwrap().load(tone(440.0, rate, rate * 2));
+    engine.deck_mut(0).unwrap().set_grid(Some(grid(120.0)));
+
+    engine.apply(0, Command::SeekFrames(1_234.0));
+    engine.apply(0, Command::PressCue(pad));
+    assert_eq!(engine.deck(0).unwrap().cue(pad), Some(1_234.0));
+
+    engine.apply(0, Command::SeekFrames(30_000.0));
+    engine.apply(0, Command::PressCue(pad));
+    let deck = engine.deck(0).unwrap();
+    assert_eq!(deck.cue(pad), Some(1_234.0), "a set pad keeps its cue");
+    assert_eq!(deck.position_frames(), 1_234.0);
+
+    // Clearing works on a set pad and leaves an empty one empty.
+    engine.apply(0, Command::ClearCue(pad));
+    engine.apply(0, Command::ClearCue(pad));
+    assert_eq!(engine.deck(0).unwrap().cue(pad), None);
+}
+
+#[test]
+fn clearing_a_pad_drops_a_late_press_that_still_waits() {
+    let rate = 48_000;
+    let pad = CueSlot::Hot(0);
+    for clear in [false, true] {
+        let mut engine = Engine::new(rate);
+        engine.deck_mut(0).unwrap().load(tone(440.0, rate, rate * 2));
+        engine.deck_mut(0).unwrap().set_grid(Some(grid(120.0)));
+        let mut quantize = engine.deck(0).unwrap().quantize();
+        quantize.cue_set = true;
+        engine.apply(0, Command::SetQuantize(quantize));
+        engine.apply(0, Command::SeekFrames(18_000.0));
+        engine.apply(0, Command::Play);
+        engine.apply(0, Command::PressCue(pad));
+        assert_eq!(engine.deck(0).unwrap().cue(pad), None, "it waits for the beat");
+        if clear {
+            engine.apply(0, Command::ClearCue(pad));
+        }
+        engine.process(&mut vec![[0.0; 2]; 8_000]);
+        assert_eq!(engine.deck(0).unwrap().cue(pad).is_none(), clear);
+    }
+}
+
+#[test]
 fn a_memory_cue_sets_clears_and_jumps() {
     let rate = 48_000;
     let mut deck = Deck::new();

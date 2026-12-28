@@ -220,7 +220,8 @@ impl Deck {
             Command::CueRelease => self.cue_release(),
             Command::ClearCue(slot) => self.clear_cue(slot),
             Command::ToggleCue(slot) if self.cue(slot).is_some() => self.clear_cue(slot),
-            Command::ToggleCue(slot) => self.set_cue(slot),
+            // The engine jumps when the slot holds a cue, so here it is empty.
+            Command::ToggleCue(slot) | Command::PressCue(slot) => self.set_cue(slot),
             Command::LoopIn => self.loop_in(),
             Command::LoopOut => self.loop_out(),
             Command::ClearLoop => self.clear_loop(),
@@ -1129,6 +1130,13 @@ impl Deck {
 
     /// Empty `slot`, whatever it holds.
     pub fn clear_cue(&mut self, slot: CueSlot) {
+        // A late press may still be waiting to store a cue here.
+        if self
+            .scheduled
+            .is_some_and(|waiting| matches!(waiting.action, ScheduledAction::StoreCue(at) if at == slot))
+        {
+            self.scheduled = None;
+        }
         match slot {
             CueSlot::Main => self.main_cue = None,
             CueSlot::Hot(index) => {

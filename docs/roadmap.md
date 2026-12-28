@@ -196,7 +196,7 @@ The catalogue and the waveform already know a memory cue and a saved loop. The d
 - [x] The deck's loop is written back when playback stops. Loading leaves the loop stored
 - [x] The CUE button, CDJ style: paused away from the main cue it stores the playhead, paused on it a hold plays and the release returns and pauses, play during the hold keeps playing, and while playing it returns and pauses
 - [x] The CUE hold checked on a plugged-in FLX4
-- [x] A pad only jumps to its hot cue, playing or paused, and an empty pad does nothing. Shift and a pad sets an empty pad and clears a set one. The FLX4 sends shifted pads one channel up
+- [x] A pad jumps to its hot cue, playing or paused, and an empty pad stores one. Shift and a pad clears it, as on Pioneer gear. The FLX4 sends shifted pads one channel up
 - [x] Shift and a pad checked on a plugged-in FLX4
 - [x] A main cue or hot cue set within the cue snap of a grid beat is stored on that beat. Memory cues and restored cues stay exact
 - [x] A loaded deck waits on its main cue
