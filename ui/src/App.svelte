@@ -3,6 +3,7 @@
   import { type AnalysisLive, DeckPlaying, loadDeck, loadTrack, readTrackView, watchDecks, type Control, type DeckLive, type DeskState, type LiveMessage, type LoadedTrack } from "./lib/api";
   import { Timeline } from "./lib/align";
   import Deck from "./lib/Deck.svelte";
+  import Joint from "./lib/Joint.svelte";
   import { deckItems } from "./lib/deckMenu";
   import ContextMenu, { type MenuItem } from "./lib/pane/ContextMenu.svelte";
   import type { Row } from "./lib/pane/model";
@@ -13,7 +14,7 @@
   import { keepReading } from "./lib/retry";
   import SettingsStrip from "./lib/SettingsStrip.svelte";
   import { Strip } from "./lib/strip.svelte";
-  import { leadingDeck, type Running } from "./lib/status";
+  import { leadingDeck, runTogether, type Running } from "./lib/status";
   import { heardBpm } from "./lib/tempo";
   import { knownZoom } from "./lib/zoom";
 
@@ -123,15 +124,21 @@
     };
   }
 
+  /** The BPM the deck sounds at, or null without a track or a grid. */
+  function heard(index: number): number | null {
+    const view = decks[index]?.view;
+    if (!view) return null;
+    const tempo = live[index].trackId === view.id ? (live[index].tempo ?? 1) : 1;
+    return heardBpm(strip.deck(index)?.grid?.bpm ?? view.bpm, tempo);
+  }
+
   const leader = $derived(leadingDeck(running(0), running(1)));
   // Only the incoming deck is compared, so one clash lights one box.
   const lead = $derived.by(() => {
     const view = decks[leader]?.view;
-    if (!view) return null;
-    const tempo = live[leader].trackId === view.id ? (live[leader].tempo ?? 1) : 1;
-    const bpm = strip.deck(leader)?.grid?.bpm ?? view.bpm;
-    return { bpm: heardBpm(bpm, tempo), key: view.musicalKey };
+    return view ? { bpm: heard(leader), key: view.musicalKey } : null;
   });
+  const together = $derived(runTogether([0, 1].map((index) => ({ playing: running(index)?.playing ?? false, bpm: heard(index) }))));
 
   const UNREAD = "That track could not be read.";
 
@@ -247,6 +254,7 @@
 <div class="app">
   <Deck index={0} track={decks[0]} live={live[0]?.trackId === decks[0]?.view.id ? live[0] : null} against={leader === 0 ? null : lead} {strip} {timeline} {zoom} onzoom={setZoom} onmenu={(event, at) => openDeckMenu(0, event, at)} />
   <Deck index={1} track={decks[1]} live={live[1]?.trackId === decks[1]?.view.id ? live[1] : null} against={leader === 1 ? null : lead} {strip} {timeline} {zoom} onzoom={setZoom} onmenu={(event, at) => openDeckMenu(1, event, at)} />
+  <Joint {timeline} on={together} />
   <SettingsStrip {strip} />
   <LibraryPane
     bind:this={pane}

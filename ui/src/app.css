@@ -24,6 +24,8 @@
   --key-hover: #2f333d;
   --key-on: #414651;
   --key-off-text: #5c616b;
+  /* The needle of the waveform shader. */
+  --playhead: 255 107 46;
 }
 
 * {
@@ -47,6 +49,7 @@ textarea {
 }
 
 .app {
+  position: relative;
   display: grid;
   grid-template-rows: 168px 168px 92px minmax(0, 1fr);
   height: 100%;
@@ -522,6 +525,61 @@ button.status-box.open,
   font-variant-numeric: tabular-nums;
   line-height: 20px;
   white-space: nowrap;
+  /* The joined playhead passes behind the text, which keeps a dark edge. */
+  position: relative;
+  z-index: 1;
+  text-shadow: 0 0 2px var(--ground), 0 0 2px var(--ground), 0 0 3px var(--ground);
+}
+
+/* The playheads of the two overviews as one line, through the gap between the
+   waves. It has the place and the width of an overview, and the soft edge the
+   shader gives the needle, so the pieces cannot be told apart. The polygon is
+   two pieces, one from each wave, that grow until they meet halfway.
+   Across: the facts are 200px, the waves have 16px beside them and 12px between.
+   Down: a strip is 168px with a 1px divider, and 20px is free above and below. */
+.joint {
+  --in: 0%;
+  position: absolute;
+  top: 147px;
+  left: 216px;
+  width: calc((100% - 244px) / 2);
+  height: 41px;
+  background: linear-gradient(
+    90deg,
+    rgb(var(--playhead) / 0) calc(var(--at) - 0.35%),
+    rgb(var(--playhead) / 0.156) calc(var(--at) - 0.2625%),
+    rgb(var(--playhead) / 0.5) calc(var(--at) - 0.175%),
+    rgb(var(--playhead) / 0.844) calc(var(--at) - 0.0875%),
+    rgb(var(--playhead)) var(--at),
+    rgb(var(--playhead) / 0.844) calc(var(--at) + 0.0875%),
+    rgb(var(--playhead) / 0.5) calc(var(--at) + 0.175%),
+    rgb(var(--playhead) / 0.156) calc(var(--at) + 0.2625%),
+    rgb(var(--playhead) / 0) calc(var(--at) + 0.35%)
+  );
+  clip-path: polygon(
+    0 -1px,
+    100% -1px,
+    100% var(--in),
+    0 var(--in),
+    0 calc(100% - var(--in)),
+    100% calc(100% - var(--in)),
+    100% calc(100% + 1px),
+    0 calc(100% + 1px)
+  );
+  pointer-events: none;
+  transition: clip-path 200ms ease-in;
+}
+
+.joint.on {
+  --in: 50%;
+  transition: clip-path 400ms cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .joint,
+  .joint.on {
+    transition: none;
+  }
 }
 
 /* Wide enough for `−12.5`, so the line does not shift while a knob turns. */

@@ -18,18 +18,26 @@ export function laneOf(frame: number, duration: number, rate: number, tempo: num
 }
 
 /**
- * The part of the track that `index` shows, as fractions of it. The longer
- * track sets the scale, with `PAST` to spare. The playheads move right as far as
- * the played part needs, and stop where the rest of a track would no longer fit.
+ * The time both overviews show, and where in it both playheads are, in seconds.
+ * The longer track sets the scale, with `PAST` to spare. The playheads move
+ * right as far as the played part needs, and stop where the rest of a track
+ * would no longer fit.
  */
-export function sharedView(index: number, lanes: readonly (Lane | null)[]): View {
-  const lane = lanes[index];
-  if (!lane) return { origin: 0, span: 1 };
+function sharedTime(lanes: readonly (Lane | null)[]): { seconds: number; playhead: number } | null {
   const loaded = lanes.filter((item) => item !== null);
+  if (loaded.length === 0) return null;
   const seconds = Math.max(...loaded.map((item) => item.length)) / (1 - PAST);
   const played = Math.max(0, ...loaded.map((item) => item.position));
   const rest = Math.max(0, ...loaded.map((item) => item.length - item.position));
-  const playhead = Math.min(played, seconds - rest);
+  return { seconds, playhead: Math.min(played, seconds - rest) };
+}
+
+/** The part of the track that `index` shows, as fractions of it. */
+export function sharedView(index: number, lanes: readonly (Lane | null)[]): View {
+  const lane = lanes[index];
+  const time = sharedTime(lanes);
+  if (!lane || !time) return { origin: 0, span: 1 };
+  const { seconds, playhead } = time;
   return { origin: (lane.position - playhead) / lane.length, span: seconds / lane.length };
 }
 
@@ -40,5 +48,11 @@ export class Timeline {
   place(index: number, lane: Lane | null): View {
     this.lanes[index] = lane;
     return sharedView(index, this.lanes);
+  }
+
+  /** Where the playhead is on both overviews, 0 at the left edge and 1 at the right. */
+  playhead(): number {
+    const time = sharedTime(this.lanes);
+    return time ? time.playhead / time.seconds : 0;
   }
 }

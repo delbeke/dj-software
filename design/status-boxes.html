@@ -87,6 +87,18 @@ button,input,select{font:inherit;color:inherit}
 [data-layout=strip] .box .num{flex:1}
 [data-layout=strip] .waves canvas{height:121px}
 
+/* Two decks at one tempo: the playheads of the overviews grow towards each other
+   through the gap and are one line. The polygon is two pieces that meet halfway. */
+#decks{position:relative}
+.joint{--in:0%;position:absolute;pointer-events:none;
+  background:linear-gradient(90deg,#ff6b2e00 calc(var(--at) - .35%),#ff6b2e28 calc(var(--at) - .2625%),#ff6b2e80 calc(var(--at) - .175%),#ff6b2ed7 calc(var(--at) - .0875%),#ff6b2e var(--at),#ff6b2ed7 calc(var(--at) + .0875%),#ff6b2e80 calc(var(--at) + .175%),#ff6b2e28 calc(var(--at) + .2625%),#ff6b2e00 calc(var(--at) + .35%));
+  clip-path:polygon(0 -1px,100% -1px,100% var(--in),0 var(--in),0 calc(100% - var(--in)),100% calc(100% - var(--in)),100% calc(100% + 1px),0 calc(100% + 1px));
+  transition:clip-path 200ms ease-in}
+.joint.on{--in:50%;transition:clip-path 400ms cubic-bezier(.4,0,.2,1)}
+@media(prefers-reduced-motion:reduce){.joint,.joint.on{transition:none}}
+/* The line passes behind the gain, which keeps a dark edge to stay readable. */
+.gain{position:relative;z-index:1;text-shadow:0 0 2px #0e0f12,0 0 2px #0e0f12,0 0 3px #0e0f12}
+
 /* The zoom keys, over what has already played. */
 .detail{position:relative}
 .zoom{position:absolute;top:50%;left:8px;display:grid;grid-auto-rows:28px;gap:2px;transform:translateY(-50%);opacity:0}
@@ -264,7 +276,7 @@ const inner = f => `${f.drain != null ? `<i class="drain" style="width:${(f.drai
 const box = (f, cls = "") => `<div class="box ${cls} ${f.blink && set.blink !== "0" ? "blink" : ""}" data-s="${f.s}">${inner(f)}</div>`;
 
 /* ---- drawing ---- */
-$("decks").innerHTML = [0, 1].map(i => `<div class="deck"><div class="facts"><div class="name"><div class="title"></div><div class="artist"></div></div><div class="boxes"></div></div><div class="waves"><div><div class="gain"></div><canvas></canvas></div><div class="detail"><canvas></canvas><div class="zoom"><button data-z="-1" title="Zoom in, on both decks">+</button><button data-z="1" title="Zoom out, on both decks">−</button></div></div></div></div>`).join("");
+$("decks").innerHTML = [0, 1].map(i => `<div class="deck"><div class="facts"><div class="name"><div class="title"></div><div class="artist"></div></div><div class="boxes"></div></div><div class="waves"><div><div class="gain"></div><canvas></canvas></div><div class="detail"><canvas></canvas><div class="zoom"><button data-z="-1" title="Zoom in, on both decks">+</button><button data-z="1" title="Zoom out, on both decks">−</button></div></div></div></div>`).join("") + `<div class="joint" aria-hidden="true"></div>`;
 /* One zoom for both decks, in beats. */
 const ZOOM = [4, 5, 6, 8, 10, 12, 16];
 let zoom = 3;
@@ -275,6 +287,21 @@ $("decks").addEventListener("click", e => {
   document.querySelectorAll("[data-z]").forEach(k => k.disabled = !ZOOM[zoom + +k.dataset.z]);
 });
 const strips = [...document.querySelectorAll(".deck")].map(el => ({el, q:s => el.querySelector(s), box:"", c:[...el.querySelectorAll("canvas")]}));
+/* Both overviews share one time, so both playheads are at one place. */
+function shared() {
+  const on = deck.filter(d => d.t), pos = d => d.t.dur - d.left;
+  const secs = Math.max(1, ...on.map(d => d.t.dur)) / .9;
+  return {secs, head:Math.min(Math.max(0, ...on.map(pos)), secs - Math.max(0, ...on.map(d => d.left)))};
+}
+/* One tempo and both playing, the same rule as the green BPM box. */
+const together = () => deck.every(d => d.t && d.playing) && bpmState(heard(deck[0]), 1, heard(deck[1]))[0] === "good";
+function joint() {
+  const el = document.querySelector(".joint"), top = $("decks").getBoundingClientRect();
+  const [a, b] = strips.map(s => s.c[0].getBoundingClientRect()), {secs, head} = shared();
+  Object.assign(el.style, {left:`${a.left - top.left}px`, width:`${a.width}px`, top:`${a.bottom - top.top}px`, height:`${b.top - a.bottom}px`});
+  el.style.setProperty("--at", `${(head / secs * 100).toFixed(2)}%`);
+  el.classList.toggle("on", together());
+}
 const level = (seed, x) => { const n = Math.sin(x * 12.9898 + seed) * 43758.5453; return n - Math.floor(n); };
 function wave(canvas, d, detail, seed) {
   const r = devicePixelRatio || 1, w = canvas.clientWidth, h = canvas.clientHeight;
@@ -290,11 +317,15 @@ function wave(canvas, d, detail, seed) {
     const pps = w / (ZOOM[zoom] * beat), first = Math.floor((pos - w / 2 / pps) * pps / step);
     for (let n = first; n < first + w / step + 1; n++) { const t = n * step / pps; if (t < 0 || t > d.t.dur) continue;
       const ph = (t / beat) % 1; bar(w / 2 + (t - pos) * pps, Math.min(1, .18 + Math.exp(-ph * 5) * .7 + level(seed, n) * .18)); }
-    g.fillStyle = "#e7e8ec"; g.fillRect(w / 2, 0, 2, h);
+    g.fillStyle = "#ff6b2e"; g.fillRect(w / 2 - 1, 0, 2, h);
   } else {
-    for (let x = 0; x < w; x += step) { const t = x / w, part = level(seed, Math.floor(t * 12)); bar(x, (.3 + part * .45) * (.75 + level(seed, x) * .25)); }
-    g.fillStyle = "#0e0f12aa"; g.fillRect(0, 0, pos / d.t.dur * w, h);
-    g.fillStyle = "#e7e8ec"; g.fillRect(pos / d.t.dur * w, 0, 2, h);
+    const {secs, head} = shared(), from = (head - pos) / secs * w, wide = d.t.dur / secs * w;
+    g.fillStyle = "#0e0f12"; g.fillRect(0, 0, w, h); g.fillStyle = "#12141a"; g.fillRect(from, 0, wide, h);
+    for (let x = Math.max(0, from); x < Math.min(w, from + wide); x += step) { const t = (x - from) / wide, part = level(seed, Math.floor(t * 12)); bar(x, (.3 + part * .45) * (.75 + level(seed, Math.round((x - from) / step)) * .25)); }
+    // The needle of the shader in ui/src/lib/waveform.ts: soft, and 0.7% of the width.
+    const x = head / secs * w, soft = g.createLinearGradient(x - w * .0035, 0, x + w * .0035, 0);
+    [0, .156, .5, .844, 1, .844, .5, .156, 0].forEach((a, i) => soft.addColorStop(i / 8, `rgba(255,107,46,${a})`));
+    g.fillStyle = soft; g.fillRect(x - w * .0035, 0, w * .007, h);
   }
 }
 function draw() {
@@ -309,6 +340,7 @@ function draw() {
     const seed = (d.t?.dur ?? 1) * .37;
     wave(s.c[0], d, false, seed); wave(s.c[1], d, true, seed);
   });
+  joint();
 }
 let libHtml = "";
 function library() {
