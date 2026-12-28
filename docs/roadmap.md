@@ -249,6 +249,7 @@ Decode on a worker. The callback reads published chunks. Analysis stays off that
 - [x] AAC in an MP4 container (`.m4a`) plays and is analysed. Its hash covers the codec, channels, rate, and `mdat`, so a tag editor that rewrites the rest keeps the track
 - [x] Speed up the beat-grid estimate enough for a full library
 - [x] The loaded track is analysed before the batch queue
+- [x] The grid is on the kick and stays there to the end of the track: the beat comes from the pattern of the whole beat, learned from grids prepared in rekordbox, and the tempo from one line through all sections
 - [x] The line under the list shows how far the analyser is, with a cancel, and a track that could not be analysed says why
 - [ ] Batch analysis yields to a playing deck
 - [x] Musical key
@@ -386,6 +387,5 @@ Last. The show side listens. It cannot start a deck, move a fader, or write a cu
 - MIDI clock out
 - More decks than two
 - Phrase detection, so phrase quantize is longer than one bar
-- Beat or off-beat when every measure is close. The energy step and the attacks disagree on Freedom (Alle Farben) and five tracks in DAGDISCO and ALIX, and no single ratio separates them from tracks that are right. It needs several measures together, and more labelled tracks than these
 - Bar 1 from the music. The first beat with a run of attacks is bar 1, which is right on 108 of 141 playlist tracks whose beats are right. Chord changes alone get 100, the first sound 101, kick and loudness about 55, and chord changes overruling the first beat fix as many as they break. Many misses are radio edits that start mid-bar. It needs a downbeat model trained on labelled tracks. The settings strip already moves the grid by a beat and puts beat 1 at the playhead
 - The deck follows a flexible grid: quantize, loops, and sync read the beat under the playhead, not one tempo and a first beat

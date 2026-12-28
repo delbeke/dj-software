@@ -34,6 +34,14 @@ experiments/.venv/Scripts/python experiments/bench.py rekordbox --playlist DAGDI
 
 `ours` builds `crates/host/examples/bench.rs` and runs the working tree's analyser through the deck's decoder. Each run writes `experiments/results/<dataset>-<method>.json`.
 
+## The beat template
+
+```powershell
+experiments/.venv/Scripts/python experiments/beat_template.py
+```
+
+The analyser finds the beat by comparing a track, folded onto one beat, with a template (`crates/analyser/src/beat.rs`). This learns the template from the grids in `experiments/data/rekordbox.xml` and writes `crates/analyser/src/beat_template.rs`. It decodes every track in the export, so it takes a few minutes. It prints the share of beats that are right on songs the template did not see; compare that with the last run before keeping a new one. Raise `GRID_VERSION` when the template changes, or the library keeps its old grids.
+
 ## What the columns mean
 
 | Column | Meaning |

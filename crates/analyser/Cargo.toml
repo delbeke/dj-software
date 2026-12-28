@@ -8,3 +8,4 @@ description = "Beat grid, key, and loudness from the audio itself. No engine, no
 
 [dependencies]
 dj-protocol.workspace = true
+rustfft = "6.4.1"

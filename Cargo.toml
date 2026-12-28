@@ -41,6 +41,10 @@ toml = "0.8"
 [profile.dev.package.dj-engine]
 opt-level = 3
 
+# A spectrum of every track in the library, a hundred times a second.
+[profile.dev.package.dj-analyser]
+opt-level = 3
+
 # Drawing the waveforms of an export filters every sample of every track.
 [profile.dev.package.dj-pioneer]
 opt-level = 3
