@@ -317,6 +317,7 @@ The screen loads a track over localhost and listens for position and speed. This
 - [x] The waves slide without jitter or shimmer: a position comes with its moment, and a move does not cut the picture anew ([04-waveforms.md](research/04-waveforms.md#smooth-movement-in-a-web-view))
 - [ ] Pieter looks at the movement in the app window with his own tracks
 - [x] The overviews share one scale, and the next track lines up with the playhead of the playing one ([direction.md](direction.md#screen))
+- [x] `+` and `−` on the zoomed wave, in small steps from 4 to 16 beats
 - [ ] Align track mode: both tracks zoomed out, a gesture moves the grid
 
 ## 21. Key-lock stretcher

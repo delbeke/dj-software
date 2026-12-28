@@ -9,11 +9,13 @@
   import LibraryPane from "./lib/pane/LibraryPane.svelte";
   import { HostClock } from "./lib/motion";
   import { inWindow } from "./lib/pane/native";
+  import { keep, stored } from "./lib/prefs";
   import { keepReading } from "./lib/retry";
   import SettingsStrip from "./lib/SettingsStrip.svelte";
   import { Strip } from "./lib/strip.svelte";
   import { leadingDeck, type Running } from "./lib/status";
   import { heardBpm } from "./lib/tempo";
+  import { knownZoom } from "./lib/zoom";
 
   let hostDown = $state(false);
   let notice = $state("");
@@ -74,6 +76,14 @@
   let desk = $state.raw<DeskState>({});
   let send: (message: Control) => void = () => {};
   const timeline = new Timeline();
+  // One zoom for both decks, so a beat is as wide on the one as on the other.
+  let zoom = $state(knownZoom(stored<unknown>("dj.wave.zoom", null)));
+
+  function setZoom(beats: number) {
+    zoom = beats;
+    keep("dj.wave.zoom", beats);
+  }
+
   const strip = new Strip(
     () => decks,
     () => live,
@@ -235,8 +245,8 @@
 <svelte:window onkeydown={onKey} />
 
 <div class="app">
-  <Deck index={0} track={decks[0]} live={live[0]?.trackId === decks[0]?.view.id ? live[0] : null} against={leader === 0 ? null : lead} {strip} {timeline} onmenu={(event, at) => openDeckMenu(0, event, at)} />
-  <Deck index={1} track={decks[1]} live={live[1]?.trackId === decks[1]?.view.id ? live[1] : null} against={leader === 1 ? null : lead} {strip} {timeline} onmenu={(event, at) => openDeckMenu(1, event, at)} />
+  <Deck index={0} track={decks[0]} live={live[0]?.trackId === decks[0]?.view.id ? live[0] : null} against={leader === 0 ? null : lead} {strip} {timeline} {zoom} onzoom={setZoom} onmenu={(event, at) => openDeckMenu(0, event, at)} />
+  <Deck index={1} track={decks[1]} live={live[1]?.trackId === decks[1]?.view.id ? live[1] : null} against={leader === 1 ? null : lead} {strip} {timeline} {zoom} onzoom={setZoom} onmenu={(event, at) => openDeckMenu(1, event, at)} />
   <SettingsStrip {strip} />
   <LibraryPane
     bind:this={pane}

@@ -3,6 +3,7 @@
   import { laneOf, type Timeline } from "./align";
   import type { CueMark, DeckLive, LoadedTrack } from "./api";
   import { drawnAt, follow, type Glide, type Motion } from "./motion";
+  import Key from "./Key.svelte";
   import StatusBox from "./StatusBox.svelte";
   import { place, type MarkId } from "./strip";
   import type { Strip } from "./strip.svelte";
@@ -10,6 +11,7 @@
   import { heardBpm, tempoPercent } from "./tempo";
   import { drag } from "./pane/drag.svelte";
   import { attachWaveform, liveLoop, loopKey, type Edit } from "./waveform";
+  import { zoomStep } from "./zoom";
 
   type Stamp = DeckLive & { at: number };
 
@@ -20,6 +22,8 @@
     against,
     strip,
     timeline,
+    zoom,
+    onzoom,
     onmenu,
   }: {
     index: number;
@@ -30,6 +34,9 @@
     strip: Strip;
     /** Places the overviews of both decks on one time. */
     timeline: Timeline;
+    /** The beats in the zoomed wave, the same on both decks. */
+    zoom: number;
+    onzoom: (beats: number) => void;
     /** Open the deck's menu. `at` is the frame under the pointer, if it is over a wave. */
     onmenu: (event: MouseEvent, at: number | null) => void;
   } = $props();
@@ -154,6 +161,10 @@
       detail?.edit(next);
     });
   });
+
+  const closer = $derived(zoomStep(zoom, 1));
+  const further = $derived(zoomStep(zoom, -1));
+  $effect(() => detail?.zoom(zoom));
 
   type Grab = { x: number; from: number; frames: number; middle: number; moved: boolean };
   let grab: Grab | null = null;
@@ -346,18 +357,27 @@
         <canvas class="marks" bind:this={overviewMarks}></canvas>
       </div>
     </div>
-    <!-- svelte-ignore a11y_no_static_element_interactions -->
-    <div
-      class="wave detail"
-      style:cursor
-      onpointerdown={(event) => waveDown(event, true)}
-      onpointermove={(event) => waveMove(event, true)}
-      oncontextmenu={(event) => menuOn(event, detail)}
-      onpointerup={waveUp}
-      onpointercancel={waveUp}
-    >
-      <canvas bind:this={detailCanvas}></canvas>
-      <canvas class="marks" bind:this={detailMarks}></canvas>
+    <div class="detail">
+      <!-- svelte-ignore a11y_no_static_element_interactions -->
+      <div
+        class="wave"
+        style:cursor
+        onpointerdown={(event) => waveDown(event, true)}
+        onpointermove={(event) => waveMove(event, true)}
+        oncontextmenu={(event) => menuOn(event, detail)}
+        onpointerup={waveUp}
+        onpointercancel={waveUp}
+      >
+        <canvas bind:this={detailCanvas}></canvas>
+        <canvas class="marks" bind:this={detailMarks}></canvas>
+      </div>
+      <!-- An open grid or mark has its own zoom. -->
+      {#if view && !edit}
+        <div class="zoom">
+          <Key text="+" title="Zoom in, on both decks" off={closer == null} press={() => closer != null && onzoom(closer)} />
+          <Key text="−" title="Zoom out, on both decks" off={further == null} press={() => further != null && onzoom(further)} />
+        </div>
+      {/if}
     </div>
   </div>
 </section>

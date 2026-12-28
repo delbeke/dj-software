@@ -1,5 +1,6 @@
 import type { CueMark, DeckLive, LoopMark } from "./api";
 import { FLAG_FONT, glsl, headAt, layered, layoutTags, MARK, paintTags, type Rgb, tagAt } from "./marks.ts";
+import { DEFAULT_BEATS } from "./zoom.ts";
 
 export type Wave = {
   peaks: Uint8Array;
@@ -87,7 +88,8 @@ const TEXTURE_WIDTH = 4096;
  * of a bass note goes up and down twice in each of its waves, which is a tooth
  * about every two slices. The wave moves about that far in one video frame, so
  * the teeth would flash like the spokes of a wheel in a film. This averages
- * them out, and a kick keeps its shape.
+ * them out, and a kick keeps its shape. It is a time and not a width, so it
+ * holds at every zoom: a frame moves the wave by the same number of slices.
  */
 const STEADY_SLICES = 2;
 
@@ -320,12 +322,12 @@ export type Edit = { kind: "grid" } | { kind: "mark"; mark: Pick<CueMark, "kind"
 /** The visible part of the track, as fractions of it. */
 export type View = { origin: number; span: number };
 
-const DETAIL_BEATS = 8;
-/** Closer by while a grid or a mark is open. */
+/** While a grid or a mark is open, whatever the zoom is. */
 const EDIT_BEATS = 4;
 const OPEN_BAR = "#7fe3dc";
 const BAR_FONT = "600 11px 'Segoe UI', system-ui, sans-serif";
-const DETAIL_SECONDS = 8;
+/** A track without a tempo shows this many seconds for each beat of the zoom. */
+const SECONDS_PER_BEAT = 1;
 /** The columns of the overview are made again at most this often while its scale moves. */
 const COLUMNS_MS = 200;
 
@@ -341,6 +343,7 @@ export function attachWaveform(
       marks(_cues: CueMark[]) {},
       grid(_bpm: number | null, _originFrame: number | null) {},
       edit(_edit: Edit) {},
+      zoom(_beats: number) {},
       centre(_fraction: number | null) {},
       show(_view: View) {},
       view: (): View => ({ origin: 0, span: 1 }),
@@ -409,6 +412,7 @@ export function attachWaveform(
   let tagged = false;
   const labels = new Map<string, number>();
   let editing: Edit = null;
+  let zoomBeats = DEFAULT_BEATS;
   let centreAt: number | null = null;
   let shownView: View = { origin: 0, span: 1 };
   /** The columns in the texture. Null when they have to be made again. */
@@ -579,7 +583,7 @@ export function attachWaveform(
       const pixel = shownView.span / Math.max(1, size.width);
       return { origin: Math.round(shownView.origin / pixel) * pixel, span: shownView.span };
     }
-    const span = visibleSpan(current, editing ? EDIT_BEATS : DETAIL_BEATS, zoomBpm);
+    const span = visibleSpan(current, editing ? EDIT_BEATS : zoomBeats, zoomBpm);
     const fraction = centreAt ?? Math.max(0, playAt);
     // The detail needle stays at the centre. Before the start, and after
     // the end, that leaves an empty side instead of sliding the needle.
@@ -660,6 +664,12 @@ export function attachWaveform(
       zoomBpm = next?.kind === "grid" ? current.bpm : null;
       paint();
     },
+    /** How many beats the zoomed wave shows. The texture holds every slice, so
+     * this only moves the window over it. */
+    zoom(beats: number) {
+      zoomBeats = beats;
+      paint();
+    },
     /** Look at this part of the track instead of the playhead. */
     centre(fraction: number | null) {
       centreAt = fraction;
@@ -714,7 +724,7 @@ function visibleSpan(wave: Wave, beats: number, zoomBpm: number | null): number 
   if (duration <= 0 || rate <= 0) return 1;
   const bpm = zoomBpm ?? wave.bpm;
   const seconds =
-    bpm != null && bpm > 0 ? (beats * 60) / bpm : (DETAIL_SECONDS * beats) / DETAIL_BEATS;
+    bpm != null && bpm > 0 ? (beats * 60) / bpm : beats * SECONDS_PER_BEAT;
   return Math.min(1, (seconds * rate) / duration);
 }
 

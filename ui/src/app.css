@@ -533,6 +533,35 @@ button.status-box.open,
   text-align: right;
 }
 
+.detail {
+  position: relative;
+  display: grid;
+  min-width: 0;
+  min-height: 0;
+}
+
+/* Over what has already played, and clear of the flags along both edges. */
+.zoom {
+  position: absolute;
+  top: 50%;
+  left: 8px;
+  display: grid;
+  grid-auto-rows: 28px;
+  gap: 2px;
+  transform: translateY(-50%);
+  opacity: 0;
+}
+
+.detail:hover .zoom,
+.zoom:focus-within {
+  opacity: 1;
+}
+
+/* The wave runs behind it, so a key with nothing to do keeps a ground. */
+.zoom .key:disabled {
+  background: var(--wave-ground);
+}
+
 /* Cue heads and numbered flags, over the wave. */
 .wave canvas.marks {
   pointer-events: none;
