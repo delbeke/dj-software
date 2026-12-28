@@ -60,8 +60,9 @@ export const BAND_OPACITY = { mid: 0.75, high: 0.7 } as const;
 /** Each band is drawn at its RMS amplitude times this. A mastered track's
  * mids and highs sit well under its lows, so without a trim the front two
  * shapes would be slivers. With it, the lows of a four-to-the-floor track
- * show around the mids, and the highs are a core inside them. */
-export const BAND_GAIN = { low: 2.2, mid: 2.0, high: 1.4 } as const;
+ * show around the mids, and the highs are a core inside them. The mids and
+ * highs lean up a little, because the ear hears them better than the lows. */
+export const BAND_GAIN = { low: 2.0, mid: 2.2, high: 1.8 } as const;
 
 /** The cue that will start the armed deck, and the line that leads to it. */
 const FIRING = [0.45, 0.95, 0.72] as const;
