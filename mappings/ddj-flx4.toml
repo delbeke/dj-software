@@ -24,7 +24,8 @@
 # edge = "press"       # press, release, or change
 # invert = true        # Pioneer tempo: up on the fader is slower
 # range = 0.08         # tempo throw, ±8% around 1.0
-# scale = 0.16         # one jog tick, as a fraction of recorded speed
+# steps = 720          # jog ticks in one turn of the wheel, for scratch and scrub
+# scale = 0.16         # strength of one jog tick, for a pitch bend and a seek
 # fast = 10.0          # shift: the platter top seeks this many times further
 # search = true        # jog-touch or jog-ticks sent only while shift is held
 # slot = 1             # hot-cue and hot-cue-clear: the pad, 1 to 8
@@ -140,8 +141,8 @@ action = "jog-touch"
 search = true
 
 # Right deck, top of the platter. 65 is one step clockwise, 63 is one step back.
-# One step is 0.16 of recorded speed, so a few steps reach the record.
-# While a seek runs, each step moves ten times as far. Lifting the platter
+# A turn has 720 steps and moves the track by one turn of a record, 1.8 s.
+# While a seek runs, each step moves 80 ms. Lifting the platter
 # lets a playing deck play on from there. A paused deck stays paused.
 [[input]]
 message = "cc"
@@ -150,12 +151,12 @@ number = 34
 deck = 2
 action = "jog-ticks"
 ticks = "center"
+steps = 720
 scale = 0.16
 fast = 10.0
 
 # Right deck, top of the platter while shift is held. The controller sends
-# CC 41 instead of 34 until shift is released. Each step seeks ten times as
-# far as a scratch step.
+# CC 41 instead of 34 until shift is released. Each step seeks 80 ms.
 [[input]]
 message = "cc"
 channel = 2
@@ -167,9 +168,9 @@ scale = 0.16
 fast = 10.0
 search = true
 
-# Right deck, outer ring. Same step size as the platter top. While the deck
-# is playing, the ring bends by a quarter of this, which is a pitch change
-# you can hear.
+# Right deck, outer ring. On a paused deck it moves the track as the platter
+# top does. While the deck is playing, the ring bends the pitch by a quarter
+# of the scale.
 [[input]]
 message = "cc"
 channel = 2
@@ -177,6 +178,7 @@ number = 33
 deck = 2
 action = "jog-ticks"
 ticks = "center"
+steps = 720
 scale = 0.16
 
 # Right deck tempo. Same pair as the left deck. Toward + is faster.
@@ -267,8 +269,8 @@ action = "jog-touch"
 search = true
 
 # Left deck, top of the platter. 65 is one step clockwise, 63 is one step back.
-# One step is 0.16 of recorded speed, the same as the right deck.
-# While a seek runs, each step moves ten times as far. Lifting the platter
+# A turn has 720 steps, the same as the right deck.
+# While a seek runs, each step moves 80 ms. Lifting the platter
 # lets a playing deck play on from there. A paused deck stays paused.
 [[input]]
 message = "cc"
@@ -277,6 +279,7 @@ number = 34
 deck = 1
 action = "jog-ticks"
 ticks = "center"
+steps = 720
 scale = 0.16
 fast = 10.0
 
@@ -292,7 +295,7 @@ scale = 0.16
 fast = 10.0
 search = true
 
-# Left deck, outer ring. Same step size as the platter top. A free wheel nudges.
+# Left deck, outer ring. The same as on the right deck.
 [[input]]
 message = "cc"
 channel = 1
@@ -300,6 +303,7 @@ number = 33
 deck = 1
 action = "jog-ticks"
 ticks = "center"
+steps = 720
 scale = 0.16
 
 # Left deck tempo. CC 0 is the coarse position, CC 32 the fine one.

@@ -27,10 +27,69 @@ const UNITY: f64 = 0.001;
 /// takes over, so sync bending across 1 does not swap the two back and forth.
 const UNITY_LINGER: f64 = 1.0;
 
-/// Scratch and jog speeds fall off with this time constant, in seconds.
+/// A pitch bend from the wheel falls off with this time constant, in seconds.
 /// A fast platter seek moves by the distance one such fade would cover,
 /// so one tick is that far and the playhead then stays put.
 const GESTURE_TAU: f64 = 0.05;
+
+/// How tightly the record follows the platter, per second. It runs `2 / this`
+/// behind the hand, 20 ms. The controller sends steps, a few milliseconds
+/// apart, and a tighter hold makes them audible as a flutter in the pitch.
+const PLATTER_FOLLOW: f64 = 100.0;
+/// Below this distance in seconds and this speed the record has arrived.
+const PLATTER_REST: (f64, f64) = (1e-5, 1e-3);
+/// The sound fades out below this platter speed. A record that stands still
+/// is silent, and holding one sample instead would click at both ends.
+const PLATTER_QUIET: f64 = 0.02;
+
+/// The record under the hand. The wheel reports how far it turned, and the
+/// record covers exactly that distance, at the speed of the hand.
+#[derive(Debug, Clone, Copy, Default)]
+struct Platter {
+    /// Seconds of recording the hand has moved that are not played yet.
+    owed: f64,
+    /// Speed at the end of the last buffer. `1.0` is the recorded speed.
+    speed: f64,
+    /// Mean speed over the current buffer. This is what the playhead uses.
+    rate: f64,
+}
+
+impl Platter {
+    fn turn(&mut self, seconds: f64) {
+        if seconds.is_finite() {
+            self.owed += seconds;
+        }
+    }
+
+    fn is_turning(&self) -> bool {
+        self.owed != 0.0 || self.speed != 0.0 || self.rate != 0.0
+    }
+
+    /// Follow the hand for `dt` seconds. This is a critically damped spring,
+    /// solved exactly, so the distance does not depend on the buffer size and
+    /// a hand that stops is not overshot.
+    fn run(&mut self, dt: f64) {
+        let before = self.owed;
+        let pull = PLATTER_FOLLOW * before - self.speed;
+        let fade = (-PLATTER_FOLLOW * dt).exp();
+        self.owed = (before + pull * dt) * fade;
+        self.speed = PLATTER_FOLLOW * self.owed - pull * fade;
+        if self.owed.abs() < PLATTER_REST.0 && self.speed.abs() < PLATTER_REST.1 {
+            self.owed = 0.0;
+            self.speed = 0.0;
+        }
+        self.rate = (before - self.owed) / dt;
+    }
+
+    /// How loud the record is at the end of this buffer. It is silent by the
+    /// time it stands still, so the silence after it does not click.
+    fn level(&self) -> f32 {
+        if self.owed == 0.0 && self.speed == 0.0 {
+            return 0.0;
+        }
+        (self.rate.abs() / PLATTER_QUIET).min(1.0) as f32
+    }
+}
 
 /// The out point a loop join is already blending from.
 ///
@@ -100,8 +159,11 @@ pub struct Deck {
     nudge: Option<f64>,
     /// Jog-wheel offset added to the tempo. Fades on its own.
     jog: f64,
-    /// Platter scratch. Replaces the fader while the hand is down.
-    scratch: Option<f64>,
+    /// The hand is on the platter, which then replaces the fader.
+    held: bool,
+    platter: Platter,
+    /// Level the platter speed left the last buffer at. `None` after silence.
+    platter_gain: Option<f32>,
     /// Shift plus the platter. The playhead moves by seeks and the deck stays
     /// silent until the platter is released. Playing or paused is untouched.
     searching: bool,
@@ -157,7 +219,9 @@ impl Deck {
             rate_bend: 1.0,
             nudge: None,
             jog: 0.0,
-            scratch: None,
+            held: false,
+            platter: Platter::default(),
+            platter_gain: None,
             searching: false,
             playing: false,
             sinc: Sinc::new(),
@@ -187,6 +251,7 @@ impl Deck {
     pub fn load(&mut self, audio: Audio) -> Option<Audio> {
         let previous = self.audio.replace(audio);
         self.position = 0.0;
+        self.platter = Platter::default();
         self.playing = false;
         self.loop_region = None;
         self.join = None;
@@ -246,24 +311,36 @@ impl Deck {
             }
             Command::NudgeRelease => self.nudge = None,
             Command::Jog(amount) => {
-                if amount.is_finite() {
+                if self.playing && amount.is_finite() {
                     self.jog = amount;
                 }
             }
-            Command::Scratch(rate) => {
-                self.scratch = Some(if rate.is_finite() { rate } else { 0.0 });
+            Command::Scrub(seconds) => {
+                if !self.playing {
+                    self.platter.turn(seconds);
+                }
+            }
+            Command::Scratch(seconds) => {
+                self.held = true;
+                self.platter.turn(seconds);
                 self.key.reset();
             }
             Command::ScratchRelease => {
                 // A silent seek never changes `playing`, so the deck goes
                 // back to what it was doing before the platter was held.
-                self.scratch = None;
+                // On a paused deck the last of the turn still plays out, so
+                // the record ends where the hand left it.
+                if self.playing {
+                    self.platter = Platter::default();
+                }
+                self.held = false;
                 self.searching = false;
                 self.jog = 0.0;
             }
             Command::Search => {
                 self.searching = true;
-                self.scratch = Some(0.0);
+                self.held = true;
+                self.platter = Platter::default();
                 self.jog = 0.0;
                 self.key.reset();
             }
@@ -439,22 +516,24 @@ impl Deck {
 
     /// The platter is touched, for a scratch or a silent seek.
     pub fn is_scratching(&self) -> bool {
-        self.scratch.is_some()
+        self.held
     }
 
-    /// Tempo actually used to move the playhead. A scratch replaces the fader.
-    /// A jog tick while playing adds to the fader and then fades. A jog tick
-    /// while paused is the whole rate, so the wheel scrubs, and it fades back
-    /// to nothing instead of leaving the platter held.
+    /// The platter moves the playhead and the fader does not: it is held, or
+    /// the deck is paused and the wheel still has some way to go.
+    fn on_platter(&self) -> bool {
+        self.held || (!self.playing && self.platter.is_turning())
+    }
+
+    /// Tempo actually used to move the playhead. The platter replaces the
+    /// fader while it is held, and on a paused deck while it turns. A jog tick
+    /// on a playing deck adds to the fader and then fades.
     pub fn playback_tempo(&self) -> f64 {
-        if let Some(rate) = self.scratch {
-            return rate;
+        if self.on_platter() {
+            return self.platter.rate;
         }
         let nudge = self.nudge.unwrap_or(0.0);
         let tempo = self.tempo * self.rate_bend * (1.0 + nudge);
-        if !self.playing && self.jog.abs() > 1e-4 {
-            return self.jog;
-        }
         tempo + self.jog
     }
 
@@ -496,15 +575,14 @@ impl Deck {
         self.quantize
     }
 
-    /// One tick of a silent platter seek. `rate` is the scratch speed that
-    /// same tick would have set. The playhead moves by the distance that
-    /// speed would cover before it faded, and the deck stays silent until
-    /// the platter is released.
+    /// One tick of a silent platter seek. The playhead moves by the distance
+    /// a speed of `rate` would cover before it faded, and the deck stays
+    /// silent until the platter is released.
     fn scan(&mut self, rate: f64) {
         let rate = if rate.is_finite() { rate } else { 0.0 };
         let frames = rate * GESTURE_TAU * f64::from(self.sample_rate().unwrap_or(0));
         self.searching = true;
-        self.scratch = Some(0.0);
+        self.held = true;
         self.jog = 0.0;
         self.seek_frames(self.position + frames);
     }
@@ -531,6 +609,8 @@ impl Deck {
         }
         self.scheduled = None;
         self.join = None;
+        // A jump lands where it says, also while the wheel is still settling.
+        self.platter = Platter::default();
         self.key.jump();
         self.gap_gain = self
             .audio
@@ -699,7 +779,7 @@ impl Deck {
     /// Turn on an auto loop whose in point the playhead just passed, coming
     /// from `before`. The playhead is already inside and does not move.
     fn catch_auto_loop(&mut self, before: f64) {
-        if self.loop_region.is_some() || !self.playing || self.scratch.is_some() {
+        if self.loop_region.is_some() || !self.playing || self.held {
             return;
         }
         let mut caught: Option<(f64, f64)> = None;
@@ -768,6 +848,7 @@ impl Deck {
     pub fn process(&mut self, output: &mut [[f32; 2]], output_rate: u32) {
         if self.searching {
             output.fill([0.0, 0.0]);
+            self.platter_gain = None;
             self.stretching = false;
             self.key.clear();
             if output_rate != 0 {
@@ -778,9 +859,16 @@ impl Deck {
         let playable = self.audio.as_ref().is_some_and(Audio::is_playable);
         if !playable {
             self.playing = false;
+            self.platter = Platter::default();
+        }
+        if !self.on_platter() {
+            self.platter = Platter::default();
+        } else if output_rate != 0 && !output.is_empty() {
+            self.platter.run(output.len() as f64 / f64::from(output_rate));
         }
         if !playable || !self.audible() || output_rate == 0 {
             output.fill([0.0, 0.0]);
+            self.platter_gain = None;
             self.stretching = false;
             self.key.clear();
             self.decay_gestures(output.len(), output_rate);
@@ -789,6 +877,16 @@ impl Deck {
             }
             return;
         }
+
+        let level = if self.on_platter() {
+            self.platter.level()
+        } else {
+            1.0
+        };
+        let from = self
+            .platter_gain
+            .replace(level)
+            .unwrap_or(if self.on_platter() { 0.0 } else { 1.0 });
 
         self.run_glide(output.len(), output_rate);
         let stretch = self.wants_stretch() && !self.stretch_would_end(output.len(), output_rate);
@@ -806,11 +904,17 @@ impl Deck {
             self.key.fade_tail(output);
         }
         self.stretching = stretch;
+        if from != 1.0 || level != 1.0 {
+            let step = (level - from) / output.len() as f32;
+            for (index, frame) in output.iter_mut().enumerate() {
+                *frame = scale(*frame, from + step * (index + 1) as f32);
+            }
+        }
         self.decay_gestures(output.len(), output_rate);
         self.tone.apply(output, output_rate);
     }
 
-    /// Jog ticks and platter speed fade when the wheel stops sending messages.
+    /// A pitch bend fades when the wheel stops sending messages.
     /// A held nudge button does not fade; the release command clears it.
     fn decay_gestures(&mut self, frames: usize, output_rate: u32) {
         if frames == 0 || output_rate == 0 {
@@ -822,17 +926,10 @@ impl Deck {
         if self.jog.abs() < 1e-4 {
             self.jog = 0.0;
         }
-        if let Some(rate) = self.scratch.as_mut() {
-            *rate *= keep;
-            if rate.abs() < 1e-3 {
-                *rate = 0.0;
-            }
-        }
     }
 
     fn wants_stretch(&self) -> bool {
-        let scrubbing = !self.playing && self.jog.abs() > 1e-4;
-        if !self.key_lock || self.scratch.is_some() || scrubbing {
+        if !self.key_lock || self.on_platter() {
             return false;
         }
         if self.near_unity() {
@@ -855,14 +952,14 @@ impl Deck {
     }
 
     fn audible(&self) -> bool {
-        self.playing || self.scratch.is_some() || self.jog.abs() > 1e-4
+        self.playing || self.on_platter()
     }
 
     fn process_plain(&mut self, output: &mut [[f32; 2]], output_rate: u32) {
         let step = self.playback_step(output_rate);
         for frame in output.iter_mut() {
             // A touched platter moves even while the deck is paused. Play is
-            // the fader path; scratch and jog are the wheel.
+            // the fader path.
             if !self.audible() {
                 *frame = [0.0, 0.0];
                 continue;

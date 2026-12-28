@@ -224,13 +224,18 @@ pub enum Command {
     NudgeRelease,
     /// A jog tick while the platter is not held. On a playing deck this is a
     /// pitch bend and can make sync semi, like [`Command::Nudge`].
-    /// While the deck is playing this is added to the tempo and faded out.
-    /// While it is paused this is the playback rate until it fades, so the
-    /// wheel scrubs and the next play uses the fader.
+    /// It is added to the tempo and faded out. A paused deck ignores it: there
+    /// the wheel is [`Command::Scrub`].
     Jog(f64),
-    /// The platter is touched. This rate replaces the fader until
-    /// [`Command::ScratchRelease`], and key lock steps out of the way.
-    /// The rate fades when the wheel stops sending ticks.
+    /// The wheel turned on a paused deck without the platter being held, by
+    /// this many seconds of the recording. Back is negative. The playhead
+    /// covers that distance at the speed of the hand, and further turns add.
+    /// A playing deck ignores it.
+    Scrub(f64),
+    /// The platter is held, and turned by this many seconds of the recording.
+    /// `0` is the touch itself. Until [`Command::ScratchRelease`] the hand
+    /// moves the playhead instead of the fader, as in [`Command::Scrub`], and
+    /// key lock steps out of the way.
     Scratch(f64),
     /// Lift the platter. A scratch returns to the fader and a silent seek
     /// ([`Command::Search`]) ends. Either way a deck that was playing plays
@@ -240,8 +245,8 @@ pub enum Command {
     /// [`Command::Scan`] moves the playhead, until [`Command::ScratchRelease`].
     /// A playing deck then plays on from where the seek landed.
     Search,
-    /// Move the playhead by the distance a fading scratch of this rate would
-    /// cover. Used while a silent seek is held, so the wheel can keep turning
+    /// Move the playhead by the distance a speed of this rate would cover
+    /// while it fades. Used while a silent seek is held, so the wheel can keep turning
     /// through the track without playing the audio. Further ticks add.
     Scan(f64),
     /// Mixer crossfader. `0` is deck 0, `1` is deck 1. A move glides, so it does

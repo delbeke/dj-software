@@ -661,42 +661,120 @@ fn commands_seek_and_play_before_the_next_buffer() {
     assert!((deck.position_frames() - 12_010.0).abs() < 1e-4);
 }
 
+/// Turn the wheel at `speed` for `seconds`. The controller sends a message
+/// every 4 ms with the steps since the last one, 720 to a turn of 1.8 s.
+/// Every buffer is returned, with a quiet tail for the record to arrive in.
+fn turn(
+    deck: &mut Deck,
+    command: fn(f64) -> Command,
+    speed: f64,
+    seconds: f64,
+    rate: u32,
+) -> (f64, Vec<[f32; 2]>) {
+    const STEP: f64 = 1.8 / 720.0;
+    let (mut sent, mut out) = (0.0, Vec::new());
+    for message in 1..=(seconds / 0.004).round() as u32 {
+        let steps = (f64::from(message) * 0.004 * speed / STEP + 1e-6).floor();
+        if steps != sent {
+            deck.apply(command((steps - sent) * STEP));
+            sent = steps;
+        }
+        out.extend(render(deck, rate / 250, rate));
+    }
+    for _ in 0..100 {
+        out.extend(render(deck, rate / 250, rate));
+    }
+    (sent * STEP, out)
+}
+
 #[test]
-fn scratch_plays_the_record_at_the_platter_speed() {
+fn the_record_goes_as_far_and_as_fast_as_the_hand() {
+    // The file and the card have different rates, as they usually do.
+    let (file, card) = (44_100, 48_000);
+    for command in [Command::Scrub as fn(f64) -> Command, Command::Scratch] {
+        for speed in [0.02, 0.25, 1.0, 3.0, -1.0] {
+            let mut deck = Deck::new();
+            deck.load(sine(440.0, file, file * 20));
+            deck.seek_frames(f64::from(file) * 8.0);
+            let start = deck.position_frames();
+            deck.apply(command(0.0));
+            let (hand, _) = turn(&mut deck, command, speed, 2.0, card);
+            let moved = (deck.position_frames() - start) / f64::from(file);
+            assert!(hand.abs() > 0.03, "the hand turned {hand} s");
+            assert!(
+                (moved - hand).abs() < 1e-4,
+                "at {speed} the hand turned {hand} s and the record {moved} s"
+            );
+            assert!(!deck.is_playing());
+        }
+    }
+}
+
+#[test]
+fn a_platter_at_record_speed_sounds_like_the_record() {
+    let rate = 48_000;
+    let mut deck = Deck::new();
+    deck.load(sine(440.0, rate, rate * 10));
+    deck.set_key_lock(true);
+    let (_, out) = turn(&mut deck, Command::Scrub, 1.0, 2.0, rate);
+    let heard = left(&out[rate as usize / 2..rate as usize * 3 / 2]);
+    let tone = goertzel_power(&heard, rate, 440.0);
+    // The messages come 250 times a second. A flutter would be beside the tone.
+    for side in [190.0, 690.0, 415.0, 466.0] {
+        let other = goertzel_power(&heard, rate, side);
+        assert!(other < tone * 1e-3, "{side} Hz: {other} beside {tone}");
+    }
+}
+
+#[test]
+fn the_platter_moves_the_same_in_any_buffer_size() {
+    let rate = 48_000;
+    let place = |buffer: u32| {
+        let mut deck = Deck::new();
+        deck.load(sine(440.0, rate, rate * 4));
+        deck.apply(Command::Scratch(0.05));
+        for _ in 0..960 / buffer {
+            let _ = render(&mut deck, buffer, rate);
+        }
+        deck.position_frames()
+    };
+    assert!(place(960) > 1_000.0);
+    assert!((place(960) - place(32)).abs() < 1e-3);
+}
+
+#[test]
+fn single_steps_of_the_wheel_do_not_click() {
+    let rate = 48_000;
+    let mut deck = Deck::new();
+    deck.load(sine(100.0, rate, rate * 4));
+    deck.seek_frames(120.0);
+    let mut out = Vec::new();
+    for _ in 0..12 {
+        deck.apply(Command::Scrub(0.0025));
+        out.extend(render_buffers(&mut deck, rate / 4, rate));
+    }
+    assert!(out.iter().any(|frame| frame[0].abs() > 0.1), "it is heard");
+    assert_eq!(out.last(), Some(&[0.0, 0.0]));
+    let step = max_step(&out);
+    assert!(step < 0.02, "a step of {step}");
+}
+
+#[test]
+fn lifting_the_platter_on_a_paused_deck_ends_where_the_hand_did() {
     let rate = 48_000;
     let mut deck = Deck::new();
     deck.load(sine(440.0, rate, rate * 4));
-    deck.set_key_lock(true);
-    deck.apply(Command::Scratch(2.0));
-
-    // One chunk of the engine, which is the longest buffer a deck gets.
-    let out = render(&mut deck, 256, rate);
-    let sample = |index: usize| (2.0 * PI * 880.0 * index as f64 / rate as f64).sin() as f32;
-    assert!(
-        (out[10][0] - sample(10)).abs() < 1e-5,
-        "sample 10 should be the 880 Hz recording, got {}",
-        out[10][0]
-    );
-    // Decay runs once, after the chunk. A fade inside it would miss.
-    assert!(
-        (out[250][0] - sample(250)).abs() < 1e-4,
-        "the buffer should stay at scratch speed, got {}",
-        out[250][0]
-    );
+    deck.apply(Command::Scratch(0.1));
+    let _ = render(&mut deck, 256, rate);
+    deck.apply(Command::ScratchRelease);
+    let _ = render_buffers(&mut deck, rate, rate);
+    assert!((deck.position_frames() - 4_800.0).abs() < 1.0);
+    assert!(!deck.is_playing());
 }
 
 #[test]
 fn a_shifted_platter_seeks_in_silence_and_plays_on_release() {
     let rate = 48_000;
-    let mut fading = Deck::new();
-    fading.load(sine(440.0, rate, rate * 30));
-    fading.apply(Command::Scratch(0.16));
-    let mut faded = 0.0;
-    for _ in 0..100 {
-        let _ = render(&mut fading, rate / 100, rate);
-        faded = fading.position_frames();
-    }
-
     let mut parked = Deck::new();
     parked.load(sine(440.0, rate, rate * 30));
     parked.apply(Command::Scratch(0.0));
@@ -723,8 +801,8 @@ fn a_shifted_platter_seeks_in_silence_and_plays_on_release() {
     deck.apply(Command::Scan(1.6));
     let once = deck.position_frames();
     assert!(
-        once > faded * 8.0 && once < faded * 12.0,
-        "one fast tick should be about ten times one fading tick: seek {once}, fade {faded}"
+        (once - 3_840.0).abs() < 1e-6,
+        "one tick should seek 80 ms, got {once}"
     );
     deck.apply(Command::Scan(1.6));
     let twice = deck.position_frames();
@@ -807,13 +885,12 @@ fn a_jog_tick_fades_back_to_the_fader() {
 }
 
 #[test]
-fn a_paused_jog_scrubs_then_play_uses_the_fader() {
+fn a_paused_wheel_scrubs_then_play_uses_the_fader() {
     let rate = 48_000;
     let mut deck = Deck::new();
     deck.load(sine(440.0, rate, rate * 4));
     let start = deck.position_frames();
-    deck.apply(Command::Jog(1.0));
-    assert!((deck.playback_tempo() - 1.0).abs() < 1e-9);
+    deck.apply(Command::Scrub(0.05));
 
     let _ = render(&mut deck, rate / 10, rate);
     assert!(
@@ -874,11 +951,12 @@ fn a_reverse_scratch_wraps_inside_the_loop() {
     deck.load(sine(440.0, 48_000, 48_000));
     assert!(deck.set_loop(1_000.0, 2_000.0));
     deck.seek_frames(1_000.0);
-    deck.apply(Command::Scratch(-1.0));
+    // 480 frames back from the in point.
+    deck.apply(Command::Scratch(-0.01));
 
-    let _ = render(&mut deck, 1, 48_000);
+    let _ = render_buffers(&mut deck, 24_000, 48_000);
     assert!(
-        (deck.position_frames() - 1_999.0).abs() < 1e-3,
+        (deck.position_frames() - 1_520.0).abs() < 1.0,
         "position {}",
         deck.position_frames()
     );
