@@ -7,6 +7,7 @@
   import ContextMenu, { type MenuItem } from "./lib/pane/ContextMenu.svelte";
   import type { Row } from "./lib/pane/model";
   import LibraryPane from "./lib/pane/LibraryPane.svelte";
+  import { inWindow } from "./lib/pane/native";
   import { keepReading } from "./lib/retry";
   import SettingsStrip from "./lib/SettingsStrip.svelte";
   import { Strip } from "./lib/strip.svelte";
@@ -29,6 +30,9 @@
   let seenBrowse: number | null = null;
   let seenPresses: number | null = null;
   let seenLoads: number[] | null = null;
+  // The host tells every open screen about the controller, and each has its own
+  // cursor. A copy in a browser tab would load its own row over the window's.
+  const hasController = inWindow();
 
   function followController(message: LiveMessage) {
     const { browse, browsePresses: presses, loads } = message;
@@ -196,7 +200,7 @@
       (message) => {
         if (message.catalogue != null) catalogue = message.catalogue;
         analysis = message.analysis ?? null;
-        followController(message);
+        if (hasController) followController(message);
         if (message.revision < revision) return;
         revision = message.revision;
         const now = performance.now();
