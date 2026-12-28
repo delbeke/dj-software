@@ -42,6 +42,23 @@ experiments/.venv/Scripts/python experiments/beat_template.py
 
 The analyser finds the beat by comparing a track, folded onto one beat, with a template (`crates/analyser/src/beat.rs`). This learns the template from the grids in `experiments/data/rekordbox.xml` and writes `crates/analyser/src/beat_template.rs`. It decodes every track in the export, so it takes a few minutes. It prints the share of beats that are right on songs the template did not see; compare that with the last run before keeping a new one. Raise `GRID_VERSION` when the template changes, or the library keeps its old grids.
 
+## Key lock
+
+`keylock.py` stretches every WAV in a folder and scores the result. Short excerpts of 8 to 14 seconds are enough. Build the program first, and keep a copy of it from before a change:
+
+```powershell
+cargo build --release -p dj-engine --example keylock_render
+experiments/.venv/Scripts/python experiments/keylock.py C:/path/to/excerpts --engine C:/path/to/before.exe --engine target/release/examples/keylock_render.exe
+```
+
+`--engine rubberband` and `--engine wsola` score ffmpeg's two stretchers for comparison. The columns are explained at the top of the script. `env` counts any change in how the notes of a chord beat against each other, also one nobody would call worse, so trust it for drums and single voices and not for chords. No column predicted Pieter's votes over two blind tests.
+
+`keylock_listen.py` makes a blind listening test of two or more programs, with all versions playing in step and the recording to compare with. It uses tempos 16% and 30% away, where faults are easiest to hear. Numbers find faults; this decides:
+
+```powershell
+experiments/.venv/Scripts/python experiments/keylock_listen.py C:/path/to/excerpts --engine before=C:/path/to/before.exe --engine after=target/release/examples/keylock_render.exe
+```
+
 ## What the columns mean
 
 | Column | Meaning |

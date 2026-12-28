@@ -333,6 +333,9 @@ Our own phase vocoder replaced the overlap-add, which lost the bass and played a
 - [x] Reads between two frames are band-limited, with key lock on or off
 - [x] Hiss and hi-hats do not ring at very low tempos: from 18% slower the hiss is made anew instead of repeated
 - [x] Pieter listens to it on the FLX4 with his own tracks
+- [x] Only attacks are treated as attacks, the harmonics of a voice stay in step, and notes up to 1300 Hz are told apart ([03-pitch-lock.md](research/03-pitch-lock.md#our-own-stretcher-measured))
+- [x] Pieter compares it with the version before, blind (`experiments/keylock_listen.py`): 18 to 12 for the new one
+- [ ] Pieter listens to it on the FLX4
 - [x] A limiter on the master: a stretched club master peaks up to 4 dB above full scale, and two decks can add up to more
 - [x] Auto gain from the stored loudness and peak, switched in the settings strip and set in `dj.toml`
 - [x] The TRIM knobs of the FLX4

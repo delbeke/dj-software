@@ -1214,3 +1214,84 @@ fn key_locked_hiss_at_half_speed_does_not_ring() {
     let more = slow_repeats / repeats;
     assert!(more < 1.5, "the hiss repeats itself {more} times as much");
 }
+
+/// Power outside the harmonics of `tone`, over the power in them, in decibels.
+fn stray(samples: &[f32], rate: u32, tone: f64, harmonics: u32) -> f64 {
+    let total: f64 = samples.iter().map(|s| f64::from(*s).powi(2)).sum::<f64>();
+    let kept: f64 = (1..=harmonics)
+        .map(|h| level_at(samples, rate, tone * f64::from(h)).powi(2) / 2.0)
+        .sum::<f64>()
+        * samples.len() as f64;
+    10.0 * ((total - kept).abs() / kept).log10()
+}
+
+/// Harmonics of a bass note that share a bin of the grain used to beat against
+/// each other, 22 dB below the note.
+#[test]
+fn a_key_locked_bass_note_stays_clean() {
+    let rate = 48_000;
+    let frames = (0..rate * 6)
+        .map(|i| {
+            let t = f64::from(i) / f64::from(rate);
+            let value: f64 = (1..=18)
+                .map(|h| (2.0 * PI * 55.0 * f64::from(h) * t + f64::from(h * h)).sin() / f64::from(h))
+                .sum();
+            [value as f32 * 0.3; 2]
+        })
+        .collect();
+    let audio = Audio::from_frames(rate, frames);
+    for tempo in [0.92, 1.04] {
+        let mut deck = Deck::new();
+        deck.load(audio.clone());
+        deck.set_key_lock(true);
+        deck.set_tempo(tempo);
+        deck.play();
+        let out = left(&render_buffers(&mut deck, rate * 5, rate));
+        // Whole periods of 55 Hz.
+        let stray = stray(&out[48_000..48_000 + 96_000], rate, 55.0, 18);
+        assert!(stray < -30.0, "tempo {tempo}: {stray} dB beside the note");
+    }
+}
+
+/// The harmonics of a voice line up once per period. A stretcher that only
+/// carries each of them on lets them drift apart, which sounds hollow.
+#[test]
+fn a_key_locked_voice_keeps_its_harmonics_in_step() {
+    let rate = 48_000;
+    // A low voice that slides from note to note, in semitones.
+    let notes = [0.0, 3.0, 5.0, 7.0, 5.0, 3.0, 2.0, -2.0];
+    let (mut phase, mut note) = (0.0, 0.0);
+    let frames: Vec<[f32; 2]> = (0..rate * 8)
+        .map(|i| {
+            let t = f64::from(i) / f64::from(rate);
+            note += (notes[t as usize % 8] - note) * 0.0006;
+            let vibrato = 0.45 * (2.0 * PI * 5.6 * t).sin();
+            phase += 2.0 * PI * 98.0 * ((note + vibrato) / 12.0).exp2() / f64::from(rate);
+            let value: f64 = (1..=30).map(|h| (phase * f64::from(h)).cos()).sum();
+            [value as f32 / 20.0; 2]
+        })
+        .collect();
+    // Peak over level of each short stretch, which is highest in step.
+    let crest = |samples: &[f32]| {
+        let blocks = samples.chunks_exact(1_024);
+        let count = blocks.len() as f32;
+        blocks
+            .map(|block| {
+                let power = block.iter().map(|s| s * s).sum::<f32>() / 1_024.0;
+                block.iter().fold(0.0f32, |top, s| top.max(*s)) / power.sqrt()
+            })
+            .sum::<f32>()
+            / count
+    };
+    let recorded = crest(&left(&frames));
+    for tempo in [0.92, 1.04] {
+        let mut deck = Deck::new();
+        deck.load(Audio::from_frames(rate, frames.clone()));
+        deck.set_key_lock(true);
+        deck.set_tempo(tempo);
+        deck.play();
+        let out = left(&render_buffers(&mut deck, rate * 7, rate));
+        let kept = crest(&out[rate as usize..]) / recorded;
+        assert!(kept > 0.8, "tempo {tempo}: {kept} of the crest is left");
+    }
+}

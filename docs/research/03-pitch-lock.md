@@ -121,6 +121,32 @@ Covered in [02-looping](02-looping.md): if the playhead jumped backward by exact
 | Loop + key lock | Reader wraps and fades, then the scaler stretches the result | Stretcher read head wraps and is not reset |
 | Seek | Crossfade one buffer, then `clear()` the scaler | Fade the tail inside `KeyShifter`, then reset |
 
+## Our own stretcher, measured
+
+`crates/engine/src/keylock.rs`, December 2026. The first version was scored with `experiments/keylock.py` ([how](../../experiments/README.md#key-lock)) on 14 excerpts, and the second also on 10 it was not tuned on.
+
+What was wrong with the first version:
+
+- **The attack detector heard about 50 attacks a second in any music**, solo piano included. It compared each grain with the one before it, so the flutter of a held chord counted. Each false attack reset part of the spectrum. It now compares with the loudest of the last five grains.
+- **Harmonics drifted apart.** Every peak carried itself on, and nothing kept them together. This is the "phasiness" of Laroche and Dolson. On a low voice that slides between notes, 41% of the crest was left. Pulling the peaks towards one common delay keeps 96%. The idea that a phase vocoder has room to pull phases back into step is Dorran, Lawlor and Coyle's ([hybrid approach](https://mural.maynoothuniversity.ie/id/eprint/12736/)).
+- **Notes between 700 and 1300 Hz got a grain too short to tell them apart**, and beat against each other. The long grain now goes up to 1300 Hz.
+
+Two blind tests by Pieter, 30 usable clips from -30% to +30%: he preferred the new version 18 to 12. That leans its way and could still be luck, so the two are close on whole tracks. None of the scores predicted his votes in both tests.
+
+What did not help, so nobody tries it twice:
+
+- Bending time so an attack passes at the recorded speed. The attacks are copied already.
+- Moving a hit by up to 3 ms to where its phase meets the bass. The gain was within the noise and the timing got worse.
+- Copying the bass of an attack along with the rest. A note that was sounding lost 1.5 dB for 15 ms, so below 300 Hz only what the attack brings in is copied.
+- Pulling a chord into step. No delay fits all of its notes, so the pull only detunes them. The pull is off when the best delay explains less than about half of the band.
+- Copying only what an attack makes 1.2 times louder, with a pull of 5 cents instead of 10. Notes from 300 to 1300 Hz held their pitch better at every tempo, and it lost the blind test: 5 to 9 against the old version and 5 to 9 against the current one.
+- Grains of 8192 frames. Chords in the bass get cleaner still, and kicks get softer.
+- Choosing the grain length by how tonal the sound is. Nearly all music below 3 kHz counts as tonal, so it amounted to a higher split.
+
+Not tried: phase gradient heap integration ([Phase Vocoder Done Right](https://arxiv.org/abs/2202.07382)) and grains that shorten around an attack ([SELEBI](https://arxiv.org/abs/2602.16421)). Both are aimed at smeared attacks, mostly when stretching by half or more.
+
+Peaks still grow by about 2 dB on a mastered track, against 0.7 dB for Rubber Band's R2 engine, which starts the whole spectrum anew at each hit. The limiter takes that.
+
 ## What we should take
 
 - Split tempo and pitch in the API from day one (`tempoRatio`, `pitchRatio`), even if the first implementation ignores pitch. Every later feature (nudge, scratch, sync) multiplies one of those and not the other.
