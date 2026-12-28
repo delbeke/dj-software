@@ -132,6 +132,10 @@ The two touch notes behave like two buttons, and the controller does not always 
 3. Record the gesture with `dj-host listen`, pressing in both orders: shift first, and the control first. Release shift in the middle of a held gesture too. Documentation lists the numbers but not the handover.
 4. If the control is held (a touch or a pad), check that every possible order ends released. Add an offline test that replays the recorded sequence.
 
+### Steps in a turn
+
+One turn of the wheel is 720 steps. The number comes from the Mixxx mapping and has not been counted on the unit. A record at 33⅓ rpm takes 1.8 s for a turn, so one step is 2.5 ms of the track. The map sets it as `steps`, and the engine is told a distance, not a speed. To count it, turn the platter once with `dj-host listen` running and add up how far each CC 34 value is from 64.
+
 ### Asking for positions
 
 `F0 00 40 05 00 00 04 05 00 03 01 F7` makes the FLX4 report where its controls are. It answers within about 30 ms with ordinary messages: trim, the three EQ knobs, the channel faders, the tempo faders, both filters, the crossfader, LEVEL/DEPTH, and the BEAT FX channel switch. Tried on the unit in December 2026, twice, with the same answer. It does not report the headphone MIX knob, the headphone or master level, the buttons, or the pad mode. Note 23 on channels 1 and 2 also comes back at 127, and what it stands for is not known.

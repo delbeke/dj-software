@@ -15,14 +15,18 @@ use crate::midi::{centered_ticks, relative_ticks, MidiMessage};
 use crate::state::{same_beats, State};
 use crate::takeover::Takeover;
 
-/// Scratch rate for one jog tick when a mapping does not set `scale`.
+/// Strength of one jog tick when a mapping does not set `scale`.
 ///
-/// A touched platter uses this rate. A free wheel on a playing deck bends by
-/// a quarter of it. 0.02 left both too small to hear: one step was a 2%
-/// scratch and a 0.5% pitch bend, and each fades in a twentieth of a second.
-/// At 0.16 a few steps reach recorded speed, and the ring is a pitch change
-/// you can hear.
+/// A free wheel on a playing deck bends by a quarter of it, so one step is a
+/// 4% pitch change that fades in a twentieth of a second. A silent seek moves
+/// by `fast` times the distance this speed covers while it fades.
 const DEFAULT_JOG_SCALE: f64 = 0.16;
+
+/// Ticks in one turn of the wheel when a mapping does not set `steps`.
+const DEFAULT_JOG_STEPS: f64 = 720.0;
+
+/// Seconds of recording in one turn of a record at 33⅓ rpm.
+const TURN_SECONDS: f64 = 1.8;
 
 /// What a MIDI message asked for, already turned into an engine command.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -73,11 +77,14 @@ struct Bind {
     invert: bool,
     /// Half-width of the tempo fader. `0.08` is ±8% around 1.0.
     range: f64,
-    /// Scratch rate for one jog tick. A free wheel on a playing deck bends by
-    /// a quarter of this. Omitted in the file means [`DEFAULT_JOG_SCALE`].
+    /// Strength of one jog tick, for the pitch bend and the silent seek.
+    /// Omitted in the file means [`DEFAULT_JOG_SCALE`].
     scale: f64,
+    /// Seconds of recording that pass under one jog tick, for a scratch and
+    /// for a scrub on a paused deck.
+    step: f64,
     /// Extra factor while this deck's shift button is held. `1` leaves the
-    /// wheel on the fading scratch or nudge. Above 1, that wheel seeks in
+    /// wheel on the scratch or nudge. Above 1, that wheel seeks in
     /// silence: each tick moves this many times further. Lifting the platter
     /// lets a playing deck play on and leaves a paused deck paused.
     fast: f64,
@@ -221,6 +228,9 @@ struct FileBind {
     range: Option<f64>,
     #[serde(default)]
     scale: Option<f64>,
+    /// Jog ticks in one full turn of the wheel. Omitted means 720.
+    #[serde(default)]
+    steps: Option<f64>,
     /// Multiplier for `scale` while shift is held. Omitted means `1`.
     #[serde(default)]
     fast: Option<f64>,
@@ -400,6 +410,10 @@ impl FileBind {
                 self.action
             ));
         }
+        let steps = self.steps.unwrap_or(DEFAULT_JOG_STEPS);
+        if !(steps.is_finite() && steps > 0.0) {
+            return Err("steps must be above 0".into());
+        }
         let slot = match (&action, self.slot) {
             (Action::HotCue | Action::HotCueClear, Some(slot)) if (1..=8).contains(&slot) => {
                 slot - 1
@@ -452,6 +466,7 @@ impl FileBind {
             invert: self.invert,
             range: self.range.unwrap_or(0.08),
             scale: self.scale.unwrap_or(DEFAULT_JOG_SCALE),
+            step: TURN_SECONDS / steps,
             fast: self.fast.unwrap_or(1.0),
             search: self.search,
             sign: self.sign.unwrap_or(1),
@@ -800,27 +815,25 @@ impl Session {
                 if ticks == 0 {
                     return None;
                 }
-                let mut rate = ticks as f64 * bind.scale;
+                let rate = f64::from(ticks) * bind.scale;
+                let turned = f64::from(ticks) * bind.step;
                 // Shift plus the platter top seeks in silence. The seek lasts
                 // until the finger lifts, even if shift is released first.
-                // Touch scratches. A free wheel while playing is a nudge, a
-                // quarter of the scratch rate for the same movement. A free
-                // wheel while paused scrubs at the wheel speed and fades, so
-                // the platter is not left held when the wheel stops. A seek
-                // needs the finger down: the engine stays silent until the
+                // Touch scratches, and a free wheel while paused scrubs: both
+                // move the record as far as the hand moved. A free wheel while
+                // playing is a nudge, a quarter of the scale. A seek needs the finger down: the engine stays silent until the
                 // release.
                 let seek = bind.search
                     || (bind.fast > 1.0 && (self.shifted(deck) || self.searching(deck)));
                 let command = if seek && self.touched(deck) {
-                    rate *= bind.fast;
                     self.set_search(deck, true);
-                    Command::Scan(rate)
+                    Command::Scan(rate * bind.fast)
                 } else if self.touched(deck) {
-                    Command::Scratch(rate)
+                    Command::Scratch(turned)
                 } else if now.playing(deck) {
                     Command::Jog(rate * 0.25)
                 } else {
-                    Command::Jog(rate)
+                    Command::Scrub(turned)
                 };
                 return Some(Output::Deck { deck, command });
             }
@@ -988,8 +1001,8 @@ fn tempo_throw(tempo: f64, range: f64, invert: bool) -> f64 {
 
 #[cfg(test)]
 mod tests {
-    use dj_engine::Audio;
 
+    use dj_engine::Audio;
     use super::*;
     use crate::solo::Deck;
 
@@ -1311,7 +1324,7 @@ range = 0.08
             scratch,
             vec![Output::Deck {
                 deck: 1,
-                command: Command::Scratch(0.02)
+                command: Command::Scratch(STEP)
             }]
         );
         let _ = session.handle(
@@ -1354,7 +1367,7 @@ range = 0.08
             scrub,
             vec![Output::Deck {
                 deck: 1,
-                command: Command::Jog(0.02)
+                command: Command::Scrub(STEP)
             }]
         );
     }
@@ -1461,57 +1474,56 @@ range = 0.08
         assert!(right_release.is_empty());
     }
 
-    /// What one clockwise step used to do. Scratch took the scale as a rate.
-    /// A playing ring bent by a quarter of it.
-    const OLD_JOG_SCALE: f64 = 0.02;
+    /// One of the 720 steps in a turn of the wheel, which is 1.8 s of a record.
+    const STEP: f64 = 1.8 / 720.0;
 
     #[test]
-    fn one_flx4_tick_moves_further_than_the_old_scale() {
-        let scratch = flx4_tick(0, 34, true, false);
-        let bend = flx4_tick(0, 33, false, false);
-        assert_eq!(scratch, flx4_tick(1, 34, true, false), "both platters");
-        assert_eq!(bend, flx4_tick(1, 33, false, false), "both rings");
-        assert!(
-            matches!(scratch, Command::Scratch(rate) if rate > OLD_JOG_SCALE),
-            "a platter tick should scratch harder, got {scratch:?}"
-        );
-        assert!(
-            matches!(bend, Command::Jog(amount) if amount > OLD_JOG_SCALE * 0.25),
-            "a ring tick should bend harder, got {bend:?}"
-        );
+    fn one_flx4_turn_is_one_turn_of_a_record() {
+        for channel in [0, 1] {
+            assert_eq!(flx4_tick(channel, 34, true, false), Command::Scratch(STEP));
+            assert_eq!(flx4_tick(channel, 33, false, false), Command::Jog(0.16 * 0.25));
+        }
 
-        // One buffer, so the fade that follows a tick has not run yet.
-        let frames = 4_800;
-        let old_scratch = playhead(Some(Command::Scratch(OLD_JOG_SCALE)), false, frames);
-        let new_scratch = playhead(Some(scratch), false, frames);
+        // The same turn by a slow and by a fast hand: single steps, then the
+        // larger counts the controller sends when it is spun.
+        for ticks in [1u8, 6, 40] {
+            let mut session = Session::new(
+                Map::parse(include_str!("../../../mappings/ddj-flx4.toml")).expect("flx4 map"),
+            );
+            let mut turned = 0.0;
+            for _ in 0..720 / u32::from(ticks) {
+                let message = MidiMessage::Control {
+                    channel: 0,
+                    number: 33,
+                    value: 64 + ticks,
+                };
+                for output in
+                    session.handle(message, &now(|_| false, |_| 1.0, |_| 1.0, |_| false, 0.5))
+                {
+                    let Output::Deck {
+                        command: Command::Scrub(seconds),
+                        ..
+                    } = output
+                    else {
+                        panic!("a paused ring should scrub, got {output:?}");
+                    };
+                    turned += seconds;
+                }
+            }
+            assert!((turned - 1.8).abs() < 1e-9, "{ticks} at a time: {turned}");
+        }
         assert!(
-            new_scratch > old_scratch * 4.0,
-            "one scratch tick moved {new_scratch} frames, the old scale moved {old_scratch}"
-        );
-
-        let coast = playhead(None, true, frames);
-        let old_bend = playhead(Some(Command::Jog(OLD_JOG_SCALE * 0.25)), true, frames) - coast;
-        let new_bend = playhead(Some(bend), true, frames) - coast;
-        assert!(
-            new_bend > old_bend * 4.0,
-            "one ring tick bent {new_bend} frames, the old scale bent {old_bend}"
+            Map::parse(&include_str!("../../../mappings/ddj-flx4.toml").replace("steps = 720", "steps = 0"))
+                .is_err(),
+            "a wheel without steps is refused"
         );
     }
 
     #[test]
-    fn shift_makes_the_platter_top_ten_times_faster_and_leaves_the_ring() {
+    fn shift_makes_the_platter_top_seek_and_leaves_the_ring() {
         let plain = flx4_tick(0, 34, true, false);
         let fast = flx4_tick(0, 34, true, true);
-        let Command::Scratch(plain_rate) = plain else {
-            panic!("platter top should scratch, got {plain:?}");
-        };
-        let Command::Scan(fast_rate) = fast else {
-            panic!("shifted platter top should seek, got {fast:?}");
-        };
-        assert!(
-            (fast_rate - plain_rate * 10.0).abs() < 1e-9,
-            "shift should be ten times {plain_rate}, got {fast_rate}"
-        );
+        assert_eq!(fast, Command::Scan(0.16 * 10.0));
         assert_eq!(
             flx4_tick(0, 33, false, false),
             flx4_tick(0, 33, false, true),
@@ -1680,14 +1692,14 @@ range = 0.08
             ]),
             vec![
                 Command::Scratch(0.0),
-                Command::Scratch(0.16),
+                Command::Scratch(STEP),
                 Command::Search,
                 Command::Search,
                 seek,
                 seek,
                 Command::ScratchRelease,
                 Command::Scratch(0.0),
-                Command::Scratch(0.16),
+                Command::Scratch(STEP),
             ],
             "touch, then shift; the late 103 release does not drop the next touch"
         );
@@ -1710,7 +1722,7 @@ range = 0.08
                 seek,
                 Command::ScratchRelease,
                 Command::Scratch(0.0),
-                Command::Scratch(0.16),
+                Command::Scratch(STEP),
             ],
             "shift released mid-seek hands the touch to 54 without a 103 release"
         );
@@ -2454,19 +2466,5 @@ range = 0.08
             [Output::Deck { deck, command }] if *deck == channel => *command,
             other => panic!("one tick should be one command, got {other:?}"),
         }
-    }
-
-    fn playhead(command: Option<Command>, playing: bool, frames: u32) -> f64 {
-        let mut deck = Deck::new();
-        deck.load(Audio::from_frames(48_000, vec![[0.0, 0.0]; 16_000]));
-        if playing {
-            deck.apply(Command::Play);
-        }
-        if let Some(command) = command {
-            deck.apply(command);
-        }
-        let mut out = vec![[0.0; 2]; frames as usize];
-        deck.process(&mut out, 48_000);
-        deck.position_frames()
     }
 }

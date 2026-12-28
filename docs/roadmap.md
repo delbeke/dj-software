@@ -113,6 +113,8 @@ Three inputs. The wheel is mapped. Touch scratches. A free wheel nudges while th
 
 - [x] Nudge, jog, and scratch are three separate inputs
 - [x] Jog touch scratches, a free jog nudges
+- [x] A scratch and a paused scrub move the track as far and as fast as the hand, 720 steps to one turn of a record
+- [x] Pieter tried that on the FLX4: a slow turn to place a cue, a turn at playing speed, and a scratch
 
 ## 9. DDJ-FLX4 mapping
 
