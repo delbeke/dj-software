@@ -81,6 +81,15 @@ export function leadIn(playhead: number, firing: number, view: View): { from: nu
 /** A track has more slices than a texture may be wide, so they go on in the next row. */
 const TEXTURE_WIDTH = 4096;
 
+/**
+ * How far the zoomed wave looks around each place, in slices of 5 ms. The level
+ * of a bass note goes up and down twice in each of its waves, which is a tooth
+ * about every two slices. The wave moves about that far in one video frame, so
+ * the teeth would flash like the spokes of a wheel in a film. This averages
+ * them out, and a kick keeps its shape.
+ */
+const STEADY_SLICES = 2;
+
 const VERT = `#version 300 es
 layout(location = 0) in vec2 position;
 out vec2 uv;
@@ -148,15 +157,19 @@ void main() {
   // Outside the track (before the start, after the end) is empty.
   float onTrack = clamp((float(texelAt) + place) / wide + 0.5, 0.0, 1.0)
     * clamp((float(texels - texelAt) - place) / wide + 0.5, 0.0, 1.0);
-  // Everything the pixel covers counts for its part. The same slices then look
-  // the same wherever they are between two pixels, so the wave slides.
   // Banded: low, mid, high, peak. An older picture: body, unused, unused, peak.
-  int taps = clamp(int(ceil(wide)), 1, 8);
+  // The columns of the overview already are what a pixel covers. In the zoomed
+  // wave a pixel takes in what is around it, less from further away.
+  float reach = detailView * max(wide, ${STEADY_SLICES.toFixed(1)});
   vec4 level = vec4(0.0);
-  for (int i = 0; i < taps; i++) {
-    level += levelAt(place + ((float(i) + 0.5) / float(taps) - 0.5) * wide);
+  float sum = 0.0;
+  for (int i = -6; i <= 6; i++) {
+    float along = float(i) / 7.0;
+    float part = 1.0 - abs(along);
+    level += part * levelAt(place + along * reach);
+    sum += part;
   }
-  level *= onTrack / float(taps);
+  level *= onTrack / sum;
   float peak = max(level.a, max(level.r, max(level.g, level.b)));
   // Full scale stops short of the top and bottom. The band that is left is
   // where the beat marks stay visible, because a loud peak cannot cover them.
