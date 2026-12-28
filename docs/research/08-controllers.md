@@ -148,6 +148,12 @@ The map's `hello` is sent once, when the controller connects. For half a second 
 
 The channel switch, recorded with `dj-host listen`: position 1 holds note 16 on channel 5, position 2 holds note 17 on channel 6, and the third position holds both at once. It has no note of its own.
 
+### The sound card sleeps
+
+Tried on the unit in December 2026, with soft beeps on the headphone channels and somebody listening. After about a minute without sound the FLX4 is asleep. A shared stream opened then is silent for as long as it lasts, 72 seconds in the longest try, while Windows shows a full level on all four channels. Five shared streams, one after the other, did not wake it either. An exclusive stream is heard at once, and shared streams opened after it are heard too. 300 ms of exclusive silence is enough.
+
+Connecting to the MIDI port, the question for positions, and the lights have nothing to do with it. Neither has a stream at 44.1 kHz. How long the card stays awake was not measured. The wake-up is in `crates/host/src/wake.rs`, and the ignored test `a_card_that_sleeps_is_woken` plays it back.
+
 ### Level meters
 
 Control change 2 on channels 1 and 2, sent to the unit, sets the level meter of that channel: 0 is dark and 127 is full. The number comes from the Mixxx mapping, and both meters follow it on the unit. Which value lights which segment is not known: no list for the FLX4 was found, and it has not been measured.

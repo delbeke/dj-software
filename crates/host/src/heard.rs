@@ -1,12 +1,17 @@
 //! Whether the sound reaches the card.
 //!
-//! Now and then Windows opens a stream on the FLX4 that takes every buffer on
-//! time and plays none of them. The stream reports no error, and opening it
-//! again helps. The level Windows measures at the card gives it away: it stays
-//! at zero under a playing deck.
+//! A stream can take every buffer on time while nothing arrives at the card,
+//! and report no error. That was measured once on the FLX4: the level at the
+//! card stayed at zero under a playing deck. The app opens the card again then.
+//!
+//! This does not notice a card that sleeps. The level is fine then, and the
+//! card is silent all the same. See [`crate::wake`].
 
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
+
+#[cfg(windows)]
+use windows::Win32::System::Com::CLSCTX_ALL;
 
 /// Sound under this level, -40 dBFS, does not count as sent.
 const SENT: f32 = 0.01;
@@ -93,6 +98,36 @@ impl Watch {
     }
 }
 
+/// The active output called `name`. None when there is no such output, or two.
+#[cfg(windows)]
+pub(crate) fn output_called(name: &str) -> Option<windows::Win32::Media::Audio::IMMDevice> {
+    use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
+    use windows::Win32::Media::Audio::{
+        eRender, IMMDeviceEnumerator, MMDeviceEnumerator, DEVICE_STATE_ACTIVE,
+    };
+    use windows::Win32::System::Com::{CoCreateInstance, STGM_READ};
+
+    // SAFETY: plain COM calls. Every interface is owned here and released
+    // when it goes out of scope.
+    unsafe {
+        let devices: IMMDeviceEnumerator =
+            CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok()?;
+        let outputs = devices.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE).ok()?;
+        let mut found = None;
+        for index in 0..outputs.GetCount().ok()? {
+            let device = outputs.Item(index).ok()?;
+            let called = device
+                .OpenPropertyStore(STGM_READ)
+                .and_then(|store| store.GetValue(&PKEY_Device_FriendlyName))
+                .map(|value| value.to_string());
+            if called.is_ok_and(|called| called == name) && found.replace(device).is_some() {
+                return None;
+            }
+        }
+        found
+    }
+}
+
 /// The level at one output, as Windows measures it after mixing.
 #[cfg(windows)]
 pub(crate) struct Meter(windows::Win32::Media::Audio::Endpoints::IAudioMeterInformation);
@@ -105,31 +140,9 @@ impl Meter {
     /// Call this on the thread that opened the sound card, because cpal has
     /// started COM there.
     pub(crate) fn of(name: &str) -> Option<Self> {
-        use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
-        use windows::Win32::Media::Audio::{
-            eRender, IMMDeviceEnumerator, MMDeviceEnumerator, DEVICE_STATE_ACTIVE,
-        };
-        use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_ALL, STGM_READ};
-
-        // SAFETY: plain COM calls. Every interface is owned here and released
-        // when it goes out of scope.
-        unsafe {
-            let devices: IMMDeviceEnumerator =
-                CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok()?;
-            let outputs = devices.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE).ok()?;
-            let mut found = None;
-            for index in 0..outputs.GetCount().ok()? {
-                let device = outputs.Item(index).ok()?;
-                let called = device
-                    .OpenPropertyStore(STGM_READ)
-                    .and_then(|store| store.GetValue(&PKEY_Device_FriendlyName))
-                    .map(|value| value.to_string());
-                if called.is_ok_and(|called| called == name) && found.replace(device).is_some() {
-                    return None;
-                }
-            }
-            found?.Activate(CLSCTX_ALL, None).ok().map(Self)
-        }
+        let device = output_called(name)?;
+        // SAFETY: a plain COM call on an interface owned here.
+        unsafe { device.Activate(CLSCTX_ALL, None).ok().map(Self) }
     }
 
     pub(crate) fn peak(&self) -> Option<f32> {
