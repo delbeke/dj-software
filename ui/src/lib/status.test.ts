@@ -1,4 +1,4 @@
-import { bpmStatus, clock, gainStatus, keyStatus, leadingDeck, pitchStatus, timeStatus, wheelPlace } from "./status.ts";
+import { bpmStatus, clock, gainStatus, keyStatus, leadingDeck, pitchStatus, runTogether, timeStatus, wheelPlace } from "./status.ts";
 
 function check(name: string, ok: boolean) {
   if (!ok) throw new Error(name);
@@ -82,5 +82,12 @@ check("a track that is not analysed is a guess", gained(-3, 0, true, false) === 
 check("switched off", gained(0, 1.5, false, false) === "+1.5 Off +1.5 dB");
 check("a deck that plays keeps its gain", gained(-3, 0, false) === "−3.0 −3.0 0.0 dB");
 check("no track has no gain", gainStatus(null, true).value === "—");
+
+const deck = (bpm: number | null, playing = true) => ({ playing, bpm });
+check("two decks at one tempo run together", runTogether([deck(128), deck(128.02)]));
+check("not while one waits", !runTogether([deck(128), deck(128, false)]) && !runTogether([deck(128, false), deck(128)]));
+check("not at two tempos", !runTogether([deck(128), deck(126)]));
+check("half time is one tempo", runTogether([deck(140), deck(70)]) && runTogether([deck(70), deck(140)]));
+check("not without a grid", !runTogether([deck(null), deck(128)]) && !runTogether([deck(128), deck(null)]));
 
 console.log("status ok");

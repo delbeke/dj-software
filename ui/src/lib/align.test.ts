@@ -48,7 +48,12 @@ check("a faster track is shorter", fast != null && near(fast.length, 100) && nea
 check("a track of unknown length has no lane", laneOf(0, 0, 48_000, 1) === null && laneOf(0, 100, 0, 1) === null);
 
 const timeline = new Timeline();
+check("empty decks have a playhead at the left", timeline.playhead() === 0);
 timeline.place(0, lane(0, 400));
 check("the decks share a scale", near(timeline.place(1, lane(0, 200)).span, 2 / (1 - PAST)));
+timeline.place(0, lane(210, 400));
+timeline.place(1, lane(10, 300));
+check("one playhead for both", near(timeline.playhead(), at(210, 0, mixing)) && near(timeline.playhead(), at(10, 1, mixing)));
+timeline.place(1, lane(0, 200));
 timeline.place(0, null);
 check("an unloaded track gives up the scale", near(timeline.place(1, lane(0, 200)).span, 1 / (1 - PAST)));

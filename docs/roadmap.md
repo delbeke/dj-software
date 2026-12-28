@@ -322,6 +322,7 @@ The screen loads a track over localhost and listens for position and speed. This
 - [ ] Pieter looks at the movement in the app window with his own tracks
 - [x] The overviews share one scale, and the next track lines up with the playhead of the playing one ([direction.md](direction.md#screen))
 - [x] `+` and `−` on the zoomed wave, in small steps from 4 to 16 beats
+- [x] The playheads of the overviews become one line while both decks play at one tempo
 - [ ] Align track mode: both tracks zoomed out, a gesture moves the grid
 
 ## 21. Key-lock stretcher

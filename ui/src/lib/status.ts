@@ -36,6 +36,16 @@ export function bpmStatus(recorded: number | null, heard: number | null, other: 
   return { state: "warn", note: `${gap < 0 ? "−" : "+"}${Math.abs(gap).toFixed(2)}` };
 }
 
+/**
+ * Both decks play at one tempo, so the playheads of the overviews are drawn as
+ * one line. The same rule as the green BPM box. `bpm` is the heard one, and a
+ * track without a grid has none.
+ */
+export function runTogether(decks: readonly { playing: boolean; bpm: number | null }[]): boolean {
+  const [first, second] = decks;
+  return first.playing && second.playing && bpmStatus(first.bpm, first.bpm, second.bpm).state === "good";
+}
+
 const NOTES: Record<string, number> = { C: 0, D: 2, E: 4, F: 5, G: 7, A: 9, B: 11 };
 
 /** The place on the Camelot wheel, from `8A` or from a note name such as `F#m`. */
