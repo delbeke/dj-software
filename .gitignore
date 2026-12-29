@@ -18,6 +18,8 @@ ui/node_modules/
 ui/dist/
 ui/src-tauri/target/
 ui/src-tauri/gen/
+# Gathered by scripts/build-installer.ps1
+ui/src-tauri/bundle/
 
 # Analyser benchmark: Python environment and downloaded datasets.
 experiments/.venv/
