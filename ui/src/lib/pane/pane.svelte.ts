@@ -4,7 +4,7 @@
 // nodeActions.ts, and drop.ts, and the components only draw it.
 
 import { tick, untrack } from "svelte";
-import { CatalogueError, type AnalysisLive, type CatalogueQuery } from "../api";
+import { CatalogueError, HOST_DOWN, type AnalysisLive, type CatalogueQuery } from "../api";
 import { keep, stored } from "../prefs";
 import { readCollection, readRows, readTree } from "./client";
 import type { MenuItem } from "./ContextMenu.svelte";
@@ -163,7 +163,7 @@ export class Pane {
 
   private token = 0;
   private alsoToken = 0;
-  private down = false;
+  private down = $state(false);
   private lastCatalogue = -1;
   private analysing = false;
   private readonly undos: Undo[] = [];
@@ -251,7 +251,7 @@ export class Pane {
       }
       this.down = true;
       this.host.connection(false);
-      this.status = "The host is not running. Start it with dj-host screen.";
+      this.status = HOST_DOWN;
     }
   }
 

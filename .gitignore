@@ -4,6 +4,9 @@ vendor/
 # Rust build output
 /target/
 
+# The app, from scripts/build-app.ps1
+/app/
+
 # Personal catalogue. Paths, tags, and cues stay on this machine.
 *.sqlite
 *.sqlite3

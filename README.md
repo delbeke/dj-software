@@ -72,9 +72,8 @@ It is free and open source, and still in development. You can mix with it today 
 
 ## What to know before you try it
 
-- It has not been made safe for a live set yet. That is the [next block of work](docs/roadmap.md#25-ready-for-a-live-set).
-- A cue you set on the controller is saved when you load another track on that deck, or when you stop the host with Ctrl+C. A crash before that loses it.
-- Your library is one file, `dj-library.sqlite`, and nothing backs it up for you. Stop the host, then copy the file.
+- It is new to live sets. The protection against gaps in the sound and lost cues is built, but no whole set has been played with it yet.
+- Your library and settings are in `DJ Library` in your music folder. A copy of the library is made there every day, and the last five are kept. They are on the same disk, so back up that folder yourself too.
 - The DDJ-FLX4 is the only controller with a mapping. The sampler, keyboard, key shift, and pad FX modes on its pads do nothing yet.
 - It is developed and used on Windows. macOS and Linux are untested.
 - Automatic beat detection expects a steady tempo. A live drummer or a tempo change can throw it off.
@@ -100,9 +99,21 @@ The first start takes a while, because everything is built on your computer. Aft
 1. Plug in the DDJ-FLX4, before or after the start. The sound moves to its main and headphone outputs. Without a controller, the sound goes to your default output, and a right-click on a deck opens a menu with play, cue, jump, and loop.
 2. Drag music files into the window to add them to your library.
 3. Pick a track with the browse knob, press LOAD, and play.
-4. When you are done, press Ctrl+C in the "DJ host" window, so your last cues are saved.
+4. When you are done, close the "DJ host" window.
 
-Some settings are in [dj.toml](dj.toml), with an explanation beside each one. The crossfader is switched off in that file. You can turn it on in the row between the decks and the library, or set `crossfader = true` to start with it on.
+### To play with it
+
+The script above is for working on the code. For a set, build the app once:
+
+```powershell
+.\scripts\build-app.ps1
+```
+
+Then start `app\DJ.exe`. It has no console windows, and closing it stops everything. Run the script again after you get a newer version.
+
+### Settings
+
+Some settings are in `dj.toml`, in `DJ Library` in your music folder, with an explanation beside each one. The crossfader is switched off in that file. You can turn it on in the row between the decks and the library, or set `crossfader = true` to start with it on.
 
 ## How it is built
 

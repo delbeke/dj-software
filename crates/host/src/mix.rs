@@ -48,12 +48,12 @@ pub fn mix(options: &MixOptions) -> Result<(), HostError> {
 
     let (producer, mut consumer) = RingBuffer::<Directed>::new(1024);
     let midi = if options.midi {
-        let map_path = options
-            .map
-            .clone()
-            .unwrap_or_else(|| std::path::PathBuf::from(crate::DEFAULT_MAP));
-        let text =
-            fs::read_to_string(&map_path).map_err(|err| HostError::Io(map_path.clone(), err))?;
+        let text = match &options.map {
+            Some(path) => {
+                fs::read_to_string(path).map_err(|err| HostError::Io(path.clone(), err))?
+            }
+            None => crate::default_map(),
+        };
         let map = dj_controllers::Map::parse(&text).map_err(HostError::Map)?;
         if let Some(range) = map.tempo_range() {
             panel.set_tempo_range(range);
@@ -75,11 +75,13 @@ pub fn mix(options: &MixOptions) -> Result<(), HostError> {
     let finished_cb = Arc::clone(&finished);
     let errors_cb = Arc::clone(&errors);
     let panel_cb = Arc::clone(&panel);
+    let mut raised = crate::priority::Raised::default();
 
     let stream = device
         .build_output_stream(
             &config,
             move |data: &mut [f32], _: &cpal::OutputCallbackInfo| {
+                raised.once();
                 render_engine(&mut engine, &mut consumer, data, channels);
                 let shot = Snapshot::of(&engine);
                 panel_cb.publish(shot);

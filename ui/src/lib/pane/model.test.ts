@@ -167,6 +167,7 @@ const run = { done: 13, total: 60, failed: 0, trackId: 1, title: "Tell Me Why", 
 same(analysisLine(run), { count: "Analysing 14 of 60", title: "Tell Me Why", rest: "about 6 min left" });
 same(analysisLine({ ...run, failed: 2, leftSeconds: null })?.rest, "2 failed");
 same(analysisLine({ ...run, done: 60 }), null, "a run that ended");
+same(analysisLine({ ...run, held: true, trackId: null }), { count: "Analysis waits while a deck plays", title: "", rest: "47 left" });
 same(analysisLine(null), null);
 same([59, 90, 3600, 5000].map(timeLeft), ["less than a minute left", "about 2 min left", "about 1 h left", "about 1 h 23 min left"]);
 

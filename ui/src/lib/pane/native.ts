@@ -46,6 +46,23 @@ export async function pickSavePath(name: string): Promise<string | null> {
   });
 }
 
+/** Asks before the window closes while `playing`, because the music stops with it. */
+export async function askBeforeClosing(playing: () => boolean): Promise<UnlistenFn | null> {
+  if (!inWindow()) return null;
+  const { getCurrentWindow } = await import("@tauri-apps/api/window");
+  const { ask } = await import("@tauri-apps/plugin-dialog");
+  return getCurrentWindow().onCloseRequested(async (event) => {
+    if (!playing()) return;
+    const close = await ask("A deck is playing. Closing the app stops the music.", {
+      title: "Close the app?",
+      kind: "warning",
+      okLabel: "Close",
+      cancelLabel: "Keep playing",
+    });
+    if (!close) event.preventDefault();
+  });
+}
+
 /**
  * Files dropped on the window from the file manager, with the element they
  * landed on. The window reports physical pixels; the page works in CSS ones.

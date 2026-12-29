@@ -6,6 +6,10 @@ Pieter is the only developer. Read [docs/direction.md](docs/direction.md), [docs
 
 [scripts/start-app.ps1](scripts/start-app.ps1) starts the catalogue host and the desktop window. The host is `dj-host screen` at `http://127.0.0.1:47321`. The window is the Tauri app in `ui/`, and it loads Vite at `http://127.0.0.1:47322`, next to the host's port so it does not meet another project's Vite on the default 5173. Run that script when the app should be open. A part that is already running is left as it is. Ctrl+C in that part's window stops it.
 
+[scripts/build-app.ps1](scripts/build-app.ps1) makes the release app, `app/DJ.exe`, which starts `dj-host.exe screen --app` beside it without a console and stops it over `POST /api/quit` when the window closes. Only a host started with `--app` accepts that call.
+
+The catalogue and `dj.toml` that are in use are in `DJ Library` in the music folder, not in the repository. To try something without touching them, pass `--db` and `--config`, or set `USERPROFILE` to a scratch folder for that one process.
+
 The script starts Vite from `ui/` and launches Tauri with an empty `beforeDevCommand`. The command in `ui/src-tauri/tauri.conf.json` runs in `ui/src-tauri`, so it does not keep the dev server up and the window waits with a blank page.
 
 ## Saving work
@@ -42,15 +46,15 @@ New behaviour needs an offline test: a sine for pitch and clicks, a loop that do
 
 A track is the audio hash and the metadata for those bytes. A location is a library root plus a relative path. Moving a music folder changes the root. A renamed file is found again by the hash. The hash covers the audio payload, so rewriting tags keeps the track and a re-encode starts a new one. Modification time can skip a rehash; it is not the identity.
 
-The catalogue file is in write-ahead mode: while the host runs, recent edits sit in `dj-library.sqlite-wal` beside it. The host writes them back when it stops, so copy the file for a backup with the host stopped, or copy all three files.
+The catalogue file is in write-ahead mode: while the host runs, recent edits sit in `dj-library.sqlite-wal` beside it. The host writes them back when it stops, so copy the file by hand with the host stopped, or copy all three files. `crates/host/src/backup.rs` makes a dated copy every day and before an upgrade, in `backups` beside it.
 
 The host runs the analyser and writes the grid back. The library crate does not decode, and the analyser does not open the database. That batch estimate is too slow for a real library. Speed it up in a later pass, and do not block the library or the screen on it. The stored picture is a peak, a body level, and three band levels for each slice, not one peak for the whole section. The bands split where the EQ splits. An old picture can be rewritten without measuring the tempo again.
 
-When a file under a library root is played, the host copies the stored grid and the main and hot cues onto the deck before the callback starts, and writes those cues back when another track replaces it and after the sound card stops. A grid or a mark edited in the settings strip is written once the edits pause, by `crates/host/src/desk.rs`. The callback does not open the database. Saved loops stay stored and are not armed on load. A flexible grid is not edited or written back from the deck: the deck only has one tempo and a first beat.
+When a file under a library root is played, the host copies the stored grid and the main and hot cues onto the deck before the callback starts, and writes those cues back when another track replaces it and after the sound card stops. A cue changed on a deck, and a grid or a mark edited in the settings strip, is written once the edits pause, by `crates/host/src/desk.rs`. The callback does not open the database. Saved loops stay stored and are not armed on load. A flexible grid is not edited or written back from the deck: the deck only has one tempo and a first beat.
 
 ## What is not built yet
 
-[docs/roadmap.md](docs/roadmap.md) is the order of work. Tick an item when its commit is on `master`, and add an item there when new work comes up. Do not start the next block unless asked. The DDJ-FLX4 map is in. The SQLite library is in. The screen is in. The mixer and the FLX4 outputs are in. The controls the engine already had are on the FLX4. The next block is 25, ready for a live set. The lighting OSC feed is last. The screen does not open the database or the sound card: the host serves the catalogue on localhost, loads a chosen file onto a deck, publishes that deck's position and speed, and takes the edits of the settings strip over the same socket. The screen does not draw a play button or a fake mixer.
+[docs/roadmap.md](docs/roadmap.md) is the order of work. Tick an item when its commit is on `master`, and add an item there when new work comes up. Do not start the next block unless asked. The DDJ-FLX4 map is in. The SQLite library is in. The screen is in. The mixer and the FLX4 outputs are in. The controls the engine already had are on the FLX4. What can stop a live set is handled, except for a try on the FLX4. The next block is 16, loading and analysis that keep up with a real library. The lighting OSC feed is last. The screen does not open the database or the sound card: the host serves the catalogue on localhost, loads a chosen file onto a deck, publishes that deck's position and speed, and takes the edits of the settings strip over the same socket. The screen does not draw a play button or a fake mixer.
 
 ## Screen style
 

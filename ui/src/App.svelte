@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { type AnalysisLive, DeckPlaying, loadDeck, loadTrack, readTrackView, watchDecks, type Control, type DeckLive, type DeskState, type LiveMessage, type LoadedTrack } from "./lib/api";
+  import { type AnalysisLive, DeckPlaying, HOST_DOWN, loadDeck, loadTrack, readTrackView, watchDecks, type Control, type DeckLive, type DeskState, type LiveMessage, type LoadedTrack } from "./lib/api";
   import { Timeline } from "./lib/align";
   import Deck from "./lib/Deck.svelte";
   import EffectList from "./lib/EffectList.svelte";
@@ -10,7 +10,7 @@
   import type { Row } from "./lib/pane/model";
   import LibraryPane from "./lib/pane/LibraryPane.svelte";
   import { HostClock } from "./lib/motion";
-  import { inWindow } from "./lib/pane/native";
+  import { askBeforeClosing, inWindow } from "./lib/pane/native";
   import { keep, stored } from "./lib/prefs";
   import { keepReading } from "./lib/retry";
   import SettingsStrip from "./lib/SettingsStrip.svelte";
@@ -229,7 +229,7 @@
         const next = message.decks.slice(0, 2).map((deck) => ({ ...deck, at }));
         while (next.length < 2) next.push(blank());
         live = next;
-        desk = { tempoRange: message.tempoRange, quantize: message.quantize, master: message.master, sync: message.sync, colorFx: message.colorFx, fx: message.fx, crossfader: message.crossfader, loadLock: message.loadLock, autoGain: message.autoGain, limitDb: message.limitDb };
+        desk = { tempoRange: message.tempoRange, quantize: message.quantize, master: message.master, sync: message.sync, colorFx: message.colorFx, fx: message.fx, crossfader: message.crossfader, loadLock: message.loadLock, autoGain: message.autoGain, limitDb: message.limitDb, late: message.late, load: message.load };
         strip.settle(now);
       },
       (open) => {
@@ -246,7 +246,14 @@
       },
     );
     send = feed.send;
-    return feed.stop;
+    // The app stops its host when the window closes. In development the host
+    // is a window of its own and plays on.
+    let unlisten: (() => void) | null = null;
+    if (import.meta.env.PROD) void askBeforeClosing(() => !hostDown && live.some((deck) => deck.playing)).then((off) => (unlisten = off));
+    return () => {
+      unlisten?.();
+      feed.stop();
+    };
   });
 </script>
 
@@ -272,7 +279,7 @@
   {/if}
   {#if hostDown || notice}
     <div class="banner" role="status">
-      {hostDown ? "The host is not running. Start it with dj-host screen." : notice}
+      {hostDown ? HOST_DOWN : notice}
     </div>
   {/if}
 </div>

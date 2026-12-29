@@ -379,6 +379,16 @@ impl Library {
         }
     }
 
+    /// Write a whole copy of the catalogue at `from` to `to`, which must not
+    /// exist, with what is still in the log. The original is not changed, and
+    /// others can go on writing to it.
+    pub fn copy_file(from: impl AsRef<Path>, to: impl AsRef<Path>) -> Result<()> {
+        let conn = Connection::open_with_flags(from, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        conn.busy_timeout(std::time::Duration::from_secs(5))?;
+        conn.execute("VACUUM INTO ?1", [to.as_ref().to_string_lossy()])?;
+        Ok(())
+    }
+
     /// The schema version of the catalogue at `path`, read without changing
     /// it, or `None` when there is no catalogue there yet. A caller can say
     /// that an upgrade is coming before [`Library::open`] runs it.

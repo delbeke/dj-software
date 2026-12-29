@@ -7,8 +7,10 @@
 //! worker has already taken is left to finish; it is not put back in front
 //! of a newer load.
 //!
-//! There was no queue before this. The list is the whole mechanism: no second
-//! analyser, and the batch does not pause because a deck is playing. Decode
+//! The list is the whole mechanism: there is no second analyser. While a deck
+//! plays the batch waits, and only a track that was loaded is measured. The
+//! worker runs below every other thread, so the track it was busy with when a
+//! deck started does not get in the way either. Decode
 //! and the tempo estimate run off the catalogue lock. The host writes the
 //! grid back. The audio callback never enters here, and a deck still starts
 //! from the first published chunk.
@@ -149,6 +151,8 @@ pub(crate) struct AnalysisQueue {
     /// Why a track is still not analysed after a pass. Not stored: the host
     /// tries those again when it starts, and finds the reason again.
     failed: HashMap<i64, Failure>,
+    /// The batch waits because a deck plays.
+    held: bool,
     run: Run,
 }
 
@@ -193,7 +197,12 @@ pub(crate) struct Progress {
     pub track_id: Option<i64>,
     pub title: String,
     pub left_seconds: Option<f64>,
+    /// The rest waits until no deck plays.
+    pub held: bool,
 }
+
+/// How often a batch that waits looks whether the decks have stopped.
+const HELD: std::time::Duration = std::time::Duration::from_millis(500);
 
 /// Fewer tracks than this say little about the time the rest takes.
 const TIMED_AFTER: usize = 2;
@@ -241,7 +250,17 @@ impl AnalysisQueue {
     }
 
     pub(crate) fn pop(&mut self) -> Option<i64> {
-        let id = self.jobs.pop_front()?;
+        self.take(0)
+    }
+
+    /// The next track that a deck took. The batch stays where it is.
+    pub(crate) fn pop_loaded(&mut self) -> Option<i64> {
+        let at = self.jobs.iter().position(|id| self.loads.contains(id))?;
+        self.take(at)
+    }
+
+    fn take(&mut self, at: usize) -> Option<i64> {
+        let id = self.jobs.remove(at)?;
         if self.run.since.is_none() {
             self.run = Run::default();
         }
@@ -292,13 +311,15 @@ impl AnalysisQueue {
     pub(crate) fn progress(&self) -> Option<Progress> {
         let run = &self.run;
         let waiting = self.jobs.len() + usize::from(self.active.is_some());
-        if run.since.is_none() && run.done == 0 {
+        let fresh = run.since.is_none() && self.held;
+        if run.since.is_none() && run.done == 0 && !fresh {
             return None;
         }
         // Between runs the counts are the last run's. A track that was only
         // just queued belongs to the next.
-        let waiting = if run.since.is_some() { waiting } else { 0 };
-        let left_seconds = (waiting > 0 && run.done >= TIMED_AFTER).then(|| {
+        let waiting = if run.since.is_some() || fresh { waiting } else { 0 };
+        let (done, failed) = if fresh { (0, 0) } else { (run.done, run.failed) };
+        let left_seconds = (waiting > 0 && done >= TIMED_AFTER).then(|| {
             let each = run.busy / run.done as f64;
             let spent = match self.active {
                 Some(_) => run.since.map_or(0.0, |since| since.elapsed().as_secs_f64()),
@@ -307,10 +328,11 @@ impl AnalysisQueue {
             each * waiting as f64 - spent.min(each)
         });
         Some(Progress {
-            done: run.done,
-            total: run.done + waiting,
-            failed: run.failed,
+            done,
+            total: done + waiting,
+            failed,
             track_id: self.active,
+            held: self.held && self.active.is_none(),
             title: run.title.clone(),
             left_seconds,
         })
@@ -330,6 +352,8 @@ struct Inner {
     wake: Condvar,
     stop: AtomicBool,
     worker: Mutex<Option<JoinHandle<()>>>,
+    /// Whether a deck plays, so the batch waits.
+    playing: Box<dyn Fn() -> bool + Send + Sync>,
 }
 
 impl Batch {
@@ -342,18 +366,24 @@ impl Batch {
                 wake: Condvar::new(),
                 stop: AtomicBool::new(true),
                 worker: Mutex::new(None),
+                playing: Box::new(|| false),
             }),
         }
     }
 
     /// Analyse the open catalogue until [`Batch::shutdown`]. A load can move
-    /// its track to the front while this is running.
-    pub(crate) fn start(library: Arc<Mutex<Library>>) -> Self {
+    /// its track to the front while this is running, and while `playing` says
+    /// so nothing but a load is taken.
+    pub(crate) fn start(
+        library: Arc<Mutex<Library>>,
+        playing: impl Fn() -> bool + Send + Sync + 'static,
+    ) -> Self {
         let inner = Arc::new(Inner {
             queue: Mutex::new(AnalysisQueue::new()),
             wake: Condvar::new(),
             stop: AtomicBool::new(false),
             worker: Mutex::new(None),
+            playing: Box::new(playing),
         });
         let thread_inner = Arc::clone(&inner);
         let thread_library = Arc::clone(&library);
@@ -456,6 +486,7 @@ impl Batch {
 }
 
 fn run_batch(library: Arc<Mutex<Library>>, inner: Arc<Inner>) {
+    crate::priority::background();
     fill(&library, &inner);
     while let Some(id) = next_id(&inner) {
         let forced = inner
@@ -517,10 +548,18 @@ fn next_id(inner: &Inner) -> Option<i64> {
         if inner.stop.load(Ordering::Acquire) {
             return None;
         }
-        if let Some(id) = queue.pop() {
-            return Some(id);
+        let playing = (inner.playing)();
+        let next = if playing { queue.pop_loaded() } else { queue.pop() };
+        queue.held = playing && next.is_none() && !queue.jobs.is_empty();
+        if next.is_some() {
+            return next;
         }
-        queue = inner.wake.wait(queue).ok()?;
+        // Nothing wakes the worker when a deck stops, so it looks.
+        queue = if queue.held {
+            inner.wake.wait_timeout(queue, HELD).ok()?.0
+        } else {
+            inner.wake.wait(queue).ok()?
+        };
     }
 }
 
@@ -913,7 +952,7 @@ mod tests {
         silent[44..].fill(0);
         std::fs::write(dir.join("still.wav"), silent).unwrap();
 
-        let batch = Batch::start(Arc::new(Mutex::new(library)));
+        let batch = Batch::start(Arc::new(Mutex::new(library)), || false);
         let until = Instant::now() + std::time::Duration::from_secs(60);
         let ended = loop {
             if let Some(now) = batch.progress() {
@@ -930,6 +969,41 @@ mod tests {
         assert!(!failed.contains_key(&good));
         assert!(failed[&broken].unreadable);
         assert_eq!(failed[&still].reason, "No steady beat was found");
+        drop(batch);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_playing_deck_holds_the_batch_and_not_the_track_it_loaded() {
+        let (dir, mut library) = catalogue();
+        let first = import_clicks(&dir, &mut library, "first.wav", 6);
+        let loaded = import_clicks(&dir, &mut library, "loaded.wav", 7);
+        let playing = Arc::new(AtomicBool::new(true));
+        let batch = {
+            let playing = Arc::clone(&playing);
+            Batch::start(Arc::new(Mutex::new(library)), move || {
+                playing.load(Ordering::Relaxed)
+            })
+        };
+        let wait = |done: usize| {
+            let until = Instant::now() + std::time::Duration::from_secs(60);
+            loop {
+                match batch.progress() {
+                    Some(now) if now.done == done && now.track_id.is_none() => return now,
+                    now => assert!(Instant::now() < until, "{now:?}"),
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        };
+        let now = wait(0);
+        assert!(now.held && now.total > 0, "{now:?}");
+        batch.prioritize(loaded);
+        let now = wait(1);
+        assert_eq!((now.held, now.total), (true, 2));
+        assert_eq!(batch.view().queued, HashSet::from([first]));
+        playing.store(false, Ordering::Relaxed);
+        assert!(!wait(2).held);
+        batch.shutdown();
         drop(batch);
         let _ = std::fs::remove_dir_all(&dir);
     }

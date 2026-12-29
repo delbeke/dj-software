@@ -25,6 +25,7 @@ use rtrb::RingBuffer;
 use serde::{Deserialize, Serialize};
 
 use crate::analysis::Batch;
+use crate::awake::Awake;
 use crate::sticks::Sticks;
 use crate::booth::{Output as DeckOutput, Prepared, Stage};
 use crate::handover::LoadTicket;
@@ -48,6 +49,8 @@ pub struct ScreenOptions {
     pub port: u16,
     pub device: Option<String>,
     pub midi: bool,
+    /// Started by the app, which stops it with `POST /api/quit`.
+    pub app: bool,
 }
 
 #[derive(Clone)]
@@ -64,6 +67,8 @@ struct Gate {
     /// The loudness auto gain aims for, in LUFS.
     loudness: f64,
     sticks: Arc<Sticks>,
+    /// Raised to end the host. Only the app that started it may.
+    stop: Option<Arc<AtomicBool>>,
 }
 
 /// Two connections to the same file. Edits, loads, and the analyser use the
@@ -93,6 +98,8 @@ const AUTO_CUE_SECONDS: u64 = 60;
 
 pub fn serve(options: &ScreenOptions) -> Result<(), HostError> {
     let config = Config::load(&options.config)?;
+    println!("settings: {}", options.config.display());
+    println!("catalogue: {}", options.db.display());
     let bind = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), options.port);
     // The writer opens first: it upgrades an older file before the reader
     // opens it.
@@ -100,6 +107,17 @@ pub fn serve(options: &ScreenOptions) -> Result<(), HostError> {
     let reader = Arc::new(Mutex::new(
         Library::open(&options.db).map_err(library_error)?,
     ));
+    {
+        let db = options.db.clone();
+        thread::spawn(move || {
+            crate::priority::background();
+            match crate::backup::daily(&db) {
+                Ok(Some(copy)) => println!("backup: {}", copy.display()),
+                Ok(None) => {}
+                Err(err) => eprintln!("the catalogue has no backup of today: {err}"),
+            }
+        });
+    }
     let stage = Stage::new();
     stage.set_load_lock(config.deck.load_lock);
     let (mut producer, consumer) = RingBuffer::<Directed>::new(1024);
@@ -151,7 +169,10 @@ pub fn serve(options: &ScreenOptions) -> Result<(), HostError> {
         Arc::clone(&library),
         producer,
     ));
-    let batch = Batch::start(Arc::clone(&library));
+    let batch = {
+        let stage = Arc::clone(&stage);
+        Batch::start(Arc::clone(&library), move || stage.any_playing())
+    };
     let sticks = {
         let stage = Arc::clone(&stage);
         Arc::new(Sticks::new(
@@ -181,6 +202,7 @@ pub fn serve(options: &ScreenOptions) -> Result<(), HostError> {
     println!("http://{address}");
     let flag = Arc::clone(&stop);
     let _ = ctrlc::set_handler(move || flag.store(true, Ordering::Release));
+    crate::close::watch(Arc::clone(&stop));
     while !stop.load(Ordering::Acquire) {
         if let Some(plug) = plug.as_mut() {
             plug.look(&mut decks);
@@ -205,6 +227,7 @@ pub fn serve(options: &ScreenOptions) -> Result<(), HostError> {
                     cue_snap: config.deck.cue_snap_seconds(),
                     loudness: config.mixer.auto_gain_lufs,
                     sticks: Arc::clone(&sticks),
+                    stop: options.app.then(|| Arc::clone(&stop)),
                 };
                 thread::spawn(move || session(stream, catalogue, Some(gate)));
             }
@@ -222,9 +245,10 @@ pub fn serve(options: &ScreenOptions) -> Result<(), HostError> {
     let xruns = decks.errors();
     drop(decks);
     let _ = publishing.join();
+    // Before the workers, which can take seconds to finish a track.
+    remember([0, 1].map(|deck| stage.held(deck)), &desk.loaded, &options.db);
     sticks.shutdown();
     batch.shutdown();
-    remember([0, 1].map(|deck| stage.held(deck)), &desk.loaded, &options.db);
     // Leave the catalogue whole in its file, so copying the file alone is a
     // complete backup once the host has stopped.
     if let Ok(library) = library.lock() {
@@ -232,8 +256,14 @@ pub fn serve(options: &ScreenOptions) -> Result<(), HostError> {
             eprintln!("the catalogue log was not written back: {err}");
         }
     }
+    crate::close::stored();
     if xruns > 0 {
         eprintln!("{xruns} audio callback error(s)");
+    }
+    match stage.late() {
+        0 => {}
+        1 => eprintln!("1 buffer reached the sound card too late"),
+        late => eprintln!("{late} buffers reached the sound card too late"),
     }
     Ok(())
 }
@@ -244,6 +274,7 @@ pub fn parse_screen(args: &[String]) -> Result<ScreenOptions, HostError> {
     let mut port = DEFAULT_PORT;
     let mut device = None;
     let mut midi = true;
+    let mut app = false;
     let mut rest = args.iter();
     while let Some(arg) = rest.next() {
         match arg.as_str() {
@@ -263,6 +294,7 @@ pub fn parse_screen(args: &[String]) -> Result<ScreenOptions, HostError> {
                 device = Some(next_value(&mut rest, "--device")?);
             }
             "--no-midi" => midi = false,
+            "--app" => app = true,
             other => return Err(HostError::Usage(format!("unknown flag \"{other}\""))),
         }
     }
@@ -272,6 +304,7 @@ pub fn parse_screen(args: &[String]) -> Result<ScreenOptions, HostError> {
         port,
         device,
         midi,
+        app,
     })
 }
 
@@ -412,6 +445,7 @@ fn publish_loop(
     let mut watch = PlayWatch::new(played_after, 2);
     let mut session = None;
     let mut last = Instant::now();
+    let mut awake = Awake::default();
     while !stop.load(Ordering::Acquire) {
         stage.drain();
         let now = Instant::now();
@@ -438,6 +472,8 @@ fn publish_loop(
         for text in &heard {
             desk.hear(text);
         }
+        awake.follow(stage.any_playing());
+        desk.watch();
         desk.store(false);
         let mut live = serde_json::to_value(stage.live()).unwrap_or_default();
         if let Some(object) = live.as_object_mut() {
@@ -453,6 +489,7 @@ fn publish_loop(
         }
         thread::sleep(Duration::from_millis(16));
     }
+    desk.watch();
     desk.store(true);
     if let (Some(id), Ok(mut library)) = (session, library.lock()) {
         let _ = library.end_session(id, now_ms());
@@ -492,6 +529,17 @@ fn write_catalogue(
         };
     }
     let method = request_method(request).unwrap_or("");
+    // The app asks this when its window closes. The cues are stored first.
+    if method == "POST" && path == "/api/quit" {
+        let reply = match gate.and_then(|gate| gate.stop.as_ref()) {
+            Some(stop) => {
+                stop.store(true, Ordering::Release);
+                Reply::json(200, "OK", b"{}".to_vec(), None)
+            }
+            None => Reply::text(403, "Forbidden", "the app did not start this host"),
+        };
+        return cors(reply, origin);
+    }
     if let Some(reply) = gate.and_then(|gate| gate.sticks.answer(method, path, body)) {
         return cors(reply, origin);
     }
@@ -851,18 +899,10 @@ fn stream_opened(file: File, ticket: &LoadTicket) -> Result<dj_engine::Audio, Re
 
 /// The mapping file, or nothing after saying what is wrong with it.
 fn controller_map() -> Option<dj_controllers::Map> {
-    let path = PathBuf::from(crate::DEFAULT_MAP);
-    let text = match std::fs::read_to_string(&path) {
-        Ok(text) => text,
-        Err(err) => {
-            eprintln!("{}: {err}", path.display());
-            return None;
-        }
-    };
-    match dj_controllers::Map::parse(&text) {
+    match dj_controllers::Map::parse(&crate::default_map()) {
         Ok(map) => Some(map),
         Err(err) => {
-            eprintln!("{}: {err}", path.display());
+            eprintln!("{}: {err}", crate::DEFAULT_MAP);
             None
         }
     }
@@ -2346,6 +2386,7 @@ mod tests {
                 cue_snap: 0.0,
                 loudness: -11.0,
                 sticks: Arc::new(Sticks::new(None, Arc::clone(&library), Batch::idle(), |_| false)),
+                stop: None,
             };
             let stop = Arc::clone(&stop);
             thread::spawn(move || {
@@ -2452,7 +2493,16 @@ mod tests {
                 command: Command::ToggleCue(dj_engine::CueSlot::Hot(6)),
             })
             .unwrap();
-        thread::sleep(Duration::from_millis(60));
+        // It is stored on its own, before anything else asks for it.
+        let stored = |slot: u8| {
+            let cues = library.lock().unwrap().cues(id).unwrap();
+            cues.iter().any(|cue| cue.kind == CueKind::Hot(slot))
+        };
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !stored(6) {
+            assert!(Instant::now() < deadline, "the cue waits for another load");
+            thread::sleep(Duration::from_millis(20));
+        }
         let again = post(address, id, "http://127.0.0.1:5173");
         assert!(again.starts_with("HTTP/1.1 200"), "{again}");
         let kept = library.lock().unwrap().cues(id).unwrap();

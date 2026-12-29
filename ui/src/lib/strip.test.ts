@@ -1,5 +1,5 @@
 import {
-  beatsName, faderGap, limiterBox, moment, moved, nextRange, outOfLine, place, sameMark, settled, signed, tappedBpm, typedBpm,
+  beatsName, faderGap, limiterBox, moment, moved, nextRange, outOfLine, place, sameMark, settled, signed, soundBox, tappedBpm, typedBpm,
 } from "./strip.ts";
 
 function check(name: string, ok: boolean) {
@@ -37,5 +37,7 @@ check("typed", typedBpm(" 127,98 ") === 127.98 && typedBpm("") === null && typed
 check("effect lengths", beatsName(0.0625) === "1/16" && beatsName(0.75) === "3/4" && beatsName(16) === "16");
 
 check("the limiter's box is orange, then green for five seconds, then fades", [0, 999, 1_000, 5_999, 6_000, 6_199, 6_200, Infinity].map(limiterBox).join() === "warn,warn,good,good,leaving,leaving,,");
+
+check("the sound's box is red after a late buffer, orange at a high load, and else not there", [[0, 0], [9_999, Infinity], [10_000, 1_999], [Infinity, 2_000]].map(([late, high]) => soundBox(late, high)).join() === "alarm,alarm,warn,");
 
 console.log("strip ok");

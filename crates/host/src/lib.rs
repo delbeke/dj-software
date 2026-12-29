@@ -3,13 +3,17 @@
 //! callback reads chunks that are already published.
 
 mod analysis;
+mod awake;
+mod backup;
 mod booth;
+mod close;
 pub mod config;
 mod controller;
 mod desk;
 mod gain;
 mod handover;
 mod heard;
+mod home;
 #[cfg(test)]
 #[path = "../../engine/tests/heap/mod.rs"]
 mod heap;
@@ -26,9 +30,11 @@ mod pane;
 mod panel;
 mod played;
 mod plug;
+mod priority;
 mod screen;
 mod snapshot;
 mod sticks;
+mod strain;
 mod wake;
 mod ws;
 
@@ -58,6 +64,13 @@ pub use screen::{serve as serve_screen, ScreenOptions};
 /// The mapping used when none is named, relative to the working directory.
 pub(crate) const DEFAULT_MAP: &str = "mappings/ddj-flx4.toml";
 
+/// The text of [`DEFAULT_MAP`]. The file wins, so an edit works without a
+/// build. The app outside this repository has the one it was built with.
+pub(crate) fn default_map() -> String {
+    std::fs::read_to_string(DEFAULT_MAP)
+        .unwrap_or_else(|_| include_str!("../../../mappings/ddj-flx4.toml").into())
+}
+
 pub const USAGE: &str = "\
 dj-host devices
 dj-host midi
@@ -67,7 +80,7 @@ dj-host mix <file-a> <file-b> [--device <name>] [--midi] [--port <name>] [--map 
 dj-host library scan <folder> [--db <file>]
 dj-host library analyse [--db <file>]
 dj-host library list [--db <file>]
-dj-host screen [--db <file>] [--port <number>] [--device <name>] [--no-midi]
+dj-host screen [--db <file>] [--config <file>] [--port <number>] [--device <name>] [--no-midi] [--app]
 
 play and mix use the default output, or the device whose name contains
 <name>. midi lists inputs. listen prints messages so a mapping can be filled
@@ -79,14 +92,15 @@ stored. library scan reads a music folder into the catalogue.
 library analyse stores a beat grid for tracks that do not have one yet, and
 rewrites an old waveform picture without measuring the tempo again. A track
 loaded onto a deck is analysed before the rest of that queue. The database
-is dj-library.sqlite in the working directory when --db is left off.
+is dj-library.sqlite in the folder \"DJ Library\" of your music folder when
+--db is left off. dj.toml, with the settings, is there too.
 screen serves that catalogue at http://127.0.0.1:47321, opens the decks, and
 lets the window load a track onto one. The same queue runs in the background,
 off the audio callback, and a deck still starts from the first decoded chunk.
 The playhead follows the deck. MIDI uses mappings/ddj-flx4.toml. That
 controller can be plugged in before or after the start, and the sound goes to
 its sound card. --device names another one. Without the controller it is the
-default output.";
+default output. --app is for the desktop app, which stops the host it started.";
 
 pub fn version_line() -> String {
     format!(
@@ -410,11 +424,13 @@ pub fn play(options: &PlayOptions) -> Result<(), HostError> {
     let finished_cb = Arc::clone(&finished);
     let errors_cb = Arc::clone(&errors);
     let latest_cb = Arc::clone(&latest);
+    let mut raised = priority::Raised::default();
 
     let stream = device
         .build_output_stream(
             &config,
             move |data: &mut [f32], _: &cpal::OutputCallbackInfo| {
+                raised.once();
                 render_engine(&mut engine, &mut consumer, data, channels);
                 let shot = Snapshot::of(&engine);
                 latest_cb.publish(shot);
@@ -656,7 +672,7 @@ mod tests {
         let CommandLine::Library(LibraryCommand::List { db }) = listed else {
             panic!("expected library list");
         };
-        assert_eq!(db, PathBuf::from("dj-library.sqlite"));
+        assert!(db.ends_with("DJ Library/dj-library.sqlite"), "{}", db.display());
     }
 
     #[test]
@@ -665,7 +681,8 @@ mod tests {
             panic!("expected screen");
         };
         assert_eq!(options.port, 47321);
-        assert_eq!(options.db, PathBuf::from("dj-library.sqlite"));
+        assert!(options.db.ends_with("DJ Library/dj-library.sqlite"));
+        assert!(options.config.ends_with("DJ Library/dj.toml"));
         assert!(options.device.is_none());
         assert!(options.midi);
     }

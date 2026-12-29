@@ -70,9 +70,10 @@ What it is for is in [direction.md](direction.md#settings-strip). It is drawn by
 - The left 200 px names the subject, and in General the effect's box sits beside the word. It is always `idle`: the note says `On` or `Off`, and the fill is the depth while it is on. It is there because the right end belongs to the fader boxes.
 - The name is in line with the deck facts and with the track's colour bar. The rest is keys and boxes.
 - One row, no scrolling and no second row, also at the minimum window of 960 px. When a subject does not fit, take a key out. A larger step is Shift or a drag on the wave, not another key.
-- With nothing wrong, General shows no fader box. It appears at the right end when a fader is out of line, so nothing else moves. The limiter's box comes up there too. In a narrow window the keys give up their place for these boxes: load lock and auto gain first, then the crossfader, then key lock.
+- With nothing wrong, General shows no fader box. It appears at the right end when a fader is out of line, so nothing else moves. The boxes of the limiter and the sound come up there too. In a narrow window the keys give up their place for these boxes: load lock and auto gain first, then the crossfader, then key lock, then master.
 - Undo and Close are always at the right end.
 - The limiter box is `warn` while the limiter takes 3 dB or more off the mix, for at least a second. Then it is `good` for five seconds, and fades out in 200 ms. A new peak turns it back to `warn`. The value is how much it takes off now, `↓3.4`. The note is `dB`, and `OK` while it is green.
+- The sound box is not there while all is well. It is `warn` while making the sound needs 70% or more of the time there is for it, and for two seconds after: `82`, with the note `% load`. It is `alarm` for ten seconds after a buffer reached the sound card too late, which is a gap the room can hear. The value is then how often that happened since the start, with the note `Late`. It does not blink, because no hand can fix it within seconds. The load of the whole computer is not shown: it can be low while the sound has gaps.
 - The fader box is `warn` when the hardware fader is too far from the deck's tempo for soft takeover to catch. The large value is how far to move it, with a drawn arrow for the way: `↓1.59`. The fader's own value is the small note. In line, the arrow is gone.
 
 ## Type
@@ -132,7 +133,7 @@ The key is shown as the catalogue stores it, a note name such as `C#m`. The rule
 
 ## Analysis in the list
 
-- While the analyser works, the line under the list reads `Analysing 14 of 60 · Tell Me Why · about 6 min left`, in the quiet text of that line, with a Cancel button. It is not a bar: nobody has to watch it. A message about an edit goes before it for a few seconds.
+- While the analyser works, the line under the list reads `Analysing 14 of 60 · Tell Me Why · about 6 min left`, in the quiet text of that line, with a Cancel button. While a deck plays it reads `Analysis waits while a deck plays · 46 left`, and only a track that was just loaded is still measured. It is not a bar: nobody has to watch it. A message about an edit goes before it for a few seconds.
 - In the list, `·` waits, `◌` in the box ink is being measured, and an orange `!` could not be measured. The reason is on the `!` when the pointer is over it. A white `!` on red is a missing file.
 - A track that is measured again shows `·` and `◌` like a new one.
 

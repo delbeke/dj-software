@@ -25,7 +25,9 @@ use crate::handover::{Handover, LoadTicket};
 use crate::heard::{Meter, Sent, Verdict, Watch};
 use crate::output::{render_engine, Directed};
 use crate::panel::Panel;
+use crate::priority::Raised;
 use crate::snapshot::{DeckCues, DeckShot, Snapshot, DECKS};
+use crate::strain::{Pace, Strain};
 use crate::{f32_config, find_device, HostError};
 use dj_controllers::State;
 
@@ -64,6 +66,8 @@ pub struct Stage {
     load_lock: AtomicBool,
     /// The newest snapshot, and what the controller tells the screen.
     panel: Arc<Panel>,
+    /// Whether the callback keeps up.
+    strain: Strain,
     /// Zero on the clock the screen gets its times in.
     opened: Instant,
 }
@@ -79,6 +83,7 @@ impl Stage {
             installs: AtomicU64::new(0),
             load_lock: AtomicBool::new(true),
             panel: Arc::new(Panel::new(&Engine::new(48_000))),
+            strain: Strain::default(),
             opened: Instant::now(),
         })
     }
@@ -205,7 +210,19 @@ impl Stage {
             limit_db: (-20.0 * shot.limiting.max(1e-6).log10()).max(0.0),
             tempo_range: self.panel.range(),
             quantize: shot.quantize,
+            late: self.strain.late(),
+            load: self.strain.load(),
         }
+    }
+
+    /// Buffers that came too late since the start.
+    pub fn late(&self) -> u64 {
+        self.strain.late()
+    }
+
+    /// Any deck plays.
+    pub fn any_playing(&self) -> bool {
+        (0..DECKS as u8).any(|deck| self.playing(deck))
     }
 
     /// The track on `deck` with the cues it holds now. Nothing before the
@@ -582,13 +599,20 @@ impl Output {
         let stage = Arc::clone(&self.stage);
         let errors = Arc::clone(&self.errors);
         let sent = Arc::clone(&self.sent);
+        let rate = opened.rate;
+        let mut raised = Raised::default();
+        let mut pace = Pace::default();
         let stream = opened
             .device
             .build_output_stream(
                 &opened.config,
                 move |data: &mut [f32], _: &cpal::OutputCallbackInfo| {
+                    let asked = Instant::now();
+                    raised.once();
                     lent.service(&stage, data, channels);
                     sent.note(data);
+                    let frames = data.len() / usize::from(channels.max(1));
+                    pace.note(&stage.strain, asked, Instant::now(), frames, rate);
                 },
                 move |_err| {
                     errors.fetch_add(1, Ordering::Relaxed);

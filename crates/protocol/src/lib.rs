@@ -124,6 +124,8 @@ pub struct CuePoint {
 /// `load_lock` is whether a deck that plays refuses another track.
 /// `auto_gain` is whether tracks are brought to one loudness. `limit_db` is how
 /// far the limiter turns the main output down, falling back over a second.
+/// `late` counts the buffers that reached the sound card too late, since the
+/// start. `load` is the share of its time the audio callback needs, 1 for all.
 /// `tempo_range` is half the travel of the tempo faders: `0.08` is ±8%.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -145,6 +147,8 @@ pub struct LiveState {
     pub load_lock: bool,
     pub auto_gain: bool,
     pub limit_db: f64,
+    pub late: u64,
+    pub load: f32,
 }
 
 /// The effect on the filter knobs. `list` is whether the list to choose from is
