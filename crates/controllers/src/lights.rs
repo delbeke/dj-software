@@ -27,6 +27,8 @@ pub(crate) enum Show {
     MasterCue,
     /// The effect is on. The light's deck is ignored.
     Fx,
+    /// The filter knobs are switched on. The light's deck is ignored.
+    ColorFx,
     /// The level meter of the channel. Sent as a control change with the level
     /// as its value, not as a note.
     Level,
@@ -89,6 +91,7 @@ impl Light {
                 SyncMode::On => true,
             },
             Show::Fx => state.fx(),
+            Show::ColorFx => state.color_fx_on(),
             Show::HeadphoneCue => state.headphone_cue(deck),
             Show::MasterCue => state.master_cue(),
             Show::HotCue(slot) => state.hot_cue(deck, slot),
@@ -159,6 +162,10 @@ mod tests {
     }
 
     impl State for Deck {
+        /// On from the start in the engine. Off here, so nothing is lit at rest.
+        fn color_fx_on(&self) -> bool {
+            false
+        }
         fn playing(&self, deck: u8) -> bool {
             deck == 0 && self.playing
         }

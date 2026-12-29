@@ -18,30 +18,22 @@
 //! and the cutoff rises. It is a second-order Butterworth, so a sine past
 //! the cutoff falls and does not peak.
 //!
-//! The filter follows the knob over [`GLIDE_SECONDS`] too. Its position glides,
-//! the cutoff moves with it, and the dry/wet mix fades over the same time. A turn from
-//! one side to the other stops at the centre first, where only the file is
-//! heard, so the low-pass can be swapped for the high-pass there.
+//! The filter follows the knob without a click, which is in `sweep.rs`. The same
+//! knob can play noise instead (`noise.rs`). The filter then goes back to its
+//! centre, and the noise is added before the isolator.
 
-use dj_protocol::EqBand;
+use dj_protocol::{ColorFx, EqBand};
 use crate::crossover::{HIGH_HZ, LOW_HZ};
+use crate::noise::Noise;
+use crate::sweep::{Slope, Sweep, CENTRE};
 
-/// Half-travel (0 at the centre, 1 at either end) that stays dry, and the
-/// further half-travel over which the filter fades in. A few percent of the
-/// throw around the centre leaves the file untouched.
+/// The half-travel over which the filter fades in, past the dead zone around
+/// the centre.
 const FILTER_FADE: f32 = 0.04;
 
 /// How long a band gain takes to reach the knob, and how long the isolator
-/// takes to fade in when the EQ leaves flat and out when it returns. The filter
-/// takes as long to reach its knob, on each side of the centre.
+/// takes to fade in when the EQ leaves flat and out when it returns.
 const GLIDE_SECONDS: f32 = 0.01;
-
-/// The knob position where the filter is out of the path.
-const FILTER_CENTRE: f32 = 0.5;
-
-/// While the filter glides its cutoff is worked out once per this many frames.
-/// The coefficients move in a straight line in between.
-const FILTER_STRETCH: usize = 32;
 
 /// Low-pass cutoff at the centre side of the sweep, and at a fully closed knob.
 const LP_OPEN_HZ: f32 = 20_000.0;
@@ -72,7 +64,7 @@ impl Coeffs {
 
     /// The step that reaches `end` from here in `frames`. Every point on a line
     /// between two stable filters is a stable filter.
-    fn step_to(self, end: Self, frames: usize) -> Self {
+    pub(crate) fn step_to(self, end: Self, frames: usize) -> Self {
         let share = 1.0 / frames as f32;
         Self {
             b0: (end.b0 - self.b0) * share,
@@ -89,6 +81,16 @@ impl Coeffs {
         self.b2 += step.b2;
         self.a1 += step.a1;
         self.a2 += step.a2;
+    }
+
+    /// The same filter, `gain` times as loud.
+    pub(crate) fn scaled(self, gain: f32) -> Self {
+        Self {
+            b0: self.b0 * gain,
+            b1: self.b1 * gain,
+            b2: self.b2 * gain,
+            ..self
+        }
     }
 }
 
@@ -110,6 +112,11 @@ impl Biquad {
 
     pub(crate) fn set(&mut self, coeffs: Coeffs) {
         self.coeffs = coeffs;
+    }
+
+    /// Move the coefficients by one step of [`Coeffs::step_to`].
+    pub(crate) fn add(&mut self, step: Coeffs) {
+        self.coeffs.add(step);
     }
 
     pub(crate) fn reset(&mut self) {
@@ -171,12 +178,6 @@ impl Split {
             stage.reset();
         }
     }
-}
-
-#[derive(Debug, Clone, Copy)]
-enum Slope {
-    Lowpass,
-    Highpass,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -251,8 +252,13 @@ impl Glide {
         }
     }
 
+    /// Frames until it arrives. 0 at rest.
+    pub(crate) fn left(&self) -> u32 {
+        self.left
+    }
+
     /// Where the glide is `frames` from now.
-    fn after(&self, frames: u32) -> f32 {
+    pub(crate) fn after(&self, frames: u32) -> f32 {
         if frames >= self.left {
             self.target
         } else {
@@ -274,7 +280,7 @@ impl Glide {
     }
 }
 
-/// EQ and filter for one deck. The state is built with the deck, so applying
+/// EQ, and filter or noise, for one deck. The state is built with the deck, so applying
 /// it on the callback does not allocate.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Tone {
@@ -290,12 +296,12 @@ pub(crate) struct Tone {
     isolator: Glide,
     /// Nothing has been heard since the load, so the knobs apply at once.
     fresh: bool,
-    filter: f32,
-    /// The filter position as heard, following `filter`.
-    sweep: Glide,
-    /// How much of the filter is heard. It always arrives with `sweep` or
-    /// before it, so a sweep that rests at the centre is dry.
-    wet: Glide,
+    /// The channel knob, and what it plays.
+    knob: f32,
+    color: ColorFx,
+    color_on: bool,
+    sweep: Sweep,
+    noise: Noise,
 }
 
 impl Tone {
@@ -310,14 +316,20 @@ impl Tone {
             heard: [Glide::at(1.0); 3],
             isolator: Glide::at(0.0),
             fresh: true,
-            filter: FILTER_CENTRE,
-            sweep: Glide::at(FILTER_CENTRE),
-            wet: Glide::at(0.0),
+            knob: CENTRE,
+            color: ColorFx::Filter,
+            color_on: true,
+            sweep: Sweep::new(FILTER_FADE),
+            noise: Noise::new(),
         }
     }
 
     /// Drop filter memory from the previous file. The knob positions stay.
+    /// Noise goes on through a load, and so does what it passes through.
     pub(crate) fn reset_state(&mut self) {
+        if self.noise.is_heard() {
+            return;
+        }
         self.left.reset();
         self.right.reset();
         self.rate = 0;
@@ -348,22 +360,59 @@ impl Tone {
         if !position.is_finite() {
             return;
         }
-        self.filter = position.clamp(0.0, 1.0);
+        self.knob = position.clamp(0.0, 1.0);
+        self.hand_over_knob();
     }
 
     pub(crate) fn filter(&self) -> f32 {
-        self.filter
+        self.knob
     }
 
-    /// Let the filter memory die while the deck is silent. The samples are
-    /// discarded: a paused deck stays silent, and the next play does not
+    pub(crate) fn set_color(&mut self, color: ColorFx) {
+        self.color = color;
+        self.hand_over_knob();
+    }
+
+    pub(crate) fn set_color_on(&mut self, on: bool) {
+        self.color_on = on;
+        self.hand_over_knob();
+    }
+
+    /// The effect that has the knob follows it, and the other goes to its
+    /// centre. Switched off, both do. They glide, so a switch with the knob
+    /// turned does not click.
+    fn hand_over_knob(&mut self) {
+        let (filter, noise) = match self.color {
+            _ if !self.color_on => (CENTRE, CENTRE),
+            ColorFx::Filter => (self.knob, CENTRE),
+            ColorFx::Noise => (CENTRE, self.knob),
+        };
+        self.sweep.knob = filter;
+        self.noise.sweep.knob = noise;
+    }
+
+    pub(crate) fn seed_noise(&mut self, deck: u32) {
+        self.noise.seed(deck);
+    }
+
+    pub(crate) fn set_noise_level(&mut self, level: f32) {
+        self.noise.set_level(level, self.rate);
+    }
+
+    /// A buffer without a track in it. `output` is silence, and noise is still
+    /// put in it. Without noise the filter memory dies: the samples are
+    /// discarded, so a paused deck stays silent, and the next play does not
     /// inherit a stored ring from the previous one.
-    pub(crate) fn drain(&mut self, frames: usize, rate: u32) {
-        if rate == 0 || frames == 0 || self.is_bypassed() {
+    pub(crate) fn idle(&mut self, output: &mut [[f32; 2]], rate: u32) {
+        if self.noise.is_heard() {
+            self.apply(output, rate);
+            return;
+        }
+        if rate == 0 || output.is_empty() || self.is_bypassed() {
             return;
         }
         let mut chunk = [[0.0f32; 2]; 32];
-        let mut left = frames;
+        let mut left = output.len();
         while left > 0 {
             let count = left.min(chunk.len());
             chunk[..count].fill([0.0, 0.0]);
@@ -384,6 +433,7 @@ impl Tone {
         }
         let isolating = self.isolator_is_heard();
         self.ensure_crossover(rate);
+        self.noise.add(output, rate);
         if isolating {
             for frame in output.iter_mut() {
                 let [low, mid, high] = self.heard.each_mut().map(Glide::next);
@@ -401,74 +451,37 @@ impl Tone {
         self.apply_filter(output);
     }
 
-    /// The filter, one stretch at a time. A stretch ends where the glide does,
-    /// so the glide rests at the centre before the slope changes.
+    /// The filter, one stretch of its sweep at a time.
     fn apply_filter(&mut self, output: &mut [[f32; 2]]) {
         let rate = self.rate as f32;
         let mut rest = output;
         while !rest.is_empty() {
-            self.aim_filter();
-            let gliding = self.sweep.left > 0;
-            if !gliding && self.wet.now == 0.0 {
+            let design = |slope, travel| filter_coeffs(slope, travel, rate);
+            let Some(next) = self.sweep.stretch(rest.len(), rate, design) else {
                 return;
-            }
-            let frames = if gliding {
-                rest.len().min(FILTER_STRETCH).min(self.sweep.left as usize)
-            } else {
-                rest.len()
             };
-            let (stretch, after) = rest.split_at_mut(frames);
+            let filters = [&mut self.left.filter, &mut self.right.filter];
+            let (stretch, after) = rest.split_at_mut(next.frames);
             rest = after;
-
-            let slope = if self.sweep.now.min(self.sweep.target) < FILTER_CENTRE {
-                Slope::Lowpass
-            } else {
-                Slope::Highpass
-            };
-            let start = filter_coeffs(slope, self.sweep.now, rate);
-            self.left.filter.set(start);
-            self.right.filter.set(start);
-            if !gliding {
-                for frame in stretch {
-                    self.filter_frame(frame);
+            for filter in filters {
+                if next.entering {
+                    filter.reset();
                 }
-                continue;
+                filter.set(next.coeffs);
             }
-            let end = filter_coeffs(slope, self.sweep.after(frames as u32), rate);
-            let step = start.step_to(end, frames);
             for frame in stretch {
-                self.left.filter.coeffs.add(step);
-                self.right.filter.coeffs.add(step);
-                self.sweep.next();
-                self.filter_frame(frame);
+                let wet = self.sweep.frame();
+                for (sample, channel) in frame.iter_mut().zip([&mut self.left, &mut self.right]) {
+                    if let Some(step) = next.step {
+                        channel.filter.add(step);
+                    }
+                    let filtered = channel.filter.process(*sample);
+                    if wet > 0.0 {
+                        *sample += (filtered - *sample) * wet;
+                    }
+                }
             }
         }
-    }
-
-    fn filter_frame(&mut self, frame: &mut [f32; 2]) {
-        let wet = self.wet.next();
-        let [left, right] = *frame;
-        let filtered_left = self.left.filter.process(left);
-        let filtered_right = self.right.filter.process(right);
-        if wet > 0.0 {
-            frame[0] = left + (filtered_left - left) * wet;
-            frame[1] = right + (filtered_right - right) * wet;
-        }
-    }
-
-    /// Point the filter glide at the knob, or at the centre when the knob is on
-    /// the other side. A filter coming in from bypass starts empty.
-    fn aim_filter(&mut self) {
-        let now = self.sweep.now;
-        let crosses = (now - FILTER_CENTRE) * (self.filter - FILTER_CENTRE) < 0.0;
-        let target = if crosses { FILTER_CENTRE } else { self.filter };
-        if self.sweep.left == 0 && target != now && self.wet.now == 0.0 {
-            self.left.filter.reset();
-            self.right.filter.reset();
-        }
-        let frames = glide_frames(self.rate);
-        self.sweep.aim(target, frames);
-        self.wet.aim(filter_wet(target), frames);
     }
 
     fn is_flat(&self) -> bool {
@@ -481,12 +494,10 @@ impl Tone {
     }
 
     fn is_bypassed(&self) -> bool {
-        self.is_flat() && !self.isolator_is_heard() && !self.filter_is_heard()
-    }
-
-    /// The filter is in the path, or still on its way in or out.
-    fn filter_is_heard(&self) -> bool {
-        self.sweep.left > 0 || self.wet.now > 0.0 || filter_wet(self.filter) > 0.0
+        self.is_flat()
+            && !self.isolator_is_heard()
+            && !self.sweep.is_heard()
+            && !self.noise.is_heard()
     }
 
     /// Point the isolator's glides at the knobs. An isolator coming in from bypass starts
@@ -498,8 +509,7 @@ impl Tone {
             self.fresh = false;
             self.heard = gains.map(Glide::at);
             self.isolator = Glide::at(amount);
-            self.sweep = Glide::at(self.filter);
-            self.wet = Glide::at(filter_wet(self.filter));
+            self.sweep.jump();
             return;
         }
         if amount > 0.0 && !self.isolator_is_heard() {
@@ -528,24 +538,21 @@ fn glide_frames(rate: u32) -> u32 {
     (GLIDE_SECONDS * rate as f32) as u32
 }
 
-fn filter_wet(position: f32) -> f32 {
-    let travel = (position - FILTER_CENTRE).abs() * 2.0;
-    ((travel - FILTER_FADE) / FILTER_FADE).clamp(0.0, 1.0)
-}
-
-/// The slope is the caller's, since the centre belongs to both.
-fn filter_coeffs(slope: Slope, position: f32, rate: f32) -> Coeffs {
-    let t = (position - FILTER_CENTRE).abs() / FILTER_CENTRE;
+/// `travel` is 0 at the centre and 1 at either end.
+fn filter_coeffs(slope: Slope, travel: f32, rate: f32) -> Coeffs {
     match slope {
-        Slope::Lowpass => lowpass(LP_OPEN_HZ * (LP_CLOSED_HZ / LP_OPEN_HZ).powf(t), rate),
-        Slope::Highpass => highpass(HP_OPEN_HZ * (HP_CLOSED_HZ / HP_OPEN_HZ).powf(t), rate),
+        Slope::Lowpass => lowpass(LP_OPEN_HZ * (LP_CLOSED_HZ / LP_OPEN_HZ).powf(travel), rate),
+        Slope::Highpass => highpass(HP_OPEN_HZ * (HP_CLOSED_HZ / HP_OPEN_HZ).powf(travel), rate),
     }
 }
 
-fn angular(hz: f32, rate: f32) -> (f32, f32) {
+/// The `q` of a second-order Butterworth, which does not peak.
+const FLAT: f32 = std::f32::consts::FRAC_1_SQRT_2;
+
+fn angular(hz: f32, q: f32, rate: f32) -> (f32, f32) {
     let hz = hz.clamp(1.0, rate * 0.45);
     let w0 = std::f32::consts::TAU * hz / rate;
-    let alpha = w0.sin() / (2.0 * std::f32::consts::FRAC_1_SQRT_2);
+    let alpha = w0.sin() / (2.0 * q);
     (w0.cos(), alpha)
 }
 
@@ -561,7 +568,12 @@ fn normalize(b0: f32, b1: f32, b2: f32, a0: f32, a1: f32, a2: f32) -> Coeffs {
 }
 
 fn lowpass(hz: f32, rate: f32) -> Coeffs {
-    let (cos, alpha) = angular(hz, rate);
+    lowpass_q(hz, FLAT, rate)
+}
+
+/// A low-pass that rings at its cutoff by `q` as a gain.
+pub(crate) fn lowpass_q(hz: f32, q: f32, rate: f32) -> Coeffs {
+    let (cos, alpha) = angular(hz, q, rate);
     normalize(
         (1.0 - cos) * 0.5,
         1.0 - cos,
@@ -573,7 +585,12 @@ fn lowpass(hz: f32, rate: f32) -> Coeffs {
 }
 
 pub(crate) fn highpass(hz: f32, rate: f32) -> Coeffs {
-    let (cos, alpha) = angular(hz, rate);
+    highpass_q(hz, FLAT, rate)
+}
+
+/// A high-pass that rings at its cutoff by `q` as a gain.
+pub(crate) fn highpass_q(hz: f32, q: f32, rate: f32) -> Coeffs {
+    let (cos, alpha) = angular(hz, q, rate);
     normalize(
         (1.0 + cos) * 0.5,
         -(1.0 + cos),
@@ -585,7 +602,7 @@ pub(crate) fn highpass(hz: f32, rate: f32) -> Coeffs {
 }
 
 fn allpass(hz: f32, rate: f32) -> Coeffs {
-    let (cos, alpha) = angular(hz, rate);
+    let (cos, alpha) = angular(hz, FLAT, rate);
     normalize(
         1.0 - alpha,
         -2.0 * cos,

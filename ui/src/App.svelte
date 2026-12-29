@@ -3,6 +3,7 @@
   import { type AnalysisLive, DeckPlaying, loadDeck, loadTrack, readTrackView, watchDecks, type Control, type DeckLive, type DeskState, type LiveMessage, type LoadedTrack } from "./lib/api";
   import { Timeline } from "./lib/align";
   import Deck from "./lib/Deck.svelte";
+  import EffectList from "./lib/EffectList.svelte";
   import Joint from "./lib/Joint.svelte";
   import { deckItems } from "./lib/deckMenu";
   import ContextMenu, { type MenuItem } from "./lib/pane/ContextMenu.svelte";
@@ -228,7 +229,7 @@
         const next = message.decks.slice(0, 2).map((deck) => ({ ...deck, at }));
         while (next.length < 2) next.push(blank());
         live = next;
-        desk = { tempoRange: message.tempoRange, quantize: message.quantize, master: message.master, sync: message.sync, fx: message.fx, crossfader: message.crossfader, loadLock: message.loadLock, autoGain: message.autoGain, limitDb: message.limitDb };
+        desk = { tempoRange: message.tempoRange, quantize: message.quantize, master: message.master, sync: message.sync, colorFx: message.colorFx, fx: message.fx, crossfader: message.crossfader, loadLock: message.loadLock, autoGain: message.autoGain, limitDb: message.limitDb };
         strip.settle(now);
       },
       (open) => {
@@ -265,6 +266,7 @@
     onload={(deck, row) => void assign(deck, row)}
     onconnection={(up) => (hostDown = !up)}
   />
+  <EffectList knobs={desk.colorFx} />
   {#if menu}
     <ContextMenu items={menu.items} x={menu.x} y={menu.y} onclose={() => (menu = null)} />
   {/if}

@@ -357,6 +357,11 @@ What it does is in [direction.md](direction.md#effect).
 - [x] The BEAT FX section tried in the app on a plugged-in FLX4, with ON/OFF, its light, and the arrows also tried with the switch on 2
 - [ ] Pieter listens to it with his own tracks: how fast the repeats fall, how much bass goes, and the range of the depth knob
 - [ ] FX SELECT, once there is a second effect
+- [x] Noise on the CFX knobs, next to the filter ([direction.md](direction.md#channel-knob))
+- [x] SMART CFX switches the CFX knobs on and off, and with shift opens a list on the screen to choose the effect
+- [x] `effects.noise_db` sets how loud the noise is, 10 dB under a track by default
+- [x] SMART CFX, with and without shift, its light, and the list tried on the FLX4
+- [x] Pieter listens to the noise with his own tracks: its level, and the gentler fade around 12 o'clock
 
 ## 24. rekordbox USB sticks
 

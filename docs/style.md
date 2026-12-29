@@ -53,6 +53,15 @@ A box is a fact. A key is something to press. [design/settings-strip.html](../de
 - A value that can be stepped is a box between its keys, 2 px apart, smaller steps nearer the box. Groups sit 28 px apart, 14 px in a narrow window.
 - What is selected has a 2 px white outline: a mark on the wave, and the box that opened the strip. A box that can be opened shows a 1 px outline on hover.
 
+## The effect list
+
+The list of effects for the CFX knobs, opened from the controller. It is drawn by `ui/src/lib/EffectList.svelte`.
+
+- It is in the middle of the window, 280 px wide, on the window's ground with a 1 px divider around it. Nothing behind it is dimmed, and a click goes through it.
+- A small capital line at the top has `CFX` at the left and `On` or `Off` at the right.
+- Each effect is a row in the grey of a key, its name at 20 px so it can be read from the decks. The chosen one has the grey of a key that is on, and its 3 px bar stands at the left, because the rows are under each other.
+- It goes two seconds after the last press, in 150 ms.
+
 ## Settings strip
 
 What it is for is in [direction.md](direction.md#settings-strip). It is drawn by `ui/src/lib/SettingsStrip.svelte`.

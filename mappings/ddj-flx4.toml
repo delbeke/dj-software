@@ -12,13 +12,15 @@
 # channel = 1
 # number = 11
 # deck = 1             # omit for the crossfader, master-cue, cue-mix, browse,
-#                      # browse-press, fx, fx-depth, and fx-beats
+#                      # browse-press, color-fx, color-fx-list, fx,
+#                      # fx-depth, and fx-beats
 # action = "play"      # play, cue, start-on-next-cue, headphone-cue,
 #                      # master-cue, sync, master, loop-in, loop-out, loop-exit, tempo, crossfader, level,
 #                      # jog-touch, jog-ticks, shift, hot-cue, hot-cue-clear,
 #                      # eq, trim, filter, cue-mix, beat-loop, beat-loop-exit,
 #                      # loop-roll, beat-jump, loop-halve, loop-double,
-#                      # browse, browse-press, load, pad-mode, fx,
+#                      # browse, browse-press, load, pad-mode, color-fx,
+#                      # color-fx-list, fx,
 #                      # fx-depth, fx-beats, fx-target
 # sign = -1            # fx-beats: places to go, back negative
 # edge = "press"       # press, release, or change
@@ -432,7 +434,8 @@ band = "low"
 
 # CFX, the filter knob under the EQ. Both are on channel 7: the left deck is
 # CC 23 and 55, the right deck CC 24 and 56. Left of 12 o'clock is a low-pass,
-# right is a high-pass, and 12 o'clock is off.
+# right is a high-pass, and 12 o'clock is off. That is the filter. The knob
+# can also play noise.
 [[input]]
 message = "cc"
 channel = 7
@@ -448,6 +451,22 @@ number = 24
 fine = 56
 deck = 2
 action = "filter"
+
+# SMART CFX, channel 7. Switches both CFX knobs on and off. With shift it sends
+# note 8, which opens the list of effects on the screen, and goes to the next one
+# while the list is open. The numbers are from Pioneer's MIDI list, and tried on
+# the unit.
+[[input]]
+message = "note"
+channel = 7
+number = 0
+action = "color-fx"
+
+[[input]]
+message = "note"
+channel = 7
+number = 8
+action = "color-fx-list"
 
 # Shift and CUE. The deck starts from its main cue when the master plays
 # through its next cue. Again before that, and it no longer waits. Nothing on a
@@ -1477,7 +1496,7 @@ action = "fx-depth"
 # channel = 1
 # number = 11
 # deck = 1
-# show = "play"   # play, cue, sync, headphone-cue, master-cue, fx,
+# show = "play"   # play, cue, sync, headphone-cue, master-cue, fx, color-fx,
 #                 # level, hot-cue (with slot),
 #                 # beat-loop (with beats), pad-mode (with mode)
 #
@@ -2123,6 +2142,12 @@ channel = 2
 number = 2
 deck = 2
 show = "level"
+
+# SMART CFX, lit while the CFX knobs are switched on.
+[[light]]
+channel = 7
+number = 0
+show = "color-fx"
 
 # BEAT FX ON/OFF, lit while the effect is on. One light, sent on both channels
 # the button uses.

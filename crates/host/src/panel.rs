@@ -2,12 +2,14 @@
 //! the screen.
 //!
 //! The callback publishes one [`Snapshot`] after each buffer. The rest does
-//! not reach the engine: where the tempo faders point, the pad modes, the
-//! browse knob, its press, and the load buttons. The last three count up here,
-//! and the screen moves its list, switches what the knob steps through, or
-//! loads its row when a count moves.
+//! not reach the engine: where the tempo faders point, the pad modes, the list
+//! of effects, the browse knob, its press, and the load buttons. The last three
+//! count up here, and the screen moves its list, switches what the knob steps
+//! through, or loads its row when a count moves.
 
 use std::sync::atomic::{AtomicI64, AtomicU64, AtomicU8, Ordering};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use dj_engine::{Engine, EqBand, SyncMode};
 
@@ -21,6 +23,8 @@ pub struct Panel {
     /// Half the travel of the tempo faders. The map sets it and the screen
     /// changes it.
     tempo_range: AtomicU64,
+    /// When the button of the effect list was last pressed.
+    listed: Mutex<Option<Instant>>,
     browse: AtomicI64,
     browse_presses: AtomicU64,
     loads: [AtomicU64; DECKS],
@@ -29,6 +33,9 @@ pub struct Panel {
 }
 
 const NO_MODE: u8 = u8::MAX;
+
+/// How long the list of effects stays open after the last press.
+const LIST_OPEN: Duration = Duration::from_secs(2);
 
 fn float(value: f64) -> AtomicU64 {
     AtomicU64::new(value.to_bits())
@@ -45,6 +52,7 @@ impl Panel {
             shot: Latest::new(Snapshot::before(engine)),
             tempo_fader: std::array::from_fn(|_| float(f64::NAN)),
             tempo_range: float(0.08),
+            listed: Mutex::new(None),
             browse: AtomicI64::new(0),
             browse_presses: AtomicU64::new(0),
             loads: std::array::from_fn(|_| AtomicU64::new(0)),
@@ -66,6 +74,22 @@ impl Panel {
     /// One value of one deck, or `missing` for a deck that is not there.
     fn deck<R>(&self, deck: u8, missing: R, look: impl FnOnce(&DeckShot) -> R) -> R {
         self.look(|shot| shot.deck(deck.into()).map(look)).unwrap_or(missing)
+    }
+
+    /// The button of the effect list was pressed. True when the list was open
+    /// already, so the press goes to the next effect. The first press only
+    /// opens it, to look without changing the sound. Not for the callback.
+    pub fn press_list(&self, now: Instant) -> bool {
+        let open = self.list_open(now);
+        if let Ok(mut listed) = self.listed.lock() {
+            *listed = Some(now);
+        }
+        open
+    }
+
+    pub fn list_open(&self, now: Instant) -> bool {
+        let listed = self.listed.lock().ok().and_then(|listed| *listed);
+        listed.is_some_and(|at| now.saturating_duration_since(at) < LIST_OPEN)
     }
 
     /// The browse knob turned. Clockwise is positive.
@@ -197,6 +221,10 @@ impl dj_controllers::State for Panel {
         self.look(|shot| shot.cue_mix)
     }
 
+    fn color_fx_on(&self) -> bool {
+        self.look(|shot| shot.color_fx_on)
+    }
+
     fn fx(&self) -> bool {
         self.look(|shot| shot.fx.on)
     }
@@ -236,7 +264,7 @@ impl dj_controllers::State for Panel {
 #[cfg(test)]
 mod tests {
     use dj_controllers::State;
-    use dj_engine::{Audio, BeatGrid, Command, CueSlot, FxTarget};
+    use dj_engine::{Audio, BeatGrid, ColorFx, Command, CueSlot, FxTarget};
     use dj_protocol::FxState;
 
     use super::*;
@@ -255,12 +283,30 @@ mod tests {
     }
 
     #[test]
+    fn the_effect_list_opens_first_and_then_steps_until_it_closes() {
+        let panel = Panel::new(&Engine::new(48_000));
+        let start = Instant::now();
+        let after = |millis| start + Duration::from_millis(millis);
+        assert!(!panel.list_open(start));
+        assert!(!panel.press_list(start), "the first press only opens it");
+        assert!(panel.press_list(after(1_500)));
+        assert!(panel.press_list(after(3_000)), "each press keeps it open");
+        assert!(panel.list_open(after(4_999)));
+        assert!(!panel.list_open(after(5_000)));
+        assert!(!panel.press_list(after(6_000)));
+    }
+
+    #[test]
     fn the_effect_is_published() {
         let panel = Panel::new(&Engine::new(48_000));
         let mut engine = Engine::new(48_000);
         panel.publish(Snapshot::of(&engine));
         assert!(!panel.fx());
+        assert!(panel.color_fx_on());
+        assert_eq!(panel.look(|shot| shot.color_fx), ColorFx::Filter);
         for command in [
+            Command::SetColorFx(ColorFx::Noise),
+            Command::SetColorFxOn(false),
             Command::SetFx(true),
             Command::SetFxDepth(0.25),
             Command::StepFxBeats(-1),
@@ -270,6 +316,8 @@ mod tests {
         }
         panel.publish(Snapshot::of(&engine));
         assert!(panel.fx());
+        assert!(!panel.color_fx_on());
+        assert_eq!(panel.look(|shot| shot.color_fx), ColorFx::Noise);
         assert_eq!(
             panel.look(|shot| shot.fx),
             FxState {

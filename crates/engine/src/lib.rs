@@ -11,7 +11,9 @@ mod eq;
 mod grid;
 mod keylock;
 mod limiter;
+mod noise;
 mod sinc;
+mod sweep;
 mod sync;
 
 pub use audio::{Audio, CHUNK_FRAMES};
@@ -20,8 +22,8 @@ pub use decode::{decode, decode_streaming, DecodeError};
 // What a caller hands the engine and reads back. The types are messages, so
 // they live in `protocol`, where a block that only sends them finds them too.
 pub use dj_protocol::{
-    crossover, BeatGrid, Command, CueSlot, Division, EqBand, FxTarget, Pad, Quantize, SyncMode,
-    HOT_CUES, MEMORY_CUES,
+    crossover, BeatGrid, ColorFx, Command, CueSlot, Division, EqBand, FxTarget, Pad, Quantize,
+    SyncMode, HOT_CUES, MEMORY_CUES,
 };
 pub use echo::FX_BEATS;
 pub use engine::Engine;

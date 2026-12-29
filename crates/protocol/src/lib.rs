@@ -9,7 +9,7 @@ pub mod crossover;
 mod grid;
 
 pub use command::{
-    Command, CueSlot, EqBand, FxTarget, Pad, SyncMode, HOT_CUES, MEMORY_CUES,
+    ColorFx, Command, CueSlot, EqBand, FxTarget, Pad, SyncMode, HOT_CUES, MEMORY_CUES,
 };
 pub use grid::{BeatGrid, Division, Quantize};
 
@@ -139,11 +139,22 @@ pub struct LiveState {
     pub sync: SyncMode,
     pub tempo_range: f64,
     pub quantize: Quantize,
+    pub color_fx: ColorFxState,
     pub fx: FxState,
     pub crossfader: bool,
     pub load_lock: bool,
     pub auto_gain: bool,
     pub limit_db: f64,
+}
+
+/// The effect on the filter knobs. `list` is whether the list to choose from is
+/// open, which the controller does and the screen shows.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ColorFxState {
+    pub on: bool,
+    pub effect: ColorFx,
+    pub list: bool,
 }
 
 /// The effect, Low Cut Echo. `depth` is 0 for the original alone and 1 for the
