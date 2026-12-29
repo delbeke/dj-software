@@ -101,8 +101,10 @@ On 2026-12-29, with 119 tracks and 1783 cuts, F within one bar:
 | The levels the catalogue already has | 0.69 | 0.72 |
 | With the sound of each beat | 0.71 | 0.73 |
 | With its notes as well | 0.70 | 0.73 |
+| Block matching on bars, not trained | 0.67 | |
 
-- The sound and the notes add almost nothing, so measuring them for a whole library is not worth it. A model like this stays far from the 0.85 we wanted before building it in.
+- The sound and the notes add almost nothing, so measuring them for a whole library is not worth it. Two people who mark the same song agree for about 0.77 ([10-phrases](../docs/research/10-phrases.md)), so 0.7 is closer to the limit than it looks.
+- Block matching compares every bar with every other and cuts where they stop being alike. It learned nothing from rekordbox and comes close to the models that did.
 - Whether the track is at full energy (a chorus) is right 82% of the time, against 52% for always the same answer.
 - It finds 23% of the time rekordbox calls down or bridge.
 - A plain rule looks more useful for a breakdown, but nobody has checked it by ear yet: the kick and the bass are gone for two bars or more. It finds 274 places in 93 tracks. 41% of them start and 64% end on a cut of rekordbox, against 9% by chance. rekordbox calls most of that time "up", so its names cannot tell whether the rule is right. That takes listening: the places are in `experiments/results/breakdowns.txt`.

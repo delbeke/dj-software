@@ -18,6 +18,10 @@ the waveform (`bands`), those with the sound of each beat (`+sound`), and those
 with its notes as well (`+notes`). The last two need the audio, which is
 measured once and kept in experiments/data/phrases.
 
+`blocks` is not trained. It cuts where the bars stop being alike, after Marmoret,
+Cohen and Bimbot, "Barwise Music Structure Analysis with the Correlation
+Block-Matching Segmentation Algorithm" (2023).
+
 The last part is a rule and not a model: a breakdown is where the kick and the
 bass are gone. Nobody labelled those by ear, so its score is only how often a
 place starts or ends on a cut of rekordbox, next to what chance gives. The
@@ -233,9 +237,42 @@ def features(track: dict) -> dict:
             hits[round(cut)] = 1
     track = {key: value for key, value in track.items() if key != "levels"}
     sets = [np.array(bands).T, np.array(hearing).T, np.array(tones).T]
-    return track | {"sets": [part.astype(np.float32) for part in sets], "hits": hits, "kick": kick,
+    return track | {"sets": [part.astype(np.float32) for part in sets], "hits": hits, "kick": kick, "blocks": blocks(track, mel),
                     "bass": levels[:, 1] / max(np.percentile(levels[:, 1], 75), 1e-6),
                     "describe": np.c_[levels, groups].astype(np.float32), "notes": notes.astype(np.float32)}
+
+
+# ---- blocks, without training ----
+
+def blocks(track: dict, mel: np.ndarray, near: int = 7, regular: float = 0.05) -> np.ndarray:
+    """The cuts that leave phrases whose bars are alike. Only bars up to `near`
+    apart are compared, and `regular` is how much a length other than 8 bars costs."""
+    first = track["bar"]
+    count = (track["count"] - first) // 4
+    # The beats of a bar stay apart, so a pattern counts and not only its mean.
+    bars = mel[first:first + 4 * count].reshape(count, -1)
+    bars = bars / np.maximum(np.linalg.norm(bars, axis=1, keepdims=True), 1e-9)
+    apart = np.maximum(2 - 2 * bars @ bars.T, 0)
+    alike = np.exp(-apart / (2 * np.std(apart[~np.eye(count, dtype=bool)])))
+    distance = np.abs(np.subtract.outer(np.arange(count), np.arange(count)))
+    total = np.pad(np.where((distance > 0) & (distance <= near), alike, 0), ((1, 0), (1, 0))).cumsum(0).cumsum(1)
+    inside = lambda start, end: total[end, end] - total[start, end] - total[end, start] + total[start, start]
+    scale = max(inside(start, start + 8) / 8 for start in range(count - 7))
+    odd = np.array([0.0 if n == 8 else 0.25 if n % 4 == 0 else 0.5 if n % 2 == 0 else 1.0 for n in range(LONGEST // 4 + 1)])
+    best, back = np.full(count + 1, -np.inf), np.zeros(count + 1, int)
+    best[0] = 0
+    for end in range(1, count + 1):
+        start = np.arange(max(0, end - LONGEST // 4), end)
+        # The track can start or end in the middle of a phrase.
+        trust = np.where((start == 0) | (end == count), 0.3, 1.0)
+        value = best[start] + inside(start, end) / (end - start) - scale * regular * odd[end - start] * trust
+        back[end] = start[value.argmax()]
+        best[end] = value.max()
+    cuts, at = [], back[count]
+    while at > 0:
+        cuts.append(at)
+        at = back[at]
+    return np.array(cuts[::-1], float) * 4 + first
 
 
 # ---- cutting and naming ----
@@ -436,6 +473,7 @@ def main() -> None:
         print(line.format(label, *cells, spread, right))
 
     show("every 32 beats", [(track, np.arange(track["bar"] + 32, track["count"], 32.0), None) for track in tracks])
+    show("blocks", [(track, track["blocks"], None) for track in tracks])
     by_id = {track["id"]: track for track in tracks}
     with ProcessPoolExecutor(JOBS, initializer=start_worker, initargs=(tracks,)) as pool:
         jobs = [(used, number) for used in (3, 2, 1) for number in range(FOLDS)]
