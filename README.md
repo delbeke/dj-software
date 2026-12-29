@@ -35,7 +35,8 @@ It is free and open source, and still in development. You can mix with it today 
 - **Beat sync** with three modes. *On* keeps tempo and beats together, *semi* keeps only the tempo and leaves the beats where you put them, and *off* leaves both to you. A track you load or start adapts to the one that is playing, never the other way round.
 - **Key lock** changes the tempo without changing the pitch.
 - **Jog wheels** to scratch, nudge, and search through a track.
-- **EQ, filter, and headphone cue** on each channel.
+- **EQ, TRIM, and headphone cue** on each channel.
+- **Filter or noise** on the knob under the EQ. A list on the screen chooses which one, and SMART CFX switches the knobs on and off.
 - **Low Cut Echo**, an echo without the bass that follows the beat, on one channel or the whole mix.
 - **Auto gain** brings tracks to the same loudness, and a limiter keeps the mix from clipping.
 - **Start on next cue** lets a waiting deck start by itself when the playing track reaches its next cue.
@@ -43,7 +44,8 @@ It is free and open source, and still in development. You can mix with it today 
 
 ### Cues and loops
 
-- A main cue and eight hot cues per track, saved in your library.
+- A main cue and eight hot cues per track, saved in your library. Memory cues from a rekordbox stick are kept and shown too.
+- **Auto cue:** a track without a main cue waits on its first sound.
 - Loops from 1/4 beat to 32 beats, or set by hand. You can halve and double them while they play.
 - **Hot loops:** save a loop on a pad. It can also start by itself when the track gets there.
 - **Loop roll:** hold a pad to repeat a beat. When you let go, the track continues where it would have been.
@@ -52,28 +54,32 @@ It is free and open source, and still in development. You can mix with it today 
 
 ### Waveforms
 
-- An overview of the whole track beside a close-up around the playhead.
+- An overview of the whole track beside a close-up around the playhead, which you can zoom.
+- Both overviews share one time scale, so you can see how two tracks will fall together before you start the second one.
 - Colours that match the EQ: red is bass, amber is mids, blue is highs.
 - Beats, cues, and loops drawn on the waveform. If the beat grid is wrong, you can correct it on the spot.
 
 ### Library
 
 - Finds the tempo, beats, key, and loudness of your tracks.
-- Playlists in folders, and smart playlists that fill themselves by genre, key, tempo, and more.
+- Playlists in folders, and smart playlists that fill themselves by genre, key, tempo, and more. Pin the ones you need tonight, and step through them with the browse knob.
 - Search that forgives accents and word order: `celine` finds *Céline*, and `acdc` finds *AC/DC*.
 - Marks tracks you have played, and keeps a history of every session.
 - Recognises a track when you rename or move its file, so its cues and grid stay with it.
 - Imports playlists from a rekordbox USB stick, with their cues, loops, and beat grids.
-- Exports a playlist to a USB stick for CDJ and XDJ players, with cues, loops, beat grids, and waveforms. This has not been tried on a player yet.
+- Exports a playlist to a USB stick for CDJ and XDJ players, with cues, loops, beat grids, and waveforms. An exported stick opens in rekordbox, but has not been tried on a player yet.
 - Plays MP3, WAV, FLAC, OGG, and M4A (AAC).
 
 ## What to know before you try it
 
+- It has not been made safe for a live set yet. That is the [next block of work](docs/roadmap.md#25-ready-for-a-live-set).
+- A cue you set on the controller is saved when you load another track on that deck, or when you stop the host with Ctrl+C. A crash before that loses it.
+- Your library is one file, `dj-library.sqlite`, and nothing backs it up for you. Stop the host, then copy the file.
 - The DDJ-FLX4 is the only controller with a mapping. The sampler, keyboard, key shift, and pad FX modes on its pads do nothing yet.
 - It is developed and used on Windows. macOS and Linux are untested.
 - Automatic beat detection expects a steady tempo. A live drummer or a tempo change can throw it off.
 - You can't import from Traktor or Serato.
-- Recording and stems are not built.
+- Recording, stems, and the lighting feed are not built.
 
 The [roadmap](docs/roadmap.md) shows what is finished and what comes next.
 
@@ -91,9 +97,10 @@ If Windows refuses to run the script, start it with `powershell -ExecutionPolicy
 
 The first start takes a while, because everything is built on your computer. After that:
 
-1. Plug in the DDJ-FLX4, before or after the start. The sound moves to its main and headphone outputs. Without a controller, the sound goes to your default output, but there is no play button on the screen.
+1. Plug in the DDJ-FLX4, before or after the start. The sound moves to its main and headphone outputs. Without a controller, the sound goes to your default output, and a right-click on a deck opens a menu with play, cue, jump, and loop.
 2. Drag music files into the window to add them to your library.
 3. Pick a track with the browse knob, press LOAD, and play.
+4. When you are done, press Ctrl+C in the "DJ host" window, so your last cues are saved.
 
 Some settings are in [dj.toml](dj.toml), with an explanation beside each one. The crossfader is switched off in that file. You can turn it on in the row between the decks and the library, or set `crossfader = true` to start with it on.
 
