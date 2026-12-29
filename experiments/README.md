@@ -116,7 +116,7 @@ experiments/.venv/Scripts/python experiments/phrases_mark.py
 experiments/.venv/Scripts/python experiments/phrases_mark.py --score
 ```
 
-The first opens a page to mark where 20 tracks change, starting from the suggestions of block matching. Every change is saved in `phrase-labels.json` beside the catalogue, and the tracks stay the same once they are chosen. Four of them start empty, because a suggestion pulls the ear towards itself: those are the fair test. `--score` compares block matching and rekordbox with the marks of the tracks that are done, those four apart.
+The first opens a page to mark where 20 tracks change, starting from the suggestions of block matching. Every change is saved in `phrase-labels.json` beside the catalogue, and the tracks stay the same once they are chosen. Where rekordbox has the wrong beat as the first of a bar, B and Shift B move the bars with their marks, for this page only. Four of the tracks start empty, because a suggestion pulls the ear towards itself: those are the fair test. `--score` compares block matching and rekordbox with the marks of the tracks that are done, those four apart.
 
 ### What to keep in mind
 

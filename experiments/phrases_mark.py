@@ -94,14 +94,18 @@ class Labels:
         fresh.write_text(json.dumps({"tracks": self.tracks}, ensure_ascii=False, indent=1), encoding="utf-8")
         os.replace(fresh, self.path)
 
-    def change(self, id_: int, parts: list, done: bool) -> None:
+    def change(self, id_: int, parts: list, done: bool, bar: int | None = None) -> None:
         clean = [[int(beat), str(kind)] for beat, kind in parts]
         beats = [beat for beat, _ in clean]
         if not clean or beats[0] != 0 or beats != sorted(set(beats)) or any(kind not in KINDS for _, kind in clean):
             raise ValueError("these are not the parts of a track")
+        if bar not in (None, 0, 1, 2, 3):
+            raise ValueError("a bar has four beats")
         with self.lock:
             track = next(track for track in self.tracks if track["id"] == id_)
             track["parts"], track["done"] = clean, bool(done)
+            if bar is not None:
+                track["bar"] = int(bar)
             self.write()
 
 
@@ -149,7 +153,8 @@ def serve(labels: Labels, library: dict[int, dict], port: int, show: bool) -> No
             if what == "tracks":
                 known = [track for track in labels.tracks if track["id"] in library]
                 facts = ("beat", "first", "bar", "count", "slices")
-                return self.json([track | {key: library[track["id"]][key] for key in facts} for track in known])
+                # A bar line that was corrected on the page goes before the one of the catalogue.
+                return self.json([{key: library[track["id"]][key] for key in facts} | track for track in known])
             track = library.get(int(id_)) if id_.isdecimal() else None
             if track and what == "sound":
                 return self.answer(sound(track["file"]), "audio/wav")
@@ -164,7 +169,7 @@ def serve(labels: Labels, library: dict[int, dict], port: int, show: bool) -> No
                 return self.json("no", 403)
             try:
                 sent = json.loads(self.rfile.read(min(int(self.headers["Content-Length"]), 1_000_000)))
-                labels.change(sent["id"], sent["parts"], sent["done"])
+                labels.change(sent["id"], sent["parts"], sent["done"], sent.get("bar"))
             except (ValueError, KeyError, TypeError, StopIteration) as error:
                 return self.json(str(error), 400)
             except OSError as error:

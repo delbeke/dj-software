@@ -94,7 +94,7 @@ function save(which = track) {
   clearTimeout(timer);
   timer = setTimeout(send, 250);
 }
-const body = (item) => JSON.stringify({ id: item.id, parts: item.parts, done: item.done });
+const body = (item) => JSON.stringify({ id: item.id, parts: item.parts, bar: item.bar, done: item.done });
 async function send() {
   if (sending) return;
   sending = true;
@@ -122,17 +122,18 @@ addEventListener("beforeunload", (event) => { if (waiting.size || sending) { sen
 // ---- changing ----
 
 function change(work) {
-  const old = JSON.stringify(track.parts), index = track.parts.indexOf(chosen);
+  const old = JSON.stringify(track.parts), index = track.parts.indexOf(chosen), bar = track.bar;
   if (work() === false) return;
   track.parts.sort((a, b) => a[0] - b[0]);
-  if (JSON.stringify(track.parts) === old) return;
-  before.push([old, index]);
+  if (JSON.stringify(track.parts) === old && track.bar === bar) return;
+  before.push([old, index, bar]);
   save();
   refresh();
 }
 function undo() {
   if (!before.length) return;
-  const [parts, index] = before.pop();
+  const [parts, index, bar] = before.pop();
+  track.bar = bar;
   track.parts = JSON.parse(parts);
   chosen = track.parts[Math.max(0, index)] ?? track.parts[0];
   save();
@@ -150,6 +151,15 @@ function shift(beats) {
   const at = track.parts.indexOf(chosen), to = chosen[0] + beats;
   if (at < 1 || to <= track.parts[at - 1][0] || to >= endOf(chosen)) return;
   change(() => { chosen[0] = to; });
+}
+/** Rekordbox can have the wrong beat as the first of a bar. The marks were put on those bars, so they move along. */
+function moveBars(beats) {
+  const marks = track.parts.slice(1);
+  if (marks.some(([beat]) => beat + beats <= 0 || beat + beats >= track.count)) return;
+  change(() => {
+    track.bar = (track.bar + beats + 4) % 4;
+    for (const part of marks) part[0] += beats;
+  });
 }
 function drop() {
   const at = track.parts.indexOf(chosen);
@@ -260,6 +270,9 @@ key("edit", "beat-", "−1 beat", ",", () => shift(-1));
 key("edit", "beat+", "+1 beat", ".", () => shift(1));
 key("edit", "bar+", "+1 bar", "Shift .", () => shift(4));
 gap("edit");
+key("edit", "bars-", "Bars −1 beat", "Shift B", () => moveBars(-1));
+key("edit", "bars+", "Bars +1 beat", "B", () => moveBars(1));
+gap("edit");
 key("edit", "undo", "Undo", "Ctrl Z", undo);
 gap("edit");
 key("edit", "done", "Track done", "Enter", finish);
@@ -273,7 +286,7 @@ addEventListener("keydown", (event) => {
   // A key that has the focus still answers to Enter and Space, for whoever tabs to it.
   if (document.activeElement?.tagName === "BUTTON" && (event.key === " " || event.key === "Enter")) return;
   const digit = /^Digit([1-6])$/.exec(event.code) ?? /^Numpad([1-6])$/.exec(event.code);
-  const id = digit ? Object.keys(NAMES)[digit[1] - 1] : MOVES[event.code]?.[+event.shiftKey] ?? KEYS[event.key.length === 1 ? event.key.toLowerCase() : event.key];
+  const id = digit ? Object.keys(NAMES)[digit[1] - 1] : event.key.toLowerCase() === "b" ? (event.shiftKey ? "bars-" : "bars+") : MOVES[event.code]?.[+event.shiftKey] ?? KEYS[event.key.length === 1 ? event.key.toLowerCase() : event.key];
   if (!id || (event.repeat && (id === "done" || id === "play"))) return;
   event.preventDefault();
   if (!actions[id].disabled) actions[id].click();
