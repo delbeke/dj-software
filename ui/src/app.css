@@ -410,6 +410,30 @@ button.status-box.open,
   }
 }
 
+@container (max-width: 1508px) {
+  .strip [data-boxes="4"] .lock {
+    display: none;
+  }
+}
+
+@container (max-width: 1380px) {
+  .strip [data-boxes="4"] .xfader {
+    display: none;
+  }
+}
+
+@container (max-width: 1300px) {
+  .strip [data-boxes="4"] .keylock {
+    display: none;
+  }
+}
+
+@container (max-width: 1100px) {
+  .strip [data-boxes="4"] .master {
+    display: none;
+  }
+}
+
 /* Something to press. Neutral ground, because teal is a fact. */
 .key {
   display: flex;

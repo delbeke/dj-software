@@ -2,7 +2,8 @@
 //!
 //! A message arrives on the live socket, becomes a command for the callback,
 //! and, when it edits a track, is written to the catalogue once the edits
-//! pause. The callback never waits for either. A track that leaves a deck is
+//! pause. A cue set on the controller is seen on the deck, and written the same
+//! way. The callback never waits for either. A track that leaves a deck is
 //! written back first, so its cues are not lost.
 
 use std::path::PathBuf;
@@ -56,6 +57,8 @@ pub(crate) struct Desk {
     producer: Arc<Mutex<rtrb::Producer<Directed>>>,
     pub(crate) loaded: Mutex<[Option<OnDeck>; 2]>,
     waiting: Mutex<(Option<Instant>, Vec<Waiting>)>,
+    /// The cues each deck held at the last look, without its loop.
+    seen: Mutex<[Option<(i64, DeckCues)>; 2]>,
 }
 
 impl Desk {
@@ -70,6 +73,7 @@ impl Desk {
             producer,
             loaded: Mutex::new([None, None]),
             waiting: Mutex::new((None, Vec::new())),
+            seen: Mutex::new([None, None]),
         }
     }
 
@@ -180,6 +184,27 @@ impl Desk {
                 if self.holds(deck, track_id) {
                     self.send(deck, Command::ClearCue(mark));
                     self.later(Waiting::Cues(track_id, deck as usize));
+                }
+            }
+        }
+    }
+
+    /// Notice a cue that changed on a deck, whoever changed it, so it is
+    /// written once the edits pause. The loop is left out: while a deck plays
+    /// it is not final.
+    pub(crate) fn watch(&self) {
+        let Ok(mut seen) = self.seen.lock() else {
+            return;
+        };
+        for (deck, seen) in seen.iter_mut().enumerate() {
+            let now = self.stage.held(deck).map(|(track, mut cues)| {
+                cues.loop_region = None;
+                (track, cues)
+            });
+            let before = std::mem::replace(seen, now);
+            if let (Some((was, old)), Some((track, new))) = (before, now) {
+                if was == track && old != new {
+                    self.later(Waiting::Cues(track, deck));
                 }
             }
         }

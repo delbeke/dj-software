@@ -92,6 +92,10 @@ Stored with the track, in the database, not only in a side cache:
 
 A file cache for the heavy waveform is fine as an extra. The database is what gets backed up and what a filter runs against. Mixxx's split (beats and cues in SQLite, waveform blobs beside it) is the lesson; a cache keyed only by mtime is not enough on its own ([05-analysis](research/05-analysis.md)).
 
+The catalogue and `dj.toml` are in `DJ Library` in the music folder, wherever the app is started from. The host copies the catalogue into `backups` beside it: once a day, of which it keeps five, and before an upgrade changes the file, of which it keeps three. A copy is a complete catalogue. To go back to one, close the app, move `dj-library.sqlite` and the `-wal` and `-shm` files beside it away, and give the copy that name.
+
+A cue or a hot loop set on the controller is stored within a second, like an edit in the settings strip. The plain loop a deck is in is not final while it plays, so it is stored when another track takes the deck or the app closes.
+
 ### rekordbox USB sticks
 
 A stick that rekordbox prepared for CDJs is a source to copy from. An import only reads it, and nothing in the library points at it, so it can be pulled out afterwards.
@@ -140,7 +144,9 @@ Defaults aimed at a booth with a DDJ-FLX4:
 - Windows can open the card so that it takes the sound and plays none of it. The app compares what it sends with the level at the card. After two seconds of missing sound it opens the card again, which is a short gap, and says so in the host window. It stops after three tries that do not help.
 - Tempo fader follows Pioneer: up is slower
 - Control API on localhost only; show stream off until asked
-- Analysis yields while a deck is playing, and a loaded track is analysed before the batch queue
+- Analysis yields while a deck is playing, and a loaded track is analysed before the batch queue. The batch stops between two tracks, and goes on when both decks stand still
+- The computer and its screen stay on while a deck plays
+- Closing the app while a deck plays asks first
 
 ## Settings strip
 

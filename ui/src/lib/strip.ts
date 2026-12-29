@@ -100,6 +100,21 @@ export function limiterBox(quiet: number): LimiterBox {
   return quiet < LIMIT_HOLD_MS + LIMIT_CALM_MS + LIMIT_FADE_MS ? "leaving" : null;
 }
 
+/** The sound needs this share of its time. Little is left for a busy moment. */
+export const LOAD_HIGH = 0.7;
+const LOAD_HOLD_MS = 2_000;
+const LATE_HOLD_MS = 10_000;
+
+export type SoundBox = "alarm" | "warn" | null;
+
+/** The sound's box: red for ten seconds after a buffer came too late, orange
+ * while the load is high and two seconds more, and nothing while all is well.
+ * Both are the ms since it last happened. */
+export function soundBox(late: number, high: number): SoundBox {
+  if (late < LATE_HOLD_MS) return "alarm";
+  return high < LOAD_HOLD_MS ? "warn" : null;
+}
+
 /** The fader is too far from the deck's tempo for soft takeover to catch. */
 export function outOfLine(tempo: number, fader: number, range: number): boolean {
   return range > 0 && Math.abs(fader - (tempo - 1) / range) / 2 > CATCH;

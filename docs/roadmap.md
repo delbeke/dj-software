@@ -10,7 +10,6 @@ A block keeps its number, because other files refer to it. This list says what c
 
 Open, in this order:
 
-- [ ] 25: Ready for a live set
 - [ ] 16: Loading and analysis that keep up with a real library
 - [ ] 17: The rest of the controller
 - [ ] 18: Config file
@@ -24,6 +23,7 @@ Built, with a check or a small addition left:
 - [ ] 21: Key-lock stretcher
 - [ ] 23: Effects
 - [ ] 24: rekordbox USB sticks
+- [ ] 25: Ready for a live set
 
 Finished:
 
@@ -407,14 +407,16 @@ How an import behaves is in [direction.md](direction.md#rekordbox-usb-sticks). A
 
 What can stop the music or lose work in front of a room.
 
-- [ ] The audio thread runs above the others. cpal 0.15.3 asks for it with a thread id where Windows wants a handle, and drops the error, so the thread stays at normal priority. Measured: 0, where time critical is 15
-- [ ] Batch analysis yields to a playing deck, and its thread runs below the others
-- [ ] A cue or a hot loop set on the controller is stored soon after it is set. Today it waits until another track takes the deck or the host stops, so a crash or a flat battery loses it. An edit in the settings strip is already stored after 0.3 s
-- [ ] Closing the host's window stores the cues and the catalogue, as Ctrl+C does. Not tried yet: Windows may end the program before it has written them
-- [ ] Count the buffers that came too late, and show it while the set runs. The host only counts the errors the card reports, and prints them when it stops
-- [ ] Copy the catalogue before an upgrade changes it, and keep a few dated copies
-- [ ] The screen stays on while a deck plays
-- [ ] A release build that starts with one click, without Vite and without consoles. The catalogue and `dj.toml` then need a fixed folder, because today they are in the folder the host starts from
+- [x] The audio thread runs above the others. cpal 0.15.3 asks for it with a thread id where Windows wants a handle, and drops the error, so the thread stayed at normal priority. The callback now asks for it itself. Measured: 15, time critical
+- [x] Batch analysis yields to a playing deck, and its thread runs below the others
+- [x] A cue or a hot loop on a deck is stored 0.3 s after the last change, whatever set it
+- [ ] Try that on the FLX4: set a hot cue, end the host in Task Manager, and find the cue back
+- [x] Closing the host's window stores the cues and the catalogue, as Ctrl+C does
+- [x] Count the buffers that came too late, and show it while the set runs. The settings strip warns before that, when making the sound takes 70% of the time there is for it
+- [x] Copy the catalogue before an upgrade changes it, and keep a few dated copies
+- [x] The screen stays on while a deck plays
+- [x] A release build that starts with one click, without Vite and without consoles: `scripts/build-app.ps1` makes `app/DJ.exe`. The catalogue and `dj.toml` are in `DJ Library` in the music folder
+- [ ] Play a whole set with that build and the FLX4, and look at the late buffers after it
 
 ## Later
 

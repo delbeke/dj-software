@@ -1,4 +1,6 @@
-# Settings read when the host starts. A key left out keeps its default, and
+# Settings read when the host starts. They are in "DJ Library" in your music
+# folder. The dj.toml in the source code is only copied there the first time.
+# A key left out keeps its default, and
 # every value below is the default unless its comment says otherwise.
 
 [library]

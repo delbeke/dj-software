@@ -1,5 +1,5 @@
 //! Open the catalogue, scan a music folder, and print what is in it.
-//! The default database is `dj-library.sqlite` in the working directory.
+//! The default database is in the folder of [`crate::home`].
 //!
 //! The grid and the cues are copied here. Measuring a file is the analysis
 //! queue: this module does not decode.
@@ -14,11 +14,12 @@ pub use crate::analysis::analyse;
 use crate::snapshot::DeckCues;
 use crate::HostError;
 
-/// Open the catalogue, and say so first when opening it will upgrade an
-/// older file. Moving the waveform pictures to their own table rewrites most
-/// of the file, so on a large library that step takes minutes and needs free
-/// space beside the file.
+/// Open the catalogue. When that will upgrade an older file, say so and copy
+/// the file first. Moving the waveform pictures to their own table rewrites
+/// most of the file, so on a large library that step takes minutes and needs
+/// free space beside the file.
 pub fn open_catalogue(db: &Path) -> Result<Library, HostError> {
+    crate::home::bring_catalogue(db).map_err(HostError::Library)?;
     if let Ok(Some(version)) = Library::stored_version(db) {
         if version < dj_library::SCHEMA_VERSION {
             println!(
@@ -32,6 +33,11 @@ pub fn open_catalogue(db: &Path) -> Result<Library, HostError> {
                      takes a few minutes and needs about {} MB of free disk space.",
                     size.saturating_mul(2) / 1_000_000
                 );
+            }
+            match crate::backup::before_upgrade(db, version) {
+                Ok(copy) => println!("A copy from before the upgrade is {}.", copy.display()),
+                // Each step of an upgrade is whole or undone, so go on.
+                Err(err) => eprintln!("No copy was made before the upgrade: {err}"),
             }
         }
     }
@@ -326,7 +332,7 @@ fn sync_pad(
 }
 
 pub fn database_path(flag: Option<PathBuf>) -> PathBuf {
-    flag.unwrap_or_else(|| PathBuf::from("dj-library.sqlite"))
+    flag.unwrap_or_else(|| crate::home::file(crate::home::CATALOGUE))
 }
 
 fn library_error(err: dj_library::Error) -> HostError {

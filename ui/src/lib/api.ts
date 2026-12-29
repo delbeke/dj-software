@@ -62,6 +62,11 @@ export type LoadedTrack = {
 
 export const host = "http://127.0.0.1:47321";
 
+/** In the app the window starts the host itself, and only the log can say why it is not there. */
+export const HOST_DOWN = import.meta.env?.PROD
+  ? "The player is not running yet. If this stays, start the app again. The reason is in dj-host.log, in DJ Library in your music folder."
+  : "The host is not running. Start it with dj-host screen.";
+
 export type CatalogueQuery = {
   text: string;
   key: string;
@@ -230,6 +235,8 @@ export type AnalysisLive = {
   title: string;
   /** Null until enough tracks are timed. */
   leftSeconds: number | null;
+  /** The rest waits until no deck plays. */
+  held?: boolean;
 };
 
 export type LiveMessage = {
@@ -265,10 +272,14 @@ export type LiveMessage = {
   autoGain?: boolean;
   /** How many dB the limiter takes off the main output. */
   limitDb?: number;
+  /** Buffers that reached the sound card too late, since the host started. */
+  late?: number;
+  /** The share of its time the sound needs to be made, 1 for all of it. */
+  load?: number;
 };
 
 /** The part of the feed that is about both decks. */
-export type DeskState = Pick<LiveMessage, "tempoRange" | "quantize" | "master" | "sync" | "colorFx" | "fx" | "crossfader" | "loadLock" | "autoGain" | "limitDb">;
+export type DeskState = Pick<LiveMessage, "tempoRange" | "quantize" | "master" | "sync" | "colorFx" | "fx" | "crossfader" | "loadLock" | "autoGain" | "limitDb" | "late" | "load">;
 
 /** What the CFX knobs play, in the order the controller steps through. */
 export const COLOR_EFFECTS = [

@@ -28,7 +28,7 @@
   const snap = $derived(strip.quantize);
   const step = $derived(snap ? DIVISIONS.findIndex((width) => Math.abs(width - snap.division) < 1e-9) : 0);
   /** Boxes at the right end of General. Keys make room for them in a narrow window. */
-  const warnings = $derived(Number(strip.outOfLine[0]) + Number(strip.outOfLine[1]) + Number(strip.limiter != null));
+  const warnings = $derived(Number(strip.outOfLine[0]) + Number(strip.outOfLine[1]) + Number(strip.limiter != null) + Number(strip.sound != null));
   const ms = $derived(deck ? deck.rate / 1000 : 0);
   const beat = $derived(deck?.grid ? beatFrames(deck.grid, deck.rate) : 0);
 
@@ -139,7 +139,7 @@
           <Key text="Deck {number + 1}" small="Key lock" {on} off={!strip.deck(number)} press={() => strip.setKeyLock(number, !on)} />
         {/each}
       </div>
-      <div class="set">
+      <div class="set master">
         {#each [0, 1] as number (number)}
           <Key text="Deck {number + 1}" small="Master" on={strip.master === number} off={!strip.deck(number)} press={() => strip.setMaster(number)} />
         {/each}
@@ -173,6 +173,19 @@
         </div>
       </div>
       <div class="set end">
+        {#if strip.sound}
+          {@const late = strip.sound === "alarm"}
+          <StatusBox
+            label="Sound"
+            value={String(late ? strip.late : strip.load)}
+            state={strip.sound}
+            note={late ? "Late" : "% load"}
+            title={late
+              ? "The computer was too busy and the sound had a gap. Close other programs. The number is how often since the start"
+              : "The sound needs most of the time there is for it. Close other programs before it gets gaps"}
+            width={96}
+          />
+        {/if}
         {#if strip.limiter}
           {@const db = strip.limitDb.toFixed(1)}
           {@const warn = strip.limiter === "warn"}

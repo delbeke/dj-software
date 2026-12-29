@@ -20,7 +20,7 @@ rusqlite = { version = "0.32", features = ["bundled", "functions"] }
 deunicode = "1"
 blake3 = "1"
 symphonia = { version = "0.5", default-features = false, features = ["wav", "mp3", "flac", "pcm", "ogg", "vorbis", "isomp4", "aac"] }
-windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem", "Win32_System_Diagnostics_Debug"] }
+windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_Diagnostics_Debug", "Win32_System_Power", "Win32_System_Threading"] }
 # The same version as cpal, which already builds it.
 windows = { version = "0.54", features = ["Win32_Foundation", "Win32_Devices_FunctionDiscovery", "Win32_Media_Audio", "Win32_Media_Audio_Endpoints", "Win32_Media_KernelStreaming", "Win32_Media_Multimedia", "Win32_Security", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Variant", "Win32_UI_Shell_PropertiesSystem"] }
 rekordcrate = { version = "0.4", default-features = false }

@@ -50,8 +50,6 @@ use serde::Deserialize;
 
 use crate::HostError;
 
-pub const DEFAULT_PATH: &str = "dj.toml";
-
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
@@ -76,10 +74,9 @@ impl LibraryConfig {
     /// The folder a stick's audio is copied into. `None` when the config
     /// names none and there is no home folder to find the music folder in.
     pub fn imports_folder(&self) -> Option<PathBuf> {
-        self.imports.clone().or_else(|| {
-            let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"))?;
-            Some(Path::new(&home).join("Music").join("DJ Imports"))
-        })
+        self.imports
+            .clone()
+            .or_else(|| Some(crate::home::music()?.join("DJ Imports")))
     }
 }
 
@@ -222,6 +219,7 @@ impl Config {
 
     /// The file at `path`, or the defaults when there is no file there.
     pub fn load(path: &Path) -> Result<Self, HostError> {
+        crate::home::bring_settings(path);
         match std::fs::read_to_string(path) {
             Ok(text) => Self::parse(&text),
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
@@ -231,7 +229,7 @@ impl Config {
 }
 
 pub fn config_path(flag: Option<PathBuf>) -> PathBuf {
-    flag.unwrap_or_else(|| PathBuf::from(DEFAULT_PATH))
+    flag.unwrap_or_else(|| crate::home::file(crate::home::SETTINGS))
 }
 
 #[cfg(test)]

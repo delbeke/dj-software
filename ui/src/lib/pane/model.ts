@@ -525,6 +525,13 @@ export function timeLeft(seconds: number): string {
 /** The line under the list while the analyser works, and null when it does not. */
 export function analysisLine(run: AnalysisLive | null): { count: string; title: string; rest: string } | null {
   if (!run || run.done >= run.total) return null;
+  if (run.held) {
+    return {
+      count: "Analysis waits while a deck plays",
+      title: "",
+      rest: [`${run.total - run.done} left`, run.failed ? `${run.failed} failed` : ""].filter(Boolean).join(" · "),
+    };
+  }
   const rest = [
     run.leftSeconds == null ? "" : timeLeft(run.leftSeconds),
     run.failed ? `${run.failed} failed` : "",

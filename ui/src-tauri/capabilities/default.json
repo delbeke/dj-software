@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "The window shows the screen. It can open the system file picker, and the chosen paths go to the host.",
+  "description": "The window shows the screen. It can open the system file picker, and the chosen paths go to the host. It asks before it closes while a deck plays.",
   "windows": ["main"],
-  "permissions": ["core:default", "dialog:allow-open", "dialog:allow-save"]
+  "permissions": ["core:default", "core:window:allow-destroy", "dialog:allow-message", "dialog:allow-open", "dialog:allow-save"]
 }

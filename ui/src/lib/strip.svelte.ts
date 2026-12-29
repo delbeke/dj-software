@@ -4,7 +4,7 @@
 
 import type { Control, CueMark, DeckLive, Effect, DeskState, LoadedTrack, Snap } from "./api";
 import {
-  beatFrames, GLIDE_BARS, LIMIT_DB, limiterBox, MAX_BPM, MIN_BPM, moved, outOfLine, sameMark, settled, tappedBpm, type Grid, type LimiterBox, type MarkId,
+  beatFrames, GLIDE_BARS, LIMIT_DB, limiterBox, LOAD_HIGH, MAX_BPM, MIN_BPM, moved, outOfLine, sameMark, settled, soundBox, tappedBpm, type Grid, type LimiterBox, type MarkId, type SoundBox,
 } from "./strip.ts";
 
 export type Subject =
@@ -58,6 +58,11 @@ export class Strip {
   outOfLine = $state<[boolean, boolean]>([false, false]);
   limiter = $state<LimiterBox>(null);
   private limitedAt = -Infinity;
+  sound = $state<SoundBox>(null);
+  /** The host's count at the last message, null before the first. */
+  private lateSeen: number | null = null;
+  private lateAt = -Infinity;
+  private highAt = -Infinity;
   private undoable = $state.raw<Before[]>([]);
   private sent = $state.raw<Sent[]>([]);
   /** Quantize as last asked for. A second press builds on it, not on the deck's older answer. */
@@ -143,6 +148,16 @@ export class Strip {
     return this.state().limitDb ?? 0;
   }
 
+  /** Buffers that came too late since the host started. */
+  get late(): number {
+    return this.state().late ?? 0;
+  }
+
+  /** The share of its time the sound needs, in percent. */
+  get load(): number {
+    return Math.round((this.state().load ?? 0) * 100);
+  }
+
   get quantize(): Snap | null {
     return this.asked?.snap ?? this.state().quantize ?? null;
   }
@@ -192,6 +207,11 @@ export class Strip {
     }
     if (this.limitDb >= LIMIT_DB) this.limitedAt = now;
     this.limiter = limiterBox(now - this.limitedAt);
+    // What the host counted before this page looked is not news.
+    if (this.lateSeen != null && this.late > this.lateSeen) this.lateAt = now;
+    this.lateSeen = this.late;
+    if ((this.state().load ?? 0) >= LOAD_HIGH) this.highAt = now;
+    this.sound = soundBox(now - this.lateAt, now - this.highAt);
     const subject = this.subject;
     if ("deck" in subject && this.deck(subject.deck)?.track !== this.openedFor) this.close();
     for (const index of [0, 1]) {
