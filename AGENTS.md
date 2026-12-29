@@ -8,6 +8,8 @@ Pieter is the only developer. Read [docs/direction.md](docs/direction.md), [docs
 
 [scripts/build-app.ps1](scripts/build-app.ps1) makes the release app, `app/DJ.exe`, which starts `dj-host.exe screen --app` beside it without a console and stops it over `POST /api/quit` when the window closes. Only a host started with `--app` accepts that call.
 
+[scripts/build-installer.ps1](scripts/build-installer.ps1) makes the installer that other people download. For a new version, change the number in `ui/src-tauri/tauri.conf.json`, `ui/src-tauri/Cargo.toml`, `ui/package.json`, and the workspace `Cargo.toml`. Once that is on `master`, a tag such as `v0.1.0` makes GitHub test, build, and put the installer in a draft release. Pieter pushes the tag and publishes the draft. The workflows are in `.github/workflows`, and both name the Rust version to use.
+
 The catalogue and `dj.toml` that are in use are in `DJ Library` in the music folder, not in the repository. To try something without touching them, pass `--db` and `--config`, or set `USERPROFILE` to a scratch folder for that one process.
 
 The script starts Vite from `ui/` and launches Tauri with an empty `beforeDevCommand`. The command in `ui/src-tauri/tauri.conf.json` runs in `ui/src-tauri`, so it does not keep the dev server up and the window waits with a blank page.

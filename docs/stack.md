@@ -169,7 +169,7 @@ vendor/        Local reference clones, gitignored
 - Rust stable, `cargo fmt`, `cargo clippy`, `cargo test`, `cargo deny`
 - Node LTS with pnpm for the UI
 - Python with `uv` for `experiments/` only
-- CI on Windows first, then macOS and Linux
+- CI on GitHub: tests on Windows for every pull request, and an installer for a version tag. macOS and Linux later
 
 ## Open
 

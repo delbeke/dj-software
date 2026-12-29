@@ -2,7 +2,11 @@
 
 A DJ player for two decks, made to be played from a controller. Your hands stay on the hardware. The screen shows what the hardware can't: the waveforms, the beats, your cues, and your music library.
 
-It is free and open source, and still in development. You can mix with it today on a **Pioneer DDJ-FLX4** and Windows, but there is no installer yet, so you have to [build it yourself](#try-it).
+![Two decks with their waveforms, tempo, key, and time left. Below them the settings and the music library.](docs/images/screen.png)
+
+It is free and open source, and still in development. You can mix with it today on a **Pioneer DDJ-FLX4** and Windows.
+
+**[Download it for Windows](https://github.com/delbeke/dj-software/releases)** and read [how to start](#get-started).
 
 ## The idea
 
@@ -11,22 +15,6 @@ It is free and open source, and still in development. You can mix with it today 
 **You see a problem before you hear it.** Tempo, key, and time left are coloured boxes. Teal is a plain fact, green fits the other deck, orange needs attention, and red is wrong or about to be. You can read them from the corner of your eye.
 
 **The lights should know the music.** The long-term goal is to tell lighting and visuals which track is playing and exactly where in the bar it is, so a show can follow the DJ. This part is not built yet.
-
-```text
-┌──────────┬────────────────────────────────────────────┐
-│ title    │                                            │
-│ bpm  key │              waveform, deck 1              │
-│ time     │                                            │
-├──────────┼────────────────────────────────────────────┤
-│ title    │                                            │
-│ bpm  key │              waveform, deck 2              │
-│ time     │                                            │
-├──────────┴────────────────────────────────────────────┤
-│  settings for the beat grid, cues, and tempo          │
-├───────────────────────────────────────────────────────┤
-│  your library: playlists, search, history             │
-└───────────────────────────────────────────────────────┘
-```
 
 ## What it can do
 
@@ -82,34 +70,18 @@ It is free and open source, and still in development. You can mix with it today 
 
 The [roadmap](docs/roadmap.md) shows what is finished and what comes next.
 
-## Try it
+## Get started
 
-You need Windows, [Git](https://git-scm.com/), [Rust](https://rustup.rs/) with the Microsoft C++ Build Tools it asks for, and [Node.js](https://nodejs.org/). Then run this in PowerShell:
+You need Windows 10 or 11. The DDJ-FLX4 is optional: without a controller you can look around and play a track, but not really mix.
 
-```powershell
-git clone https://github.com/delbeke/dj-software.git
-cd dj-software
-.\scripts\start-app.ps1
-```
+1. Open the [downloads page](https://github.com/delbeke/dj-software/releases). Under **Assets** of the newest version, click the file that ends in `setup.exe`.
+2. Open the file. Windows may say "Windows protected your PC", because the installer is not signed yet. Click **More info**, then **Run anyway**.
+3. Start **DJ** from the Start menu.
+4. Plug in the DDJ-FLX4, before or after the start. The sound moves to its main and headphone outputs. Without a controller, the sound goes to your default output, and a right-click on a deck opens a menu with play, cue, jump, and loop.
+5. Drag music files into the window to add them to your library.
+6. Pick a track with the browse knob, press LOAD, and play.
 
-If Windows refuses to run the script, start it with `powershell -ExecutionPolicy Bypass -File .\scripts\start-app.ps1`.
-
-The first start takes a while, because everything is built on your computer. After that:
-
-1. Plug in the DDJ-FLX4, before or after the start. The sound moves to its main and headphone outputs. Without a controller, the sound goes to your default output, and a right-click on a deck opens a menu with play, cue, jump, and loop.
-2. Drag music files into the window to add them to your library.
-3. Pick a track with the browse knob, press LOAD, and play.
-4. When you are done, close the "DJ host" window.
-
-### To play with it
-
-The script above is for working on the code. For a set, build the app once:
-
-```powershell
-.\scripts\build-app.ps1
-```
-
-Then start `app\DJ.exe`. It has no console windows, and closing it stops everything. Run the script again after you get a newer version.
+Closing the window stops the music and saves everything. To update, download the newer installer and open it. Your library stays, also when you uninstall the app.
 
 ### Settings
 
@@ -122,6 +94,18 @@ The player is made of separate parts, each with one job. The **audio engine** pl
 The audio and library parts are written in Rust. The screen uses Tauri, Svelte, and TypeScript. [docs/stack.md](docs/stack.md) has the details and the reasons.
 
 ## For developers
+
+You need [Git](https://git-scm.com/), [Rust](https://rustup.rs/) with the Microsoft C++ Build Tools it asks for, and [Node.js](https://nodejs.org/). Then run this in PowerShell:
+
+```powershell
+git clone https://github.com/delbeke/dj-software.git
+cd dj-software
+.\scripts\start-app.ps1
+```
+
+The first start takes a while, because everything is built on your computer. If Windows refuses to run the script, start it with `powershell -ExecutionPolicy Bypass -File .\scripts\start-app.ps1`.
+
+`.\scripts\build-app.ps1` makes the app without console windows, as `app\DJ.exe`. `.\scripts\build-installer.ps1` makes the installer.
 
 The tests run without a sound card or a controller:
 

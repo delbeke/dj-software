@@ -1,0 +1,18 @@
+{
+  "mainBinaryName": "DJ",
+  "bundle": {
+    "targets": ["nsis"],
+    "publisher": "Pieter Delbeke",
+    "homepage": "https://github.com/delbeke/dj-software",
+    "license": "MIT",
+    "shortDescription": "A DJ player for two decks",
+    "externalBin": ["bundle/dj-host"],
+    "resources": { "bundle/licences.txt": "licences.txt" },
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser",
+        "installerHooks": "installer.nsh"
+      }
+    }
+  }
+}

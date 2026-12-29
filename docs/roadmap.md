@@ -24,6 +24,7 @@ Built, with a check or a small addition left:
 - [ ] 23: Effects
 - [ ] 24: rekordbox USB sticks
 - [ ] 25: Ready for a live set
+- [ ] 26: A download for everybody
 
 Finished:
 
@@ -418,6 +419,18 @@ What can stop the music or lose work in front of a room.
 - [x] A release build that starts with one click, without Vite and without consoles: `scripts/build-app.ps1` makes `app/DJ.exe`. The catalogue and `dj.toml` are in `DJ Library` in the music folder
 - [ ] Play a whole set with that build and the FLX4, and look at the late buffers after it
 
+## 26. A download for everybody
+
+Someone who does not write software can install the app.
+
+- [x] A Windows installer for one user, without admin rights, that also gets WebView2 when it is missing
+- [x] The host runs without the Visual C++ runtime, which a clean Windows does not have
+- [x] The licence texts of the packages in the app are installed with it
+- [x] GitHub runs the tests for every pull request, and builds the installer for a version tag
+- [x] The README starts with a picture and a download
+- [ ] Publish the first version
+- [ ] Install it on a computer that never had the build tools, and mix on it
+
 ## Later
 
 - The library list shows key and tempo as chips, compared with the leading deck
@@ -428,7 +441,8 @@ What can stop the music or lose work in front of a room.
 - MIDI clock out
 - More decks than two
 - What the SAMPLER, KEYBOARD, KEY SHIFT, and PAD FX pads do. None of them has an engine yet
-- An installer, once there is a release build
+- A signed installer, so Windows does not warn about it. That takes a certificate that costs money each year
+- The app says that there is a newer version
 - If a 96 kHz card is ever used, scale the grain lengths with the card's rate. The pitch is already right there, but the grains last half as long and the band splits land twice as high (`NOMINAL_RATE` in `keylock.rs`)
 - Phrase detection, so phrase quantize is longer than one bar
 - Bar 1 from the music. The first beat with a run of attacks is bar 1, which is right on 108 of 141 playlist tracks whose beats are right. Chord changes alone get 100, the first sound 101, kick and loudness about 55, and chord changes overruling the first beat fix as many as they break. Many misses are radio edits that start mid-bar. It needs a downbeat model trained on labelled tracks. The settings strip already moves the grid by a beat and puts beat 1 at the playhead
