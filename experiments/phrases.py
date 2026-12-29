@@ -520,6 +520,27 @@ def rise(track: dict, start: int, end: int, least: float = 0.1, straight: float 
     return None if best is None else (first + 4 * best[1], first + 4 * last)
 
 
+def full_energy(track: dict, above: float = 0.11, after_rise: float = 0.06) -> list[tuple[int, int, bool]]:
+    """The second pass. The first gives the places where something changes. Here
+    each block with a kick is compared with the usual one of this track, and has
+    to stand out less when a build-up leads into it."""
+    breaks, count = kick_breaks(track), track["count"]
+    after = [end for start, end in breaks if end - start > 8 and rise(track, start, end)]
+    edges = sorted({0, count, *(int(cut_) for cut_ in track["blocks"]), *(at for span in breaks + dips(track) for at in span)})
+    spans = [(start, end) for start, end in zip(edges, edges[1:]) if end - start >= 8
+             and not (np.median(track["kick"][start:end]) <= 0.5 and np.median(track["bass"][start:end]) <= 0.7)]
+    if not spans:
+        return []
+    energy = np.array([track["describe"][start:end, [0, 3]].mean() for start, end in spans])
+    beats = np.array([end - start for start, end in spans], float)
+    # A thin intro is not what the track is like.
+    order = [at for at in np.argsort(energy) if energy[at] >= 0.6 * energy.max()]
+    total = np.cumsum(beats[order])
+    usual = energy[order[np.searchsorted(total, total[-1] / 2)]]
+    return [(start, end, bool(here - usual >= above - after_rise * any(abs(start - at) <= 4 for at in after)))
+            for (start, end), here in zip(spans, energy)]
+
+
 # ---- the report ----
 
 def clock(track: dict, beat: float) -> str:

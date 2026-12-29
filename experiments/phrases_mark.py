@@ -268,6 +268,15 @@ def score_rises(group: list[dict], library: dict[int, dict]) -> None:
                 full[bool(up)][0] += after == "full"
                 full[bool(up)][1] += 1
     print(f"  build-ups of 4 bars or more: {found} of {ear} found, {ours - found} false")
+    said = np.zeros((2, 2))
+    for t in group:
+        names = np.empty(library[t["id"]]["count"], object)
+        for (start, kind), end in zip(t["parts"], [beat for beat, _ in t["parts"][1:]] + [len(names)]):
+            names[start:end] = kind
+        for start, end, is_full in phrases.full_energy(heard[t["id"]]):
+            said[int(is_full)] += np.sum(names[start:end] == "groove"), np.sum(names[start:end] == "full")
+    print("  groove or full energy, by comparing blocks: right {:.0%} of the time, full energy right when said {:.2f}, found {:.2f}".format(
+        (said[0, 0] + said[1, 1]) / said.sum(), said[1, 1] / max(1, said[1].sum()), said[1, 1] / max(1, said[:, 1].sum())))
     print("  the kick returns to full energy: {} of {} after a rise, {} of {} without".format(*full[True], *full[False]))
 
 
