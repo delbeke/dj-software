@@ -469,6 +469,30 @@ def kick_breaks(track: dict, kick: float = 0.5, bass: float = 0.7, shortest: int
     return [(start, end) for start, end in spans if end - start >= shortest and start > 0 and end < len(gone) - 1]
 
 
+def dips(track: dict, drop: float = 0.55) -> list[tuple[int, int]]:
+    """Breaks of 1 or 2 bars, the way the eye finds them: the kick or the bass is
+    far below what is on both sides. The other one may go on."""
+    found, count = [], track["count"]
+    for values in (np.minimum(track["kick"], 1.2), np.minimum(track["bass"], 1.2)):
+        for length in (4, 8):
+            for start in range(4, count - length - 3):
+                end = start + length
+                inside, before, after = values[start:end], np.median(values[start - 4:start]), np.median(values[end:end + 4])
+                side, half = min(before, after), drop / 2
+                deep = side - np.median(inside)
+                # The step has to be at these beats and not at the ones beside them.
+                if (deep >= drop and np.mean(inside < side - half) >= 0.75 and inside[0] < before - half and inside[-1] < after - half
+                        and min(values[start - 1], values[end]) > inside.mean() + half):
+                    found.append((deep, start, end))
+    kept = []
+    for _, start, end in sorted(found, reverse=True):
+        if all(end <= a or start >= z for a, z in kept):
+            kept.append((start, end))
+    longer = kick_breaks(track)
+    return sorted([span for span in kept if all(span[1] <= a or span[0] >= z for a, z in longer)]
+                  + [span for span in longer if span[1] - span[0] <= 8])
+
+
 def rise(track: dict, start: int, end: int, least: float = 0.1, straight: float = 0.7) -> tuple[int, int] | None:
     """The build-up in a break: flat first, then a straight rise of 4 bars or
     more in the level and the highs. A quiet gap before the kick is left out."""

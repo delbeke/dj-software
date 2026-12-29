@@ -242,6 +242,13 @@ def score_rises(group: list[dict], library: dict[int, dict]) -> None:
         pairs = [(pick(breaks[t["id"]]), pick(runs(t["parts"], library[t["id"]]["count"], QUIET, 9))) for t in group]
         print("  {:<13}{:<16}{:>3} times, by ear {:>3}: precision {:.2f}, recall {:.2f}".format(
             event, "over 2 bars", *(sum(map(len, side_)) for side_ in zip(*pairs)), *phrases.rate(pairs, 4.1)[:2]))
+    short = {t["id"]: phrases.dips(heard[t["id"]]) for t in group}
+    marked = {t["id"]: [span for span in runs(t["parts"], library[t["id"]]["count"], QUIET, 1) if span[1] - span[0] <= 8] for t in group}
+    # A longer break that ends there counts as found too.
+    near = lambda spans, end, reach: any(abs(end - z) <= reach for _, z in spans)
+    print("  breaks of 1 or 2 bars: {} of {} found, {} more that were not marked".format(
+        sum(near(short[id_] + breaks[id_], end, 4) for id_ in marked for _, end in marked[id_]), sum(map(len, marked.values())),
+        sum(not near(runs(t["parts"], library[t["id"]]["count"], QUIET, 1), end, 4) for t in group for _, end in short[t["id"]])))
     ours = ear = found = 0
     full = {True: [0, 0], False: [0, 0]}
     for t in group:
