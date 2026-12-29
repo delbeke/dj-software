@@ -220,6 +220,50 @@ def events(parts: list, wanted) -> np.ndarray:
     return np.array([start for (_, old), (start, new) in zip(parts, parts[1:]) if wanted(old, new)], float)
 
 
+def runs(parts: list, count: int, kinds: tuple, least: int) -> list[tuple[int, int]]:
+    """Where neighbours have one of these names, as one part, inside the track."""
+    out = []
+    for (start, kind), end in zip(parts, [beat for beat, _ in parts[1:]] + [count]):
+        if kind in kinds:
+            if out and out[-1][1] == start:
+                out[-1] = (out[-1][0], end)
+            else:
+                out.append((start, end))
+    return [(start, end) for start, end in out if end - start >= least and start > 0 and end < count]
+
+
+def score_rises(group: list[dict], library: dict[int, dict]) -> None:
+    """The kick and the build-ups, read from the beats."""
+    with ProcessPoolExecutor(phrases.JOBS) as pool:
+        heard = dict(zip([t["id"] for t in group], pool.map(phrases.features, [library[t["id"]] for t in group])))
+    breaks = {t["id"]: phrases.kick_breaks(heard[t["id"]]) for t in group}
+    for side, event in enumerate(("kick leaves", "kick returns")):
+        pick = lambda spans: np.array([span[side] for span in spans if span[1] - span[0] > 8], float)
+        pairs = [(pick(breaks[t["id"]]), pick(runs(t["parts"], library[t["id"]]["count"], QUIET, 9))) for t in group]
+        print("  {:<13}{:<16}{:>3} times, by ear {:>3}: precision {:.2f}, recall {:.2f}".format(
+            event, "over 2 bars", *(sum(map(len, side_)) for side_ in zip(*pairs)), *phrases.rate(pairs, 4.1)[:2]))
+    ours = ear = found = 0
+    full = {True: [0, 0], False: [0, 0]}
+    for t in group:
+        rises = {span: phrases.rise(heard[t["id"]], *span) for span in breaks[t["id"]]}
+        left = [span for span in rises.values() if span]
+        marked = runs(t["parts"], library[t["id"]]["count"], ("buildup",), 16)
+        ours, ear = ours + len(left), ear + len(marked)
+        for start, end in marked:
+            # The same one when they share half of the shorter.
+            shared = [(min(end, z) - max(start, a), (a, z)) for a, z in left if min(end, z) - max(start, a) >= min(end - start, z - a) / 2]
+            if shared:
+                left.remove(max(shared)[1])
+                found += 1
+        for (_, end), up in rises.items():
+            after = next((kind for beat, kind in t["parts"] if abs(beat - end) <= 4 and kind in ("groove", "full")), None)
+            if after:
+                full[bool(up)][0] += after == "full"
+                full[bool(up)][1] += 1
+    print(f"  build-ups of 4 bars or more: {found} of {ear} found, {ours - found} false")
+    print("  the kick returns to full energy: {} of {} after a rise, {} of {} without".format(*full[True], *full[False]))
+
+
 def score(labels: Labels, library: dict[int, dict], every: bool) -> None:
     done = [track for track in labels.tracks if (track["done"] or every) and track["id"] in library]
     print(f"{len(done)} of {len(labels.tracks)} tracks" + ("" if every else " are done"))
@@ -245,6 +289,7 @@ def score(labels: Labels, library: dict[int, dict], every: bool) -> None:
                 pairs = [(events(parts(t), wanted), events(t["parts"], wanted)) for t in group]
                 print("  {:<13}{:<16}{:>3} times, by ear {:>3}: precision {:.2f}, recall {:.2f}".format(
                     event, name, *(sum(map(len, side)) for side in zip(*pairs)), *phrases.rate(pairs, 4.1)[:2]))
+        score_rises(group, library)
         ours, ear = (np.concatenate([spread(t[key], library[t["id"]]["count"]) for t in group]) for key in ("suggested", "parts"))
         for kind in ("full", "breakdown"):
             at = KINDS.index(kind)

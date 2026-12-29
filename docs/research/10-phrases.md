@@ -77,6 +77,24 @@ Pieter marked all 20 on 2026-12-29. Within one bar, on the four tracks that star
 - rekordbox names parts of a song and does not say when the kick leaves. Its down and chorus are the nearest it has.
 - Four tracks are few: one more miss changes the numbers a lot.
 
+### House tracks
+
+Pieter then marked 10 tracks taken by chance from his Beatport list, all from nothing: 149 changes. With the four above that makes 14 tracks for a fair test. Where the two sets disagree, this one counts more.
+
+| 14 tracks that started empty | Found | False |
+|---|---|---|
+| Kick returns after a break of more than 2 bars (35) | 31 | 5 |
+| Kick leaves for more than 2 bars (35) | 23 | 13 |
+| Build-ups of 4 bars or more (22) | 15 | 2 |
+
+- **Read the kick from the beats, not from the names of the parts.** On house, block matching found 61% of the returns after a longer break and the kick itself 89%. On the first four it was the other way round, 7 of 7 against 6 of 7.
+- **A build-up is a straight rise in level and highs**, for 4 bars or more, ending at the kick or at the quiet gap before it. The build-up row left out one track at a time while the settings were chosen. Its start is less sure: within 4 bars for 10 of the 15.
+- **A rise tells what the kick returns to.** After a rise it was full energy 13 times out of 18, without one 5 out of 25. This is a better sign than loudness, which called 39 places full energy in house where he marked 18.
+- **The kick returns on the grid.** In house 83% of the returns are on an 8-bar line and 92% on a 4-bar line, so a return can be moved to that line, and the returns can tell where bar 1 is. Our analyser had bar 1 wrong in 2 of these 10.
+- **Breaks of 1 or 2 bars are not solved.** He marked 24, mostly the last bars of a phrase. 21 were found and 8 of those were right.
+- On the 16 tracks that started from suggestions the build-up rule finds 4 of 13 with 15 false. The page did not offer build-ups there, and they are party tracks and not house, so it is not clear which of the two is the cause.
+- The limits for the kick were chosen on these same 14 tracks, so expect somewhat less on new ones.
+
 A rise in loudness and kick finds 58% of the places where rekordbox starts a chorus, and 56% of what it finds is one. The marks by ear explain it: rekordbox's chorus is not the same thing as a drop.
 
 Not worth it now: a large model, separated stems, or chords. On our tracks the notes and the sound added nothing.

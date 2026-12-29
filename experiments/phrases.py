@@ -453,6 +453,49 @@ def breakdowns(track: dict, kick: float = 0.35, bass: float = 0.45, shortest: in
             if end - start >= shortest and start > there[0] and end <= there[-1]]
 
 
+def kick_breaks(track: dict, kick: float = 0.5, bass: float = 0.7, shortest: int = 4) -> list[tuple[int, int]]:
+    """Where the kick is away and the bass is not full, read from the beats and
+    not from the cuts. The limits were chosen on the 14 tracks marked from nothing."""
+    smooth = lambda values: np.array([np.median(values[max(0, i - 1):i + 2]) for i in range(len(values))])
+    gone = (smooth(track["kick"]) <= kick) & (smooth(track["bass"]) <= bass)
+    edges = np.flatnonzero(np.diff(np.r_[0, gone.astype(int), 0]))
+    spans = []
+    for start, end in zip(edges[::2], edges[1::2]):
+        # One or two kicks do not end a breakdown.
+        if spans and start - spans[-1][1] <= 2:
+            spans[-1][1] = int(end)
+        else:
+            spans.append([int(start), int(end)])
+    return [(start, end) for start, end in spans if end - start >= shortest and start > 0 and end < len(gone) - 1]
+
+
+def rise(track: dict, start: int, end: int, least: float = 0.1, straight: float = 0.7) -> tuple[int, int] | None:
+    """The build-up in a break: flat first, then a straight rise of 4 bars or
+    more in the level and the highs. A quiet gap before the kick is left out."""
+    count = (end - start) // 4
+    if count < 4:
+        return None
+    first = end - 4 * count
+    energy = ((track["describe"][:, 0] + track["describe"][:, 3]) / 2)[first:end].reshape(count, 4).mean(1)
+    last = count
+    for gap in range(1, 5):
+        if count - gap >= 4 and energy[-gap:].max() < energy[-gap - 2:-gap].mean() - 0.12:
+            last = count - gap
+    best = None
+    for at in range(last - 3):
+        # It starts a whole number of 4 bars before the kick or the gap.
+        if at and (count - at) % 4 and (last - at) % 4:
+            continue
+        part, bar = energy[at:last], np.arange(last - at)
+        slope, base = np.polyfit(bar, part, 1)
+        if part.std() < 1e-6 or slope * (len(part) - 1) < least or np.corrcoef(bar, part)[0, 1] < straight:
+            continue
+        miss = ((part - slope * bar - base) ** 2).sum() + (((energy[:at] - energy[:at].mean()) ** 2).sum() if at else 0)
+        if best is None or miss < best[0]:
+            best = miss, at
+    return None if best is None else (first + 4 * best[1], first + 4 * last)
+
+
 # ---- the report ----
 
 def clock(track: dict, beat: float) -> str:
