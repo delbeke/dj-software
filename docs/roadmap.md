@@ -403,6 +403,9 @@ How an import behaves is in [direction.md](direction.md#rekordbox-usb-sticks). A
 - [x] Export as OneLibrary as well, without OpenSSL
 - [x] A progress bar and the time left for an import and an export
 - [ ] Import a stick that only has a OneLibrary
+- [x] Import the phrases rekordbox found, also alone for tracks that are in the library, and show them under the overview
+- [ ] Pieter checks the phrases of about 20 varied tracks by ear, before they are what our own detector is measured against
+- [ ] Export the phrases as well
 
 ## 25. Ready for a live set
 
@@ -444,6 +447,7 @@ Someone who does not write software can install the app.
 - A signed installer, so Windows does not warn about it. That takes a certificate that costs money each year
 - The app says that there is a newer version
 - If a 96 kHz card is ever used, scale the grain lengths with the card's rate. The pitch is already right there, but the grains last half as long and the band splits land twice as high (`NOMINAL_RATE` in `keylock.rs`)
-- Phrase detection, so phrase quantize is longer than one bar
+- Phrase detection for tracks that were never in rekordbox, measured against the imported phrases
+- Phrase quantize that is longer than one bar, from the stored phrases
 - Bar 1 from the music. The first beat with a run of attacks is bar 1, which is right on 108 of 141 playlist tracks whose beats are right. Chord changes alone get 100, the first sound 101, kick and loudness about 55, and chord changes overruling the first beat fix as many as they break. Many misses are radio edits that start mid-bar. It needs a downbeat model trained on labelled tracks. The settings strip already moves the grid by a beat and puts beat 1 at the playhead
 - The deck follows a flexible grid: quantize, loops, and sync read the beat under the playhead, not one tempo and a first beat

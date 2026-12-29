@@ -74,6 +74,8 @@ button,input,select{font:inherit;color:inherit}
 .gain{display:flex;justify-content:flex-end;gap:16px;height:20px;overflow:hidden;color:#8b909a;font-size:11px;line-height:20px;white-space:nowrap;font-variant-numeric:tabular-nums}
 .gain b{display:inline-block;min-width:28px;color:#e7e8ec;font-weight:400;text-align:right}
 .waves .gain+canvas{height:127px}
+/* The phrases, in the line under the left wave. */
+.waves canvas.phrases,[data-layout=strip] .waves canvas.phrases{height:14px;margin-top:2px;background:none}
 [data-layout=strip] .waves .gain+canvas{height:81px}
 [data-layout=squares] .deck{grid-template-columns:322px minmax(0,1fr)}
 [data-layout=squares] .boxes{grid-template:72px/repeat(4,72px);align-content:end}
@@ -283,7 +285,7 @@ const inner = f => `${f.drain != null ? `<i class="drain" style="width:${(f.drai
 const box = (f, cls = "") => `<div class="box ${cls} ${f.blink && set.blink !== "0" ? "blink" : ""}" data-s="${f.s}">${inner(f)}</div>`;
 
 /* ---- drawing ---- */
-$("decks").innerHTML = [0, 1].map(i => `<div class="deck"><div class="facts"><div class="name"><div class="title"></div><div class="artist"></div></div><div class="boxes"></div></div><div class="waves"><div><div class="gain"></div><canvas></canvas></div><div class="detail"><canvas></canvas><div class="zoom"><button data-z="-1" title="Zoom in, on both decks">+</button><button data-z="1" title="Zoom out, on both decks">−</button></div></div></div></div>`).join("") + `<div class="joint" aria-hidden="true"></div>`;
+$("decks").innerHTML = [0, 1].map(i => `<div class="deck"><div class="facts"><div class="name"><div class="title"></div><div class="artist"></div></div><div class="boxes"></div></div><div class="waves"><div><div class="gain"></div><canvas></canvas><canvas class="phrases"></canvas></div><div class="detail"><canvas></canvas><div class="zoom"><button data-z="-1" title="Zoom in, on both decks">+</button><button data-z="1" title="Zoom out, on both decks">−</button></div></div></div></div>`).join("") + `<div class="joint" aria-hidden="true"></div>`;
 /* One zoom for both decks, in beats. */
 const ZOOM = [4, 5, 6, 8, 10, 12, 16];
 let zoom = 3;
@@ -293,7 +295,7 @@ $("decks").addEventListener("click", e => {
   zoom += +by;
   document.querySelectorAll("[data-z]").forEach(k => k.disabled = !ZOOM[zoom + +k.dataset.z]);
 });
-const strips = [...document.querySelectorAll(".deck")].map(el => ({el, q:s => el.querySelector(s), box:"", c:[...el.querySelectorAll("canvas")]}));
+const strips = [...document.querySelectorAll(".deck")].map(el => ({el, q:s => el.querySelector(s), box:"", c:[...el.querySelectorAll("canvas:not(.phrases)")]}));
 /* Both overviews share one time, so both playheads are at one place. */
 function shared() {
   const on = deck.filter(d => d.t), pos = d => d.t.dur - d.left;
@@ -335,6 +337,26 @@ function wave(canvas, d, detail, seed) {
     g.fillStyle = soft; g.fillRect(x - w * .0035, 0, w * .007, h);
   }
 }
+/* Made-up phrases, as parts of the track. The colours are those of ui/src/lib/phrases.ts. */
+const PHRASES = [["INTRO",0,.09],["UP",.09,.17],["CHORUS",.17,.34],["DOWN",.34,.42],["UP",.42,.5],["CHORUS",.5,.76],["DOWN",.76,.79],["CHORUS",.79,.9],["OUTRO",.9,1]];
+const VIOLET = {INTRO:"#303040",OUTRO:"#303040",DOWN:"#3d3861",UP:"#5e5499",CHORUS:"#a699f7"};
+function phrases(canvas, d) {
+  const r = devicePixelRatio || 1, w = canvas.clientWidth, h = canvas.clientHeight;
+  if (!w) return;
+  if (canvas.width !== Math.round(w * r) || canvas.height !== Math.round(h * r)) { canvas.width = Math.round(w * r); canvas.height = Math.round(h * r); }
+  const g = canvas.getContext("2d"); g.setTransform(r, 0, 0, r, 0, 0); g.clearRect(0, 0, w, h);
+  if (!d.t?.bpm) return;
+  const {secs, head} = shared(), from = (head - (d.t.dur - d.left)) / secs * w, wide = d.t.dur / secs * w;
+  g.font = "600 11px Bahnschrift, 'Arial Narrow', sans-serif"; g.textBaseline = "middle";
+  for (const [name, a, b] of PHRASES) {
+    const x = Math.max(0, from + a * wide), end = Math.min(w, from + b * wide - 1);
+    if (end <= x) continue;
+    g.fillStyle = VIOLET[name]; g.fillRect(x, 0, end - x, h);
+    g.fillStyle = name === "CHORUS" ? "#0f0d1f" : "#e8e8ed";
+    const text = [name, name[0]].find(t => g.measureText(t).width + 8 <= end - x);
+    if (text) g.fillText(text, x + 4, h / 2 + 1);
+  }
+}
 function draw() {
   strips.forEach((s, i) => {
     const d = deck[i], html = facts(i).map(f => box(f)).join("");
@@ -345,7 +367,7 @@ function draw() {
     s.q(".artist").textContent = d.t?.artist ?? "Empty";
     s.q(".facts").style.setProperty("--track", d.t?.colour || "transparent");
     const seed = (d.t?.dur ?? 1) * .37;
-    wave(s.c[0], d, false, seed); wave(s.c[1], d, true, seed);
+    wave(s.c[0], d, false, seed); wave(s.c[1], d, true, seed); phrases(s.q(".phrases"), d);
   });
   joint();
 }

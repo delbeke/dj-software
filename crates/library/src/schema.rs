@@ -25,9 +25,11 @@
 //! picture is in the current format, and reading even a few bytes of a blob
 //! in SQL loads the whole picture, a few hundred kilobytes for every row.
 //!
+//! Version 9 keeps the phrases of a track: intro, chorus, outro, and so on.
+//!
 //! A track is an audio hash. A location is a root plus a relative path.
 
-pub const VERSION: i64 = 8;
+pub const VERSION: i64 = 9;
 
 const CREATE: &str = "
 CREATE TABLE schema_version (
@@ -155,12 +157,12 @@ CREATE INDEX plays_by_session ON plays(session_id, played_ms);
 CREATE INDEX plays_by_track ON plays(track_id, played_ms);
 ";
 
-/// A new catalogue at [`VERSION`]. The steps to versions 4 to 7 only add a
+/// A new catalogue at [`VERSION`]. The steps to versions 4 to 7 and 9 only add a
 /// column or a table and what keeps it, so a new catalogue takes the same steps and the
 /// older shapes stay as they were.
 pub fn create() -> String {
     // A new file has nothing to compact.
-    format!("{CREATE}{PANE}{INDEXES}{TO_4}{TO_5}{TO_6}{}{TO_8}PRAGMA user_version = 0;", to_7())
+    format!("{CREATE}{PANE}{INDEXES}{TO_4}{TO_5}{TO_6}{}{TO_8}{TO_9}PRAGMA user_version = 0;", to_7())
 }
 
 /// From version 1. The columns are added last, which is where `CREATE` puts
@@ -297,12 +299,30 @@ ALTER TABLE tracks DROP COLUMN waveform;
 PRAGMA user_version = 1;
 ";
 
+/// From version 8. Every stored phrase came from a rekordbox stick. They are in
+/// source frames, so a grid that is moved here leaves them where they are.
+pub const TO_9: &str = "
+CREATE TABLE phrases (
+    track_id INTEGER NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
+    start_frame REAL NOT NULL,
+    end_frame REAL NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('intro', 'up', 'down', 'verse', 'bridge', 'chorus', 'outro')),
+    PRIMARY KEY (track_id, start_frame)
+);
+";
+
 /// The `user_version` of a file that still has to be compacted after
 /// [`TO_8`]. Nothing else in the catalogue uses `user_version`.
 pub const COMPACT_DUE: i64 = 1;
 
 /// How many bytes of a picture `waveforms.head` keeps.
 pub const HEAD_BYTES: usize = 8;
+
+/// The version 8 catalogue, for the test that adds the phrases.
+#[cfg(test)]
+pub fn version_8() -> String {
+    format!("{CREATE}{PANE}{INDEXES}{TO_4}{TO_5}{TO_6}{}{TO_8}PRAGMA user_version = 0;", to_7())
+}
 
 /// The version 7 catalogue, for the test that moves the pictures.
 #[cfg(test)]

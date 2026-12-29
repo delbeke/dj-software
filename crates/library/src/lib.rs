@@ -257,6 +257,16 @@ pub struct SavedLoop {
     pub end_frame: f64,
 }
 
+/// A part of the arrangement, in source frames.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Phrase {
+    pub start_frame: f64,
+    pub end_frame: f64,
+    /// `intro`, `up`, `down`, `verse`, `bridge`, `chorus`, or `outro`, which
+    /// are the names rekordbox has. The schema refuses another one.
+    pub kind: String,
+}
+
 /// A browse. Empty fields do not narrow the list. A smart playlist stores one.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Query {
@@ -351,6 +361,7 @@ impl Library {
                 5 => tx.execute_batch(schema::TO_6)?,
                 6 => tx.execute_batch(&schema::to_7())?,
                 7 => tx.execute_batch(schema::TO_8)?,
+                8 => tx.execute_batch(schema::TO_9)?,
                 other => return Err(Error::Schema(other)),
             }
             version += 1;
@@ -1025,6 +1036,38 @@ impl Library {
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(loops)
+    }
+
+    /// Put these phrases in the place of the ones the track has.
+    pub fn set_phrases(&mut self, track_id: i64, phrases: &[Phrase]) -> Result<()> {
+        self.require_track(track_id)?;
+        let tx = self.conn.transaction()?;
+        tx.execute("DELETE FROM phrases WHERE track_id = ?1", [track_id])?;
+        for phrase in phrases {
+            tx.execute(
+                "INSERT INTO phrases (track_id, start_frame, end_frame, kind) VALUES (?1, ?2, ?3, ?4)",
+                params![track_id, phrase.start_frame, phrase.end_frame, phrase.kind],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// The phrases of a track in the order they are played.
+    pub fn phrases(&self, track_id: i64) -> Result<Vec<Phrase>> {
+        let mut statement = self.conn.prepare(
+            "SELECT start_frame, end_frame, kind FROM phrases WHERE track_id = ?1 ORDER BY start_frame",
+        )?;
+        let phrases = statement
+            .query_map([track_id], |row| {
+                Ok(Phrase {
+                    start_frame: row.get(0)?,
+                    end_frame: row.get(1)?,
+                    kind: row.get(2)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(phrases)
     }
 
     pub fn remove_track(&mut self, id: i64) -> Result<()> {
@@ -1945,6 +1988,31 @@ mod tests {
             .unwrap();
         assert_eq!(left, 1, "a removed track takes its picture along");
         assert_eq!(user_version(&library), 0, "the move was compacted");
+    }
+
+    #[test]
+    fn version_8_gains_phrases_that_go_with_the_track() {
+        let conn = Connection::open_in_memory().unwrap();
+        fold::register(&conn).unwrap();
+        conn.execute_batch(&schema::version_8()).unwrap();
+        conn.execute_batch(
+            "INSERT INTO schema_version (version) VALUES (8);
+             INSERT INTO tracks (id, audio_hash) VALUES (1, zeroblob(32));",
+        )
+        .unwrap();
+        let mut library = Library::from_connection(conn).unwrap();
+        assert!(library.phrases(1).unwrap().is_empty());
+        let phrase = |start_frame, end_frame, kind: &str| Phrase { start_frame, end_frame, kind: kind.into() };
+        library.set_phrases(1, &[phrase(0.0, 10.0, "intro")]).unwrap();
+        // Out of order, as nothing promises one.
+        let next = [phrase(8.0, 20.0, "chorus"), phrase(0.5, 8.0, "verse")];
+        library.set_phrases(1, &next).unwrap();
+        assert_eq!(library.phrases(1).unwrap(), [next[1].clone(), next[0].clone()]);
+        assert!(library.set_phrases(1, &[phrase(0.0, 1.0, "solo")]).is_err(), "no such name");
+        assert_eq!(library.phrases(1).unwrap().len(), 2, "a refused list changes nothing");
+        assert!(matches!(library.set_phrases(7, &[]), Err(Error::UnknownTrack(7))));
+        library.remove_track(1).unwrap();
+        assert!(library.phrases(1).unwrap().is_empty());
     }
 
     fn user_version(library: &Library) -> i64 {

@@ -28,7 +28,7 @@ same(picked(nodes, new Set([2, 4])), "2 playlists, 12 tracks");
 
 const run: StickRun = {
   running: false, export: false, cancelled: false, what: "Friday", drive: "USB", done: 38, total: 38, title: "",
-  added: 37, known: 1, playlists: [8], notes: [], error: null, part: 1, leftSeconds: null,
+  added: 37, known: 1, phrasesOnly: false, phrases: 0, playlists: [8], notes: [], error: null, part: 1, leftSeconds: null,
 };
 same(outcome(run), { line: "“Friday” is in your library.", counts: "37 tracks copied, 1 already in your library", next: "You can take the USB out." });
 same(outcome({ ...run, added: 1, known: 0 }).counts, "1 track copied");
@@ -36,6 +36,14 @@ same(outcome({ ...run, what: "2 playlists", playlists: [8, 9] }).line, "2 playli
 same(outcome({ ...run, playlists: [] }).line, "No playlist was made.");
 same(outcome({ ...run, cancelled: true }).next, "Import again to go on from here.");
 same(outcome({ ...run, error: "the disk is full" }).line, "The import stopped.");
+
+same(outcome({ ...run, phrases: 30 }).counts, "37 tracks copied, 1 already in your library, phrases for 30");
+
+const alone = { ...run, added: 0, known: 0, playlists: [], phrasesOnly: true, phrases: 8 };
+same(outcome(alone), { line: "Phrases for 8 tracks came over.", counts: "", next: "You can take the USB out." });
+same(outcome({ ...alone, phrases: 0 }).line, "No phrases came over.");
+same(outcome({ ...alone, phrases: 1, cancelled: true }).counts, "Phrases for 1 track came over");
+same(outcome({ ...alone, error: "the disk is full" }).line, "The import stopped.");
 
 const out = { ...run, export: true };
 same(outcome(out).line, "“Friday” is on USB.");

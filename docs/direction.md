@@ -72,6 +72,8 @@ The two overviews, the left waves, share one time. A minute is as wide on both, 
 - The tracks stand still while there is room, and the playheads move over them. The played part leaves on the left only when what is still to come would not fit on the right: when a track waits while the other plays on. At least a tenth of the width then stays for what has been played. Once both play, the picture stands still again.
 - The longer track sets the scale: all of it fits in nine tenths of the width. So the rest of both tracks is always in view, and the scale does not change while a track plays.
 
+Under each overview are the [phrases](#rekordbox-usb-sticks) of the track, so the end of an outro and the start of an intro can be seen against each other. A track without phrases has an empty line there.
+
 A click on the overview moves the playhead there, but only while that channel's fader is down, so a stray click never cuts what the room hears. The host checks the fader itself and drops the seek otherwise. A fader at -46 dB or below counts as down. The crossfader does not count. A click on a cue's head still opens that mark.
 
 A right-click on a deck opens a menu, so a deck can be worked when no controller is attached: play or pause, back to the main cue, move the playhead here, jump to a cue, and a loop. Nothing of it is drawn until it is asked for. "Move the playhead here" also works with the fader up as long as the deck is paused, because choosing it is not a stray click. The menu has no mixer.
@@ -106,6 +108,9 @@ A stick that rekordbox prepared for CDJs is a source to copy from. An import onl
 - Playlists land in a folder named after the stick. Importing the same one again changes nothing. When it has changed on the stick, the new one gets a number and yours stays.
 - A track on a deck keeps its cues and grid, and the dialog says so.
 - The names and colours of cues are dropped, because a mark here has neither.
+- Phrases come over when rekordbox looked for them: intro, up, down, verse, bridge, chorus, and outro, by the names rekordbox gives them. They replace older ones, also for a track on a deck, because nobody edits them here. A stick without phrases leaves the ones that are here. Verse 1 to 6 are all a verse.
+- An import can bring the phrases alone. Then no audio is copied, no playlist is made, and cues and grids stay as they are. A track that is not in the library is named and left out.
+- An export does not write phrases yet. A track that rekordbox put on the stick keeps the ones it has there.
 
 rekordbox plays an MP3 that LAME tagged one frame later than our decoder does, 26 ms at 44.1 kHz. The import takes that off, and the export puts it back.
 

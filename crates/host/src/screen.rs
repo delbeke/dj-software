@@ -1243,6 +1243,9 @@ fn track_view(library: &Library, id: i64) -> Result<TrackView, Reply> {
     let loops = library
         .loops(id)
         .map_err(|err| Reply::text(500, "Internal Server Error", &err.to_string()))?;
+    let phrases = library
+        .phrases(id)
+        .map_err(|err| Reply::text(500, "Internal Server Error", &err.to_string()))?;
     let colour = library
         .colour(id)
         .map_err(|err| Reply::text(500, "Internal Server Error", &err.to_string()))?;
@@ -1281,6 +1284,14 @@ fn track_view(library: &Library, id: i64) -> Result<TrackView, Reply> {
             .map(|loop_| LoopView {
                 start_frame: loop_.start_frame,
                 end_frame: loop_.end_frame,
+            })
+            .collect(),
+        phrases: phrases
+            .into_iter()
+            .map(|phrase| PhraseView {
+                kind: phrase.kind,
+                start_frame: phrase.start_frame,
+                end_frame: phrase.end_frame,
             })
             .collect(),
     })
@@ -1495,6 +1506,7 @@ struct TrackView {
     waveform_bytes: usize,
     cues: Vec<CueView>,
     loops: Vec<LoopView>,
+    phrases: Vec<PhraseView>,
 }
 
 #[derive(Serialize)]
@@ -1512,6 +1524,14 @@ struct CueView {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct LoopView {
+    start_frame: f64,
+    end_frame: f64,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PhraseView {
+    kind: String,
     start_frame: f64,
     end_frame: f64,
 }

@@ -8,6 +8,8 @@
 //! What the DJ has here wins. An imported cue takes an empty pad, and an
 //! imported grid takes the place of one the analyser measured, never of one
 //! set by hand. The names and the rating are only taken for a new track.
+//! Phrases always come over, because nobody edits them here. An import can also
+//! bring the phrases alone, for the tracks the catalogue already has.
 //!
 //! A run works on its own thread. It takes the catalogue for one track at a
 //! time and never while it copies, so a LOAD does not wait for a stick.
@@ -24,7 +26,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::Instant;
 
-use dj_library::{audio_hash, read_tags, CueKind, Grid, Library, NodeKind, Query, TrackEdit};
+use dj_library::{audio_hash, read_tags, CueKind, Grid, Library, NodeKind, Phrase, Query, TrackEdit};
 use dj_pioneer::{Analysis, Colour, Mark, Stick};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -77,6 +79,10 @@ pub(crate) struct Run {
     added: usize,
     /// Already there.
     known: usize,
+    /// Nothing but phrases comes over: no audio, cues, grids, or playlists.
+    phrases_only: bool,
+    /// Tracks whose phrases came over.
+    phrases: usize,
     /// The playlists that were made, or were already there with these tracks.
     playlists: Vec<i64>,
     /// Tracks that did not come over, or not completely.
@@ -106,9 +112,12 @@ struct Open {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct Import {
     path: PathBuf,
     playlists: Vec<u32>,
+    #[serde(default)]
+    phrases_only: bool,
 }
 
 impl Sticks {
@@ -135,7 +144,7 @@ impl Sticks {
     /// |---|---|---|
     /// | `POST /api/sticks` | | The drives rekordbox has prepared |
     /// | `POST /api/sticks/open` | `path` | The playlists on one |
-    /// | `POST /api/sticks/import` | `path, playlists` | Start a run |
+    /// | `POST /api/sticks/import` | `path, playlists, phrasesOnly` | Start a run |
     /// | `POST /api/sticks/targets` | | The drives a playlist can go to |
     /// | `POST /api/sticks/export` | `path, node` | Start a run the other way |
     /// | `POST /api/sticks/run` | | How far the run is |
@@ -293,8 +302,11 @@ impl Shared {
         let stick = Stick::open(&asked.path).map_err(|err| err.to_string())?;
         let name = stick_name(&asked.path);
         let folder = imports.join(&name);
-        std::fs::create_dir_all(&folder)
-            .map_err(|err| format!("{} cannot be made: {err}", folder.display()))?;
+        self.note(|run| run.phrases_only = asked.phrases_only);
+        if !asked.phrases_only {
+            std::fs::create_dir_all(&folder)
+                .map_err(|err| format!("{} cannot be made: {err}", folder.display()))?;
+        }
 
         let chosen: Vec<&dj_pioneer::Node> = stick
             .nodes
@@ -312,7 +324,8 @@ impl Shared {
             .map(|id| {
                 let track = stick.track(*id);
                 let size = track.map_or(0, |track| size(&stick.path(track)));
-                let there = track.is_some_and(|track| folder.join(shelf(&track.file)).is_file());
+                let there = asked.phrases_only
+                    || track.is_some_and(|track| folder.join(shelf(&track.file)).is_file());
                 (size, there)
             })
             .collect();
@@ -338,7 +351,12 @@ impl Shared {
                 track.title.clone()
             };
             self.note(|run| run.title = title.clone());
-            match self.bring(&stick, track, imports, &folder, &title) {
+            let brought = if asked.phrases_only {
+                self.bring_phrases(&stick, track).map(Some)
+            } else {
+                self.bring(&stick, track, imports, &folder, &title)
+            };
+            match brought {
                 Ok(Some(ours)) => {
                     placed.insert(id, ours);
                 }
@@ -355,6 +373,9 @@ impl Shared {
             return Ok(());
         }
         self.note(|run| run.title.clear());
+        if asked.phrases_only {
+            return Ok(());
+        }
         for node in chosen {
             let tracks: Vec<i64> = node
                 .tracks
@@ -400,6 +421,16 @@ impl Shared {
         });
     }
 
+    /// Only the phrases of one track, for a track the catalogue has.
+    fn bring_phrases(&self, stick: &Stick, track: &dj_pioneer::Track) -> Result<i64, String> {
+        let (_, hash) = heard(stick, track)?;
+        let known = self.library()?.track_with_hash(&hash).map_err(|err| err.to_string())?;
+        let id = known.ok_or("it is not in your library")?;
+        let analysis = stick.analysis(track).filter(|analysis| !analysis.phrases.is_empty());
+        self.phrase(id, &analysis.ok_or("the stick has no phrases for it")?)?;
+        Ok(id)
+    }
+
     /// One track into the catalogue. Nothing when the run was cancelled.
     fn bring(
         &self,
@@ -409,11 +440,7 @@ impl Shared {
         folder: &Path,
         title: &str,
     ) -> Result<Option<i64>, String> {
-        let source = stick.path(track);
-        if !source.is_file() {
-            return Err("the file is not on the stick".into());
-        }
-        let hash = audio_hash(&source).map_err(|err| err.to_string())?;
+        let (source, hash) = heard(stick, track)?;
         let known = {
             let library = self.library()?;
             let id = library.track_with_hash(&hash).map_err(|err| err.to_string())?;
@@ -447,6 +474,12 @@ impl Shared {
             }
         };
         let analysis = stick.analysis(track);
+        if let Some(analysis) = &analysis {
+            // A deck does not write these back, so it may hold the track.
+            if let Err(reason) = self.phrase(id, analysis) {
+                self.refuse(title, &format!("its phrases did not come over: {reason}"));
+            }
+        }
         if (self.on_deck)(id) {
             self.refuse(title, "it is on a deck, so its cues and grid were left alone");
         } else if let Some(analysis) = &analysis {
@@ -578,6 +611,40 @@ impl Shared {
         let mut library = self.library()?;
         fill(&mut library, id, analysis).map_err(|err| err.to_string())
     }
+
+    /// The phrases of the stick, in the place of older ones. A stick without
+    /// phrases leaves the ones that are here.
+    fn phrase(&self, id: i64, analysis: &Analysis) -> Result<(), String> {
+        if analysis.phrases.is_empty() {
+            return Ok(());
+        }
+        let mut library = self.library()?;
+        let track = library.track(id).map_err(|err| err.to_string())?;
+        let rate = track.and_then(|track| track.sample_rate).ok_or("its sample rate is not known")?;
+        let rate = f64::from(rate);
+        let phrases: Vec<Phrase> = analysis
+            .phrases
+            .iter()
+            .map(|phrase| Phrase {
+                start_frame: phrase.start * rate,
+                end_frame: phrase.end * rate,
+                kind: phrase.kind.into(),
+            })
+            .collect();
+        library.set_phrases(id, &phrases).map_err(|err| err.to_string())?;
+        self.note(|run| run.phrases += 1);
+        Ok(())
+    }
+}
+
+/// A track's file on the stick, and the hash of its audio.
+fn heard(stick: &Stick, track: &dj_pioneer::Track) -> Result<(PathBuf, [u8; 32]), String> {
+    let source = stick.path(track);
+    if !source.is_file() {
+        return Err("the file is not on the stick".into());
+    }
+    let hash = audio_hash(&source).map_err(|err| err.to_string())?;
+    Ok((source, hash))
 }
 
 /// The grid and the cues of the stick, where the catalogue has none of its own.
@@ -1044,7 +1111,7 @@ mod tests {
         let target = bench.dir.join("imports/one.wav");
         assert_eq!(shared.copy(&source, &target, &hash), Ok(None));
         assert_eq!(std::fs::read_dir(bench.dir.join("imports")).unwrap().count(), 0);
-        let asked = Import { path: root, playlists: vec![1, 2] };
+        let asked = Import { path: root, playlists: vec![1, 2], phrases_only: false };
         shared.import(&asked).unwrap();
         assert!(shared.look().cancelled);
         assert!(bench.library().nodes().unwrap().is_empty());
@@ -1066,6 +1133,7 @@ mod tests {
                 (2, Mark { start: 0.03, end: Some(0.06) }),
             ],
             memory: vec![point(0.0101), Mark { start: 0.04, end: Some(0.08) }],
+            phrases: Vec::new(),
         };
         // Twice, as when the stick comes back.
         fill(&mut library, id, &analysis).unwrap();
@@ -1092,6 +1160,101 @@ mod tests {
         library.set_grid(id, &mine).unwrap();
         fill(&mut library, id, &analysis).unwrap();
         assert_eq!(library.grid(id).unwrap(), Some(mine), "a grid set by hand stays");
+    }
+
+    /// Phrases as rekordbox leaves them on a stick, for every track on it: two
+    /// phrases of one beat, the second of this kind.
+    fn phrased(root: &Path, kind: u8) {
+        let stick = Stick::open(root).unwrap();
+        for id in stick.nodes.iter().flat_map(|node| &node.tracks) {
+            let audio = format!("/{}", stick.track(*id).unwrap().file.to_str().unwrap().replace('\\', "/"));
+            let folder = root.join("PIONEER/USBANLZ").join(rekordcrate::device::layout::anlz_folder(&audio));
+            std::fs::create_dir_all(&folder).unwrap();
+            let section = |name: &[u8; 4], head: &[u8], content: &[u8]| {
+                let mut out = name.to_vec();
+                out.extend_from_slice(&(12 + head.len() as u32).to_be_bytes());
+                out.extend_from_slice(&((12 + head.len() + content.len()) as u32).to_be_bytes());
+                [out, head.to_vec(), content.to_vec()].concat()
+            };
+            let file = |section: Vec<u8>| {
+                let mut out = b"PMAI".to_vec();
+                out.extend_from_slice(&28u32.to_be_bytes());
+                out.extend_from_slice(&(28 + section.len() as u32).to_be_bytes());
+                [out, vec![0; 16], section].concat()
+            };
+            // Beats at 10, 40, and 70 ms, at 120.00 BPM.
+            let beats: Vec<u8> = [(1u8, 10u8), (2, 40), (3, 70)]
+                .iter()
+                .flat_map(|(beat, ms)| [0, *beat, 0x2e, 0xe0, 0, 0, 0, *ms])
+                .collect();
+            let grid = section(b"PQTZ", &[0, 0, 0, 0, 0, 0x80, 0, 0, 0, 0, 0, 3], &beats);
+            // Mood 1, and the end on beat 3.
+            let head = [0, 0, 0, 24, 0, 2, 0, 1, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0];
+            let mut entries = vec![0; 48];
+            (entries[1], entries[3], entries[5]) = (1, 1, 1);
+            (entries[25], entries[27], entries[29]) = (2, 2, kind);
+            std::fs::write(folder.join("ANLZ0000.DAT"), file(grid)).unwrap();
+            std::fs::write(folder.join("ANLZ0000.EXT"), file(section(b"PSSI", &head, &entries))).unwrap();
+        }
+    }
+
+    fn phrases(bench: &Bench, id: i64) -> Vec<(f64, f64, String)> {
+        let phrases = bench.library().phrases(id).unwrap();
+        phrases
+            .into_iter()
+            .map(|phrase| (phrase.start_frame.round(), phrase.end_frame.round(), phrase.kind))
+            .collect()
+    }
+
+    #[test]
+    fn phrases_come_over_also_for_a_track_on_a_deck() {
+        let bench = Bench::with_deck("phrases", |_| true);
+        let root = bench.stick(&[("one.wav", 3)]);
+        phrased(&root, 5);
+        let run = bench.run(&root);
+        assert_eq!((run.added, run.phrases, run.phrases_only), (1, 1, false), "{run:?}");
+        let id = bench.track(run.playlists[0], 0);
+        assert_eq!(
+            phrases(&bench, id),
+            [(441.0, 1764.0, "intro".into()), (1764.0, 3087.0, "chorus".into())]
+        );
+        assert_eq!(bench.library().grid(id).unwrap(), None, "the deck keeps its grid");
+        for kind in dj_pioneer::PHRASE_KINDS {
+            let phrase = Phrase { start_frame: 0.0, end_frame: 1.0, kind: kind.into() };
+            bench.library().set_phrases(id, &[phrase]).expect("the catalogue knows every name");
+        }
+    }
+
+    #[test]
+    fn phrases_alone_change_nothing_else() {
+        let bench = Bench::new("alone");
+        let root = bench.stick(&[("one.wav", 3)]);
+        let first = bench.run(&root);
+        let id = bench.track(first.playlists[0], 0);
+        let grid = Grid::Fixed { bpm: 99.0, origin_frame: 7.0 };
+        bench.library().set_analysed_grid(id, &grid, 1).unwrap();
+        std::fs::remove_dir_all(&root).unwrap();
+
+        let root = bench.stick(&[("one.wav", 3), ("two.wav", 7)]);
+        let only = || {
+            let stick = Stick::open(&root).unwrap();
+            let playlists: Vec<u32> = stick.nodes.iter().map(|node| node.id).collect();
+            bench.go("import", &json!({ "path": root, "playlists": playlists, "phrasesOnly": true }))
+        };
+        let run = only();
+        let reasons: Vec<_> = run.notes.iter().map(|note| note.reason.as_str()).collect();
+        assert_eq!(reasons, ["the stick has no phrases for it", "it is not in your library"]);
+        assert_eq!((run.phrases, run.done, run.phrases_only), (0, 2, true));
+
+        for (kind, name) in [(2, "up"), (6, "outro")] {
+            phrased(&root, kind);
+            let run = only();
+            assert_eq!((run.phrases, run.added, run.known), (1, 0, 0), "{run:?}");
+            assert_eq!(phrases(&bench, id)[1].2, name, "the newer ones take their place");
+        }
+        assert_eq!(bench.library().grid(id).unwrap(), Some(grid));
+        assert_eq!(bench.library().nodes().unwrap().len(), 3, "no new playlist");
+        assert!(!bench.dir.join("imports/STICK/two.wav").exists());
     }
 
     #[test]

@@ -14,6 +14,7 @@
   let path = $state("");
   let stick = $state<Stick | null>(null);
   let chosen = $state(new Set<number>());
+  let phrasesOnly = $state(false);
   let busy = $state(false);
   let error = $state("");
 
@@ -71,7 +72,7 @@
   async function start() {
     if (!stick || !chosen.size) return;
     busy = true;
-    await follow.start(() => importStick(path, [...chosen]));
+    await follow.start(() => importStick(path, [...chosen], phrasesOnly));
     busy = false;
     finished();
   }
@@ -83,7 +84,7 @@
     return on === inside.length ? "all" : "some";
   }
 
-  const submitLabel = $derived(chosen.size > 1 ? `Import ${chosen.size} playlists` : "Import playlist");
+  const submitLabel = $derived(phrasesOnly ? "Import phrases" : chosen.size > 1 ? `Import ${chosen.size} playlists` : "Import playlist");
 </script>
 
 <Modal
@@ -136,7 +137,12 @@
             </ul>
             <p class="note">{picked(nodes, chosen)}</p>
           </div>
-          {#if stick.folder}
+          <span class="caption">Bring</span>
+          <label class="stick-only">
+            <input type="checkbox" bind:checked={phrasesOnly} />
+            <span>Only phrases, for tracks you already have</span>
+          </label>
+          {#if stick.folder && !phrasesOnly}
             <span class="caption">Copy to</span>
             <span class="path" title={stick.folder}>{stick.folder}</span>
           {/if}
@@ -144,7 +150,11 @@
       </div>
     {/if}
     {#if stick}
-      <p class="note">Tracks you already have are not copied. Your own cues, and grids you set by hand, are kept.</p>
+      <p class="note">
+        {phrasesOnly
+          ? "Nothing is copied and no playlist is made. Your cues and grids stay as they are."
+          : "Tracks you already have are not copied. Your own cues, and grids you set by hand, are kept."}
+      </p>
     {:else if busy}
       <p class="note">Reading the USB…</p>
     {/if}

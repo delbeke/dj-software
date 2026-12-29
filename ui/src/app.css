@@ -531,7 +531,8 @@ button.status-box.open,
 }
 
 /* The left wave gives up a line for the gain, in plain small text, and as much
-   below, so its centre stays level with the right wave's. */
+   below, so its centre stays level with the right wave's. The phrases are in
+   the line below. */
 .overview {
   display: grid;
   grid-template-rows: 20px minmax(0, 1fr) 20px;
@@ -647,6 +648,15 @@ button.status-box.open,
 /* Cue heads and numbered flags, over the wave. */
 .wave canvas.marks {
   pointer-events: none;
+}
+
+/* The phrases, right under the wave they belong to. */
+.phrases {
+  display: block;
+  width: 100%;
+  height: 14px;
+  margin-top: 2px;
+  font-variation-settings: "wdth" 85;
 }
 
 /* Library pane: the tree on the left, the tracks on the right. */
@@ -1548,6 +1558,12 @@ body.dragging * {
   align-items: center;
   gap: 8px;
   padding: 3px 8px 3px 0;
+}
+
+.stick-only {
+  display: flex;
+  align-items: center;
+  gap: 8px;
 }
 
 .stick {
