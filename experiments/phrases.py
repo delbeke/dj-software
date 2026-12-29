@@ -70,7 +70,8 @@ def quiet() -> None:
 
 # ---- the catalogue ----
 
-def catalogue(db: Path) -> list[dict]:
+def catalogue(db: Path, playlist: str | None = None) -> list[dict]:
+    """The tracks with phrases of rekordbox, or those of a playlist, which may have none."""
     uri = f"file:{db.as_posix().replace(' ', '%20')}?mode=ro"
     with sqlite3.connect(uri, uri=True) as store:
         ask = lambda sql, *with_: store.execute(sql, with_).fetchall()
@@ -78,7 +79,9 @@ def catalogue(db: Path) -> list[dict]:
         rows = ask(
             "SELECT t.id, t.title, t.artist, t.sample_rate, g.bpm, g.origin_frame, w.peaks FROM tracks t"
             " JOIN grids g ON g.track_id = t.id AND g.mode = 'fixed' JOIN waveforms w ON w.track_id = t.id"
-            " WHERE t.id IN (SELECT track_id FROM phrases) ORDER BY t.id"
+            " WHERE t.id IN (" + ("SELECT track_id FROM phrases" if playlist is None else
+                               "SELECT x.track_id FROM playlist_tracks x JOIN playlists p ON p.id = x.playlist_id WHERE p.name = ?")
+            + ") ORDER BY t.id", *([] if playlist is None else [playlist])
         )
         for id_, title, artist, rate, bpm, origin, picture in rows:
             files = [

@@ -118,6 +118,8 @@ experiments/.venv/Scripts/python experiments/phrases_mark.py --score
 
 The first opens a page to mark where 20 tracks change, starting from the suggestions of block matching. Every change is saved in `phrase-labels.json` beside the catalogue, and the tracks stay the same once they are chosen. Where rekordbox has the wrong beat as the first of a bar, B and Shift B move the bars with their marks, for this page only. Four of the tracks start empty, because a suggestion pulls the ear towards itself: those are the fair test. `--score` compares block matching and rekordbox with the marks of the tracks that are done, those four apart. `--score --all` takes every track.
 
+`--playlist Beatport` marks 10 tracks of that playlist instead, taken by chance, which all start empty and are saved in `phrase-labels-beatport.json`. They need a beat grid and no phrases of rekordbox. A build-up is a rise of 4 bars or more: a short lift before a change is not one.
+
 ### What to keep in mind
 
 The labels of rekordbox are a computer's guess as well. Read rekordbox's terms before a model that learned from them goes into a release. The rule did not learn from them.

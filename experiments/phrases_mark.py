@@ -2,6 +2,7 @@
 
     experiments/.venv/Scripts/python experiments/phrases_mark.py
     experiments/.venv/Scripts/python experiments/phrases_mark.py --score
+    experiments/.venv/Scripts/python experiments/phrases_mark.py --playlist Beatport
 
 The first run picks the tracks, from ones where block matching agrees with
 rekordbox to ones where it does not, and writes them with its suggestions to
@@ -9,7 +10,8 @@ rekordbox to ones where it does not, and writes them with its suggestions to
 the library grows. The page saves every change there. The catalogue is only read.
 
 A suggestion pulls the ear towards itself. So four tracks start empty, and
-`--score` shows them apart: those are the fair test.
+`--score` shows them apart: those are the fair test. With a playlist there are 10
+tracks, taken by chance, that all start empty and have a file of their own.
 """
 
 from __future__ import annotations
@@ -18,6 +20,7 @@ import argparse
 import io
 import json
 import os
+import re
 import threading
 import wave
 import webbrowser
@@ -34,6 +37,7 @@ PAGE = Path(__file__).with_name("phrases_mark.html")
 KINDS = ["intro", "groove", "breakdown", "buildup", "full", "outro"]
 TRACKS = 20
 EMPTY = 4
+FROM_PLAYLIST = 10
 RATE = 44_100
 
 
@@ -54,6 +58,25 @@ def suggest(track: dict) -> list[list]:
     return parts
 
 
+def entry(track: dict, empty: bool) -> dict:
+    suggested = suggest(track)
+    return {
+        "id": track["id"], "artist": track["artist"], "title": track["title"], "empty": empty, "done": False,
+        "suggested": suggested, "parts": [[0, "intro"]] if empty else suggested,
+    }
+
+
+def pick_from(db: Path, playlist: str) -> list[dict]:
+    """Taken by chance before anything is measured, so the easy ones are not favoured."""
+    one_each = list({track["song"]: track for track in phrases.catalogue(db, playlist) if not track["phrases"]}.values())
+    if not one_each:
+        raise SystemExit(f"no tracks with a beat grid in a playlist called {playlist}")
+    chance = np.random.default_rng(5)
+    chosen = [one_each[index] for index in chance.permutation(len(one_each))[:FROM_PLAYLIST]]
+    with ProcessPoolExecutor(phrases.JOBS) as pool:
+        return [entry(track, True) for track in pool.map(phrases.features, chosen)]
+
+
 def pick(db: Path) -> list[dict]:
     with ProcessPoolExecutor(phrases.JOBS) as pool:
         tracks = list(pool.map(phrases.features, phrases.catalogue(db)))
@@ -64,12 +87,7 @@ def pick(db: Path) -> list[dict]:
     chosen = [group[chance.integers(len(group))] for group in np.array_split(np.array(one_each, object), TRACKS)]
     out = []
     for index, track in enumerate(chosen):
-        empty = index % (TRACKS // EMPTY) == 2
-        suggested = suggest(track)
-        out.append({
-            "id": track["id"], "artist": track["artist"], "title": track["title"], "empty": empty, "done": False,
-            "suggested": suggested, "parts": [[0, "intro"]] if empty else suggested,
-        })
+        out.append(entry(track, index % (TRACKS // EMPTY) == 2))
     out = [out[index] for index in chance.permutation(len(out))]
     # Two with suggestions first, to get to know the page, and the empty ones between the rest.
     empty, rest = ([track for track in out if track["empty"] == want] for want in (True, False))
@@ -79,13 +97,13 @@ def pick(db: Path) -> list[dict]:
 
 
 class Labels:
-    def __init__(self, path: Path, db: Path):
+    def __init__(self, path: Path, db: Path, playlist: str | None):
         self.path, self.lock = path, threading.Lock()
         if path.is_file():
             self.tracks = json.loads(path.read_text(encoding="utf-8"))["tracks"]
         else:
             print("choosing the tracks, this takes a moment the first time")
-            self.tracks = pick(db)
+            self.tracks = pick_from(db, playlist) if playlist else pick(db)
             self.write()
 
     def write(self) -> None:
@@ -217,12 +235,13 @@ def score(labels: Labels, library: dict[int, dict], every: bool) -> None:
         if not group:
             continue
         print(f"\n{title}: {len(group)} tracks, {sum(len(t['parts']) - 1 for t in group)} changes")
-        for name, cuts in (("block matching", lambda t: starts(t["suggested"])), ("rekordbox", lambda t: library[t["id"]]["cuts"])):
+        known = all(library[t["id"]]["phrases"] for t in group)
+        for name, cuts in (("block matching", lambda t: starts(t["suggested"])), ("rekordbox", lambda t: library[t["id"]]["cuts"]))[:1 + known]:
             print("  {:<16}within 1 bar: precision {:.2f}, recall {:.2f}, F {:.2f}".format(
                 name, *phrases.rate([(cuts(t), starts(t["parts"])) for t in group], 4.1)))
         theirs = lambda t: [[start, THEIRS[kind]] for start, _, kind in library[t["id"]]["phrases"]]
         for event, wanted in EVENTS.items():
-            for name, parts in (("block matching", lambda t: t["suggested"]), ("rekordbox", theirs)):
+            for name, parts in (("block matching", lambda t: t["suggested"]), ("rekordbox", theirs))[:1 + known]:
                 pairs = [(events(parts(t), wanted), events(t["parts"], wanted)) for t in group]
                 print("  {:<13}{:<16}{:>3} times, by ear {:>3}: precision {:.2f}, recall {:.2f}".format(
                     event, name, *(sum(map(len, side)) for side in zip(*pairs)), *phrases.rate(pairs, 4.1)[:2]))
@@ -237,17 +256,21 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     folder = Path.home() / "Music" / "DJ Library"
     parser.add_argument("--db", type=Path, default=folder / "dj-library.sqlite")
-    parser.add_argument("--labels", type=Path, default=folder / "phrase-labels.json")
+    parser.add_argument("--playlist", help="mark tracks of this playlist instead, which need no phrases of rekordbox")
+    parser.add_argument("--labels", type=Path, help="phrase-labels.json beside the catalogue, or one named after the playlist")
     parser.add_argument("--port", type=int, default=47330)
     parser.add_argument("--no-browser", action="store_true")
     parser.add_argument("--score", action="store_true", help="compare the marks with the detector and with rekordbox")
     parser.add_argument("--all", action="store_true", help="also score the tracks that are not marked as done")
     args = parser.parse_args()
+    if args.labels is None:
+        own = "-" + re.sub(r"\W+", "-", args.playlist.lower()) if args.playlist else ""
+        args.labels = folder / f"phrase-labels{own}.json"
     if args.score and not args.labels.is_file():
         parser.error(f"there are no marks yet in {args.labels}")
-    labels = Labels(args.labels, args.db)
+    labels = Labels(args.labels, args.db, args.playlist)
     chosen = {track["id"] for track in labels.tracks}
-    library = {track["id"]: track for track in phrases.catalogue(args.db) if track["id"] in chosen}
+    library = {track["id"]: track for track in phrases.catalogue(args.db, args.playlist) if track["id"] in chosen}
     for track in labels.tracks:
         if track["id"] not in library:
             print(f"not found, so left out: {track['artist']} - {track['title']}")
