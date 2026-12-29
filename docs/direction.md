@@ -235,6 +235,32 @@ One effect at a time, on one channel or on the whole mix, worked from the BEAT F
 - The knob is taken wherever it is while the effect is off. While it is on, it has to catch the depth first.
 - The screen shows the length and the channel in one box, because the FLX4 has no display for them.
 
+## Channel knob
+
+The CFX knob under the EQ plays one of two effects, a filter or noise. The choice and the switch are for both decks at once. The app starts with the filter, switched on.
+
+| Control | Does |
+|---|---|
+| SMART CFX | The knobs on or off. Off, the music is untouched wherever they stand. The button is lit while they are on |
+| SHIFT + SMART CFX | Opens a list of the effects in the middle of the screen. Again while it is open goes to the next one, and after the last to the first |
+
+The first press only opens the list, so looking does not change the sound. It closes two seconds after the last press. Choosing an effect does not switch the knobs on or off.
+
+| Position | Filter | Noise |
+|---|---|---|
+| 12 o'clock | The file, untouched | The file, untouched |
+| Left | A low-pass closes, down to 120 Hz | A hiss that darkens into a rumble, down to 200 Hz |
+| Right | A high-pass closes, up to 10 kHz | A hiss that thins out, up to 10 kHz |
+
+- Noise is added on top of the music, and the music stays as it is. Pioneer documents that, the direction of the knob, and that the EQ works on the noise. The numbers are ours.
+- It comes in over the first 40% of the turn from 12 o'clock, with the taper of a volume fader, so it does not drop away beside the centre. After that the knob changes its colour, and its loudness by no more than about 4 dB either way, so a sweep back to 12 o'clock is a build-up that ends in nothing.
+- Its filter rings by 12 dB at the cutoff, which gives the sweep a pitch.
+- The EQ, TRIM, the channel fader, and the headphone cue work on it as on a track. Auto gain does not, so another track does not change the noise.
+- It also sounds on a stopped or an empty deck, so a spare channel can play noise with its fader as the volume.
+- Where it has just come in whole, on the right, it is 10 dB quieter than a track at the auto gain target. `effects.noise_db` in `dj.toml` changes that, because the FLX4 has no knob for it.
+- Another effect, or on and off, with the knob turned fades in 10 ms.
+- FX SELECT in the BEAT FX section is for the [effect](#effect), and stays free until there is a second one.
+
 ## Loudness
 
 Three stages, in this order: auto gain and TRIM on each deck, and a limiter at the end.

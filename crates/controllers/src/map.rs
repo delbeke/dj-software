@@ -43,6 +43,9 @@ pub enum Output {
     Browse(i32),
     /// The browse knob was pressed. The screen decides what that means.
     BrowsePress,
+    /// Open the list of effects for the filter knobs, or go to the next one while
+    /// it is open. The host knows which.
+    ColorFxList,
     /// Load the library's current row onto this deck, from 0.
     Load(u8),
     /// The controller switched this deck's pads to `mode`, numbered as in
@@ -155,6 +158,10 @@ enum Action {
     Trim,
     Filter,
     CueMix,
+    /// The filter knobs on or off.
+    ColorFx,
+    /// The list of effects for the filter knobs.
+    ColorFxList,
     /// The effect's on/off button.
     Fx,
     FxDepth,
@@ -375,6 +382,8 @@ impl FileBind {
                 | Action::CueMix
                 | Action::Browse
                 | Action::BrowsePress
+                | Action::ColorFx
+                | Action::ColorFxList
                 | Action::Fx
                 | Action::FxDepth
                 | Action::FxBeats
@@ -487,7 +496,7 @@ impl FileLight {
         }
         let deck = match self.deck {
             Some(deck) if deck >= 1 => deck - 1,
-            None if matches!(self.show.as_str(), "fx" | "master-cue") => 0,
+            None if matches!(self.show.as_str(), "fx" | "color-fx" | "master-cue") => 0,
             _ => return Err("a light's deck is numbered from 1".into()),
         };
         let show = match self.show.as_str() {
@@ -497,6 +506,7 @@ impl FileLight {
             "headphone-cue" => Show::HeadphoneCue,
             "master-cue" => Show::MasterCue,
             "fx" => Show::Fx,
+            "color-fx" => Show::ColorFx,
             "level" => Show::Level,
             "hot-cue" => match self.slot {
                 Some(slot) if (1..=8).contains(&slot) => Show::HotCue(slot - 1),
@@ -546,6 +556,8 @@ impl Action {
             "trim" => Self::Trim,
             "filter" => Self::Filter,
             "cue-mix" => Self::CueMix,
+            "color-fx" => Self::ColorFx,
+            "color-fx-list" => Self::ColorFxList,
             "fx" => Self::Fx,
             "fx-depth" => Self::FxDepth,
             "fx-beats" => Self::FxBeats,
@@ -710,6 +722,8 @@ impl Session {
             Action::LoopRoll if pressed => Command::LoopRoll(bind.beats),
             Action::LoopRoll => Command::LoopRollRelease,
             Action::BeatJump => Command::BeatJump(bind.beats),
+            Action::ColorFx => Command::SetColorFxOn(!now.color_fx_on()),
+            Action::ColorFxList => return Some(Output::ColorFxList),
             Action::Fx => Command::SetFx(!now.fx()),
             Action::FxBeats => Command::StepFxBeats(bind.sign.clamp(-100, 100) as i8),
             Action::FxTarget => {
@@ -1802,6 +1816,7 @@ range = 0.08
         loaded: bool,
         armed: bool,
         tempo: Option<f64>,
+        color_fx_off: bool,
         fx: bool,
         fx_depth: f64,
         eq_high: Option<f64>,
@@ -1824,6 +1839,9 @@ range = 0.08
         }
         fn armed(&self, _deck: u8) -> bool {
             self.armed
+        }
+        fn color_fx_on(&self) -> bool {
+            !self.color_fx_off
         }
         fn fx(&self) -> bool {
             self.fx
@@ -2054,6 +2072,27 @@ range = 0.08
             vec![Output::CueMix(1.0)],
             "a sweep across the whole knob is taken"
         );
+    }
+
+    #[test]
+    fn flx4_smart_cfx_switches_the_knobs_and_with_shift_opens_the_list() {
+        let mut session = flx4();
+        let mut state = Deckish::default();
+        let one = |on| vec![Output::Deck { deck: 0, command: Command::SetColorFxOn(on) }];
+        let light = |state: &Deckish| {
+            let map = flx4().map().clone();
+            let light = map.lights().iter().find(|light| light.show == Show::ColorFx).cloned();
+            light.map(|light| light.message(light.value(state, false)))
+        };
+        assert_eq!(light(&state), Some([0x96, 0, 127]));
+        assert_eq!(session.handle(note(6, 0, 127), &state), one(false));
+        assert_eq!(session.handle(note(6, 0, 0), &state), vec![]);
+        state.color_fx_off = true;
+        assert_eq!(light(&state), Some([0x96, 0, 0]));
+        assert_eq!(session.handle(note(6, 0, 127), &state), one(true));
+        // Shift is in the number. It works with the knobs off too.
+        assert_eq!(session.handle(note(6, 8, 127), &state), vec![Output::ColorFxList]);
+        assert_eq!(session.handle(note(6, 8, 0), &state), vec![]);
     }
 
     #[test]

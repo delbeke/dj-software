@@ -1658,3 +1658,44 @@ body.dragging * {
   color: #f2d290;
   font-size: 13px;
 }
+
+/* The list of effects, in the middle of the window while the controller chooses. */
+.effect-list {
+  position: fixed;
+  top: 50%;
+  left: 50%;
+  z-index: 45;
+  display: grid;
+  gap: 2px;
+  width: 280px;
+  padding: 10px;
+  transform: translate(-50%, -50%);
+  border: 1px solid var(--divider);
+  background: var(--ground);
+  font-family: Bahnschrift, "Arial Narrow", sans-serif;
+  font-variation-settings: "wdth" 85;
+  font-weight: 600;
+  pointer-events: none;
+}
+
+.effect-list .head {
+  display: flex;
+  justify-content: space-between;
+  padding: 0 2px 6px;
+  color: var(--text-quiet);
+  font-size: 11px;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+}
+
+.effect-list .effect {
+  padding: 10px 14px;
+  background: var(--key);
+  font-size: 20px;
+  line-height: 1.2;
+}
+
+.effect-list .effect[aria-current="true"] {
+  background: var(--key-on);
+  box-shadow: inset 3px 0 0 var(--text);
+}

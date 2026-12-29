@@ -5,7 +5,7 @@ mod heap;
 
 use std::f64::consts::PI;
 
-use dj_engine::{Audio, BeatGrid, Command, CueSlot, Engine, EqBand, FxTarget};
+use dj_engine::{Audio, BeatGrid, ColorFx, Command, CueSlot, Engine, EqBand, FxTarget};
 use heap::counted;
 
 fn tone(frequency: f64, sample_rate: u32, frames: u32) -> Audio {
@@ -81,6 +81,16 @@ fn commands_and_rendering_do_not_allocate() {
             engine.process_limited(&mut buffer, &mut cue);
             engine.process(&mut buffer);
             engine.process_buses(&mut buffer, &mut cue);
+        }
+        for color in [ColorFx::Noise, ColorFx::Filter, ColorFx::Noise] {
+            engine.apply(0, Command::SetColorFx(color));
+            engine.apply(0, Command::SetNoiseLevel(0.2));
+            engine.apply(0, Command::SetColorFxOn(false));
+            engine.process(&mut buffer);
+            engine.apply(0, Command::SetColorFxOn(true));
+            for _ in 0..5 {
+                engine.process(&mut buffer);
+            }
         }
         engine.apply(0, Command::SetFxDepth(0.7));
         engine.apply(0, Command::SetFx(true));

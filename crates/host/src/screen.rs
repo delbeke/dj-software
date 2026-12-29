@@ -30,6 +30,7 @@ use crate::booth::{Output as DeckOutput, Prepared, Stage};
 use crate::handover::LoadTicket;
 use crate::config::{config_path, Config};
 use crate::desk::{Desk, OnDeck};
+use crate::gain::noise_level;
 use crate::snapshot::DeckCues;
 use crate::library::{database_path, engine_grid, memory_frames, pad_of};
 use crate::output::Directed;
@@ -110,6 +111,12 @@ pub fn serve(options: &ScreenOptions) -> Result<(), HostError> {
     let _ = producer.push(Directed {
         deck: 0,
         command: Command::SetFxFeedback(config.effects.echo_feedback as f32),
+    });
+    let _ = producer.push(Directed {
+        deck: 0,
+        command: Command::SetNoiseLevel(noise_level(
+            config.mixer.auto_gain_lufs + config.effects.noise_db,
+        )),
     });
     let _ = producer.push(Directed {
         deck: 0,

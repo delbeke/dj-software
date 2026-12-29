@@ -20,9 +20,48 @@ pub(crate) fn auto_gain(loudness: Option<(f64, f64)>, target: f64) -> f32 {
     10f64.powf(db / 20.0) as f32
 }
 
+/// The loudness of the noise on the channel knob where it has just come in
+/// whole, right of the centre, at a level of 1. Measured, see the test.
+const FULL_NOISE_LUFS: f64 = 1.2;
+
+/// The level that makes that noise as loud as `lufs`.
+pub fn noise_level(lufs: f64) -> f32 {
+    10f64.powf((lufs - FULL_NOISE_LUFS) / 20.0) as f32
+}
+
 #[cfg(test)]
 mod tests {
+    use dj_engine::{ColorFx, Command, Engine};
+
     use super::*;
+
+    #[test]
+    fn the_noise_is_as_loud_as_asked() {
+        let mut heard = Vec::new();
+        // Along the whole knob, except where it fades in.
+        for position in [0.0, 0.1, 0.2, 0.3, 0.7, 0.8, 0.9, 1.0] {
+            let mut engine = Engine::new(48_000);
+            engine.set_crossfader(0.0);
+            engine.apply(0, Command::SetColorFx(ColorFx::Noise));
+            engine.apply(0, Command::SetNoiseLevel(noise_level(-21.0)));
+            engine.apply(0, Command::SetFilter(position));
+            let mut output = vec![[0.0; 2]; 48_000 * 4];
+            engine.process(&mut output);
+            let loudness = dj_analyser::measure_loudness(&output, 48_000).unwrap();
+            heard.push((position, loudness));
+        }
+        for (position, loudness) in heard {
+            let off = loudness.integrated_lufs + 21.0;
+            // The ring makes some places louder, most of all a thin hiss. A rumble
+            // counts for less than a hiss, so the left end is quieter.
+            let allowed = match position {
+                0.7 => -0.5..0.5,
+                _ => -5.0..4.5,
+            };
+            assert!(allowed.contains(&off), "{off} at {position}");
+            assert!(loudness.peak < 0.5, "{} at {position}", loudness.peak);
+        }
+    }
 
     fn db(loudness: Option<(f64, f64)>) -> f64 {
         20.0 * f64::from(auto_gain(loudness, -11.0)).log10()

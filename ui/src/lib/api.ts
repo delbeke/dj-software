@@ -255,6 +255,7 @@ export type LiveMessage = {
   /** Half the travel of the tempo faders: 0.08 is ±8%. */
   tempoRange?: number;
   quantize?: Snap;
+  colorFx?: ColorEffect;
   fx?: Effect;
   /** Whether the crossfader is in the mix, not where it stands. */
   crossfader?: boolean;
@@ -267,7 +268,16 @@ export type LiveMessage = {
 };
 
 /** The part of the feed that is about both decks. */
-export type DeskState = Pick<LiveMessage, "tempoRange" | "quantize" | "master" | "sync" | "fx" | "crossfader" | "loadLock" | "autoGain" | "limitDb">;
+export type DeskState = Pick<LiveMessage, "tempoRange" | "quantize" | "master" | "sync" | "colorFx" | "fx" | "crossfader" | "loadLock" | "autoGain" | "limitDb">;
+
+/** What the CFX knobs play, in the order the controller steps through. */
+export const COLOR_EFFECTS = [
+  ["filter", "Filter"],
+  ["noise", "Noise"],
+] as const;
+
+/** The effect on the CFX knobs. `list` is whether the controller has the list open. */
+export type ColorEffect = { on: boolean; effect: (typeof COLOR_EFFECTS)[number][0]; list: boolean };
 
 /** Low Cut Echo. `deck` is the channel it is on, null on the whole mix. */
 export type Effect = { on: boolean; depth: number; beats: number; deck: number | null };

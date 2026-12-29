@@ -39,6 +39,9 @@
 //! # How much of each echo comes back in the next one, 0 to 0.9. Lower is a
 //! # shorter tail: 0.3 loses 10 dB per repeat, 0.4 loses 8, 0.6 loses 4.
 //! echo_feedback = 0.4
+//! # How loud the noise on the CFX knobs is, in dB against a track at
+//! # auto_gain_lufs. -40 to 0. TRIM and the channel fader work on it too.
+//! noise_db = -10
 //! ```
 
 use std::path::{Path, PathBuf};
@@ -140,11 +143,16 @@ impl Default for MixerConfig {
 pub struct EffectsConfig {
     /// How much of each repeat of Low Cut Echo comes back in the next one.
     pub echo_feedback: f64,
+    /// Loudness of the noise on the channel knob, against `auto_gain_lufs`.
+    pub noise_db: f64,
 }
 
 impl Default for EffectsConfig {
     fn default() -> Self {
-        Self { echo_feedback: 0.4 }
+        Self {
+            echo_feedback: 0.4,
+            noise_db: -10.0,
+        }
     }
 }
 
@@ -201,6 +209,12 @@ impl Config {
         if !(0.0..=0.9).contains(&feedback) {
             return Err(HostError::Usage(format!(
                 "config: effects.echo_feedback has to be between 0 and 0.9, got {feedback}"
+            )));
+        }
+        let noise = config.effects.noise_db;
+        if !(-40.0..=0.0).contains(&noise) {
+            return Err(HostError::Usage(format!(
+                "config: effects.noise_db has to be between -40 and 0, got {noise}"
             )));
         }
         Ok(config)
@@ -303,6 +317,16 @@ mod tests {
         assert!(Config::parse("[effects]\necho_feedback = 1\n").is_err());
         assert!(Config::parse("[effects]\necho_feedback = -0.1\n").is_err());
         assert!(Config::parse("[effects]\necho_feedback = nan\n").is_err());
+    }
+
+    #[test]
+    fn the_noise_level_is_read_and_checked() {
+        assert_eq!(Config::default().effects.noise_db, -10.0);
+        let config = Config::parse("[effects]\nnoise_db = -6\n").unwrap();
+        assert_eq!(config.effects.noise_db, -6.0);
+        for wrong in ["1", "-41", "nan"] {
+            assert!(Config::parse(&format!("[effects]\nnoise_db = {wrong}\n")).is_err());
+        }
     }
 
     #[test]

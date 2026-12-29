@@ -3,7 +3,7 @@
 //! Sync and the choice of the master deck are in `sync.rs`. A cue the master
 //! has not reached yet can start another deck.
 
-use dj_protocol::{Command, CueSlot, FxTarget, Quantize};
+use dj_protocol::{ColorFx, Command, CueSlot, FxTarget, Quantize};
 use crate::deck::Deck;
 use crate::echo::Echo;
 use crate::eq::Glide;
@@ -14,7 +14,8 @@ use crate::sync::Sync;
 const CHUNK: usize = 256;
 /// How long switching the crossfader on or off takes.
 const CROSSFADER_SWITCH_SECONDS: f64 = 0.01;
-/// How long a turn of TRIM takes to be heard in full, so it does not crackle.
+/// How long a turn of TRIM or a new auto gain takes to be heard in full, so it
+/// does not crackle.
 const TRIM_SECONDS: f64 = 0.01;
 /// How long a move of a channel fader or the crossfader takes to be heard in full.
 const FADER_SECONDS: f64 = 0.01;
@@ -22,16 +23,17 @@ const FADER_SECONDS: f64 = 0.01;
 /// How slowly a level meter falls, about 29 dB in a second. It rises at once.
 const METER_SECONDS: f64 = 0.3;
 
-/// The gain in front of the channel fader: the track's own, and the knob.
+/// The gains in front of the channel fader: the track's own, which the deck
+/// applies before its EQ, and the TRIM knob after it.
 struct Strip {
     /// Brings this track to the common loudness.
     auto: f32,
     /// `auto`, or 1 while auto gain is off. Only moves while the deck is stopped.
     applied: f32,
     trim: f32,
-    /// `applied` times `trim`, as heard.
+    /// `trim`, as heard.
     heard: Glide,
-    /// The peak after EQ, filter, and this gain, falling slowly.
+    /// The peak after both gains, EQ, and filter, falling slowly.
     level: f32,
 }
 
@@ -69,6 +71,9 @@ pub struct Engine {
     master_cue: bool,
     /// Per deck, whether that deck is in the channel-cue sum.
     headphone_cue: Vec<bool>,
+    /// What the channel knobs play. One choice for all decks.
+    color_fx: ColorFx,
+    color_fx_on: bool,
     /// The one effect, on a channel or on the mix.
     echo: Echo,
     /// The main output, then the headphones.
@@ -100,9 +105,10 @@ impl Engine {
     pub fn with_decks(count: usize, output_rate: u32) -> Self {
         let count = count.max(1);
         let mut decks = Vec::with_capacity(count);
-        for _ in 0..count {
+        for index in 0..count {
             let mut deck = Deck::new();
             deck.set_key_lock(true);
+            deck.seed_noise(index as u32);
             decks.push(deck);
         }
         Self {
@@ -117,6 +123,8 @@ impl Engine {
             cue_mix: 0.0,
             master_cue: false,
             headphone_cue: vec![false; count],
+            color_fx: ColorFx::default(),
+            color_fx_on: true,
             echo: Echo::new(count, output_rate),
             limiters: [Limiter::new(output_rate), Limiter::new(output_rate)],
             output_rate,
@@ -207,7 +215,7 @@ impl Engine {
         if let Some(strip) = self.strips.get_mut(index).filter(|_| gain.is_finite()) {
             strip.auto = gain.max(0.0);
             strip.applied = if on { strip.auto } else { 1.0 };
-            strip.heard = Glide::at(strip.applied * strip.trim);
+            self.decks[index].set_track_gain(strip.applied);
         }
     }
 
@@ -307,6 +315,16 @@ impl Engine {
     /// Whether deck `index` is in the channel-cue sum. An unknown deck is off.
     pub fn headphone_cue(&self, index: usize) -> bool {
         self.headphone_cue.get(index).copied().unwrap_or(false)
+    }
+
+    /// What the channel knobs play.
+    pub fn color_fx(&self) -> ColorFx {
+        self.color_fx
+    }
+
+    /// Whether the channel knobs do anything.
+    pub fn color_fx_on(&self) -> bool {
+        self.color_fx_on
     }
 
     /// Whether the effect is switched on. Its last repeats can still sound
@@ -430,6 +448,17 @@ impl Engine {
                 if exists {
                     self.echo.target = target;
                 }
+            }
+            Command::SetColorFx(color) => {
+                self.color_fx = color;
+                self.decks.iter_mut().for_each(|deck| deck.apply(command));
+            }
+            Command::SetColorFxOn(on) => {
+                self.color_fx_on = on;
+                self.decks.iter_mut().for_each(|deck| deck.apply(command));
+            }
+            Command::SetNoiseLevel(_) => {
+                self.decks.iter_mut().for_each(|deck| deck.apply(command));
             }
             Command::SetMaster => self.set_master((deck < self.decks.len()).then_some(deck)),
             Command::ArmStartOnNextCue => {
@@ -567,6 +596,14 @@ impl Engine {
         self.update_bends();
         let count = master.len();
         let rate = self.output_rate;
+        let glide = (f64::from(rate) * TRIM_SECONDS) as u32;
+        for (strip, deck) in self.strips.iter_mut().zip(&mut self.decks) {
+            if !deck.is_playing() {
+                strip.applied = if self.auto_gain_on { strip.auto } else { 1.0 };
+            }
+            deck.aim_track_gain(strip.applied, glide);
+            strip.heard.aim(strip.trim, glide);
+        }
         for index in 0..self.decks.len() {
             let mates = if self.decks[index].is_gliding() {
                 self.mates(index)
@@ -576,13 +613,6 @@ impl Engine {
             self.decks[index].process(&mut self.buffers[index][..count], rate);
             // A glide moved the tempo, and the other deck goes along.
             self.pull(index, mates);
-        }
-        let glide = (f64::from(rate) * TRIM_SECONDS) as u32;
-        for (strip, deck) in self.strips.iter_mut().zip(&self.decks) {
-            if !deck.is_playing() {
-                strip.applied = if self.auto_gain_on { strip.auto } else { 1.0 };
-            }
-            strip.heard.aim(strip.applied * strip.trim, glide);
         }
         self.mix(master, cue);
         for strip in &mut self.strips {

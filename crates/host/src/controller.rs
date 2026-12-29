@@ -105,6 +105,15 @@ pub(crate) fn attach(
                     panel.browse_press();
                     continue;
                 }
+                Output::ColorFxList => {
+                    if !panel.press_list(Instant::now()) {
+                        continue;
+                    }
+                    Directed {
+                        deck: 0,
+                        command: Command::SetColorFx(panel.look(|shot| shot.color_fx).next()),
+                    }
+                }
                 Output::Load(deck) => {
                     panel.load(deck);
                     continue;

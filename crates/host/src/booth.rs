@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 use cpal::traits::{DeviceTrait, StreamTrait};
 use cpal::StreamConfig;
 use dj_engine::{Audio, BeatGrid, CueSlot, Engine, Pad, HOT_CUES, MEMORY_CUES};
-use dj_protocol::{CuePoint, DeckState, GainState, LiveState};
+use dj_protocol::{ColorFxState, CuePoint, DeckState, GainState, LiveState};
 use rtrb::Consumer;
 
 use crate::handover::{Handover, LoadTicket};
@@ -193,6 +193,11 @@ impl Stage {
             loads: self.panel.loads(),
             master: shot.master,
             sync: shot.sync,
+            color_fx: ColorFxState {
+                on: shot.color_fx_on,
+                effect: shot.color_fx,
+                list: self.panel.list_open(Instant::now()),
+            },
             fx: shot.fx,
             crossfader: shot.crossfader_on,
             load_lock: self.load_lock(),

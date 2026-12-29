@@ -104,6 +104,26 @@ pub enum EqBand {
     High,
 }
 
+/// What the filter knob of a deck plays.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ColorFx {
+    #[default]
+    Filter,
+    /// White noise through a filter, on top of the music.
+    Noise,
+}
+
+impl ColorFx {
+    /// The next one in the list on the screen, and after the last the first.
+    pub fn next(self) -> Self {
+        match self {
+            Self::Filter => Self::Noise,
+            Self::Noise => Self::Filter,
+        }
+    }
+}
+
 /// What the effect is on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FxTarget {
@@ -297,6 +317,18 @@ pub enum Command {
     /// closed high-pass. The cutoff moves with the position. A value that is
     /// not a number is ignored. Values outside 0 to 1 stop at the ends.
     SetFilter(f32),
+    /// What the filter knob of every deck plays: the filter, or noise on top of
+    /// the music. It takes over where the knob is, without a click. The deck
+    /// index is ignored.
+    SetColorFx(ColorFx),
+    /// Whether those knobs do anything. Off leaves the music alone wherever they
+    /// stand, and on goes on from there, both without a click. The deck index is
+    /// ignored.
+    SetColorFxOn(bool),
+    /// How loud the noise is, as a gain on noise that just reaches full scale.
+    /// It stays between 0 and 1. A value that is not a number is ignored. The
+    /// deck index is ignored.
+    SetNoiseLevel(f32),
     /// Switch the effect, Low Cut Echo, on or off. Off stops feeding it, and
     /// the repeats already made ring out. The deck index is ignored here and
     /// in the other effect commands.

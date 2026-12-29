@@ -7,7 +7,7 @@
 use std::time::Instant;
 
 use dj_engine::{
-    BeatGrid, CueSlot, Deck, Engine, EqBand, FxTarget, Pad, Quantize, SyncMode, HOT_CUES,
+    BeatGrid, ColorFx, CueSlot, Deck, Engine, EqBand, FxTarget, Pad, Quantize, SyncMode, HOT_CUES,
     MEMORY_CUES,
 };
 use dj_protocol::FxState;
@@ -37,6 +37,8 @@ pub struct Snapshot {
     pub auto_gain_on: bool,
     /// How far the limiter turned the main output down, as a gain.
     pub limiting: f64,
+    pub color_fx: ColorFx,
+    pub color_fx_on: bool,
     pub fx: FxState,
 }
 
@@ -109,6 +111,8 @@ impl Snapshot {
             cue_mix: engine.cue_mix().into(),
             auto_gain_on: engine.auto_gain_on(),
             limiting: engine.limiting().into(),
+            color_fx: engine.color_fx(),
+            color_fx_on: engine.color_fx_on(),
             fx: FxState {
                 on: engine.fx(),
                 depth: engine.fx_depth().into(),

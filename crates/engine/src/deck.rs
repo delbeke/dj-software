@@ -7,7 +7,7 @@ use dj_protocol::{
     BeatGrid, Command, CueSlot, EqBand, Pad, Quantize, HOT_CUES, MEMORY_CUES,
 };
 
-use crate::eq::Tone;
+use crate::eq::{Glide as GainGlide, Tone};
 use crate::keylock::KeyLock;
 use crate::sinc::{Sinc, HALF};
 
@@ -203,8 +203,11 @@ pub struct Deck {
     /// Exact frames, packed from index 0. Empty slots stay empty.
     memory_cues: [Option<f64>; MEMORY_CUES],
     scheduled: Option<Scheduled>,
-    /// Isolator and filter. Built with the deck, so the callback does not allocate.
+    /// Isolator, filter, and noise. Built with the deck, so the callback does not allocate.
     tone: Tone,
+    /// The auto gain of the track. It comes before the EQ, so it does not reach
+    /// the noise.
+    track_gain: GainGlide,
 }
 
 impl Deck {
@@ -243,6 +246,7 @@ impl Deck {
             memory_cues: [None; MEMORY_CUES],
             scheduled: None,
             tone: Tone::new(),
+            track_gain: GainGlide::at(1.0),
         }
     }
 
@@ -347,6 +351,9 @@ impl Deck {
             Command::Scan(rate) => self.scan(rate),
             Command::SetEq(band, gain) => self.set_eq(band, gain),
             Command::SetFilter(position) => self.set_filter(position),
+            Command::SetColorFx(color) => self.tone.set_color(color),
+            Command::SetColorFxOn(on) => self.tone.set_color_on(on),
+            Command::SetNoiseLevel(level) => self.tone.set_noise_level(level),
             // The engine answers these itself. They are listed, so a new
             // command does not compile until it has a place.
             Command::Sync
@@ -394,6 +401,22 @@ impl Deck {
     /// not a number is ignored. Values outside 0 to 1 stop at the ends.
     pub fn set_filter(&mut self, position: f32) {
         self.tone.set_filter(position);
+    }
+
+    /// Give this deck its own noise. Each deck of a mix needs another number.
+    pub(crate) fn seed_noise(&mut self, deck: u32) {
+        self.tone.seed_noise(deck);
+    }
+
+    /// Bring the gain of the track to `gain` over `frames`. While nothing plays
+    /// it is there at once.
+    pub(crate) fn aim_track_gain(&mut self, gain: f32, frames: u32) {
+        self.track_gain.aim(gain, frames);
+    }
+
+    /// The gain of a track that was just loaded.
+    pub(crate) fn set_track_gain(&mut self, gain: f32) {
+        self.track_gain = GainGlide::at(gain);
     }
 
     /// Filter position. `0.5` until a command changes it.
@@ -849,10 +872,11 @@ impl Deck {
         if self.searching {
             output.fill([0.0, 0.0]);
             self.platter_gain = None;
+            self.track_gain = GainGlide::at(self.track_gain.target);
             self.stretching = false;
             self.key.clear();
             if output_rate != 0 {
-                self.tone.drain(output.len(), output_rate);
+                self.tone.idle(output, output_rate);
             }
             return;
         }
@@ -869,11 +893,12 @@ impl Deck {
         if !playable || !self.audible() || output_rate == 0 {
             output.fill([0.0, 0.0]);
             self.platter_gain = None;
+            self.track_gain = GainGlide::at(self.track_gain.target);
             self.stretching = false;
             self.key.clear();
             self.decay_gestures(output.len(), output_rate);
             if output_rate != 0 {
-                self.tone.drain(output.len(), output_rate);
+                self.tone.idle(output, output_rate);
             }
             return;
         }
@@ -908,6 +933,11 @@ impl Deck {
             let step = (level - from) / output.len() as f32;
             for (index, frame) in output.iter_mut().enumerate() {
                 *frame = scale(*frame, from + step * (index + 1) as f32);
+            }
+        }
+        if self.track_gain.now != 1.0 || self.track_gain.target != 1.0 {
+            for frame in output.iter_mut() {
+                *frame = scale(*frame, self.track_gain.next());
             }
         }
         self.decay_gestures(output.len(), output_rate);

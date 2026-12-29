@@ -132,6 +132,10 @@ p{margin:0 0 20px;max-width:70ch;color:#b4b8c1}
 .sheet figcaption{margin-top:8px;font-size:14px;color:#b4b8c1;line-height:1.4}.sheet b{color:#e7e8ec;font-weight:600}
 #copied{color:#b4b8c1;margin-left:10px;font-size:14px}
 @media(max-width:860px){.bench{grid-template-columns:minmax(0,1fr)}.waves{grid-template-columns:1fr}.waves>div:first-child{display:none}}
+.choose{width:280px;display:grid;gap:2px;padding:10px;border:1px solid #2a2d34;background:#0e0f12;font:600 20px/1.2 Bahnschrift,"Arial Narrow",sans-serif;font-variation-settings:"wdth" 85}
+.choose .head{display:flex;justify-content:space-between;padding:0 2px 6px;color:#8b909a;font-size:11px;letter-spacing:.02em;text-transform:uppercase}
+.choose button{border:0;padding:10px 14px;text-align:left;background:#1c1f26;font:inherit;color:#e7e8ec}
+.choose [aria-current=true]{background:#414651;box-shadow:inset 3px 0 0 #e7e8ec}
 </style>
 </head>
 <body>
@@ -158,6 +162,9 @@ p{margin:0 0 20px;max-width:70ch;color:#b4b8c1}
     <div><span>Track 14 of 38</span><span>about 4 min left</span></div>
     <div class="dim">Tell Me Why</div>
   </div>
+  <h2 style="margin-top:40px">The effect list</h2>
+  <p>In the middle of the window while the controller chooses an effect, and gone two seconds after the last press. In the app it is only to look at. Here a click moves the choice.</p>
+  <div class="choose" id="choose"><div class="head"><span>CFX</span><span>On</span></div><button aria-current="false">Filter</button><button aria-current="true">Noise</button></div>
 </main>
 <script>
 {
@@ -387,6 +394,7 @@ $("situations").innerHTML = Object.keys(SITUATIONS).map(n => `<button class="act
 $("situations").onclick = e => { const n = e.target.dataset.n; if (n) { reset(n); panel(); } };
 $("look").innerHTML = Object.entries(LOOK).map(([k, [label, o]]) => pick(k, label, Object.entries(o), set[k])).join("") +
   Object.entries(RULES).map(([k, [label]]) => `<label class="field" for="${k}"><span>${label}</span><input type="number" id="${k}" min="0" max="120" value="${set[k]}" aria-label="${label}, seconds"></label>`).join("");
+$("choose").onclick = e => { const b = e.target.closest("button"); if (b) for (const x of $("choose").querySelectorAll("button")) x.setAttribute("aria-current", x === b); };
 $("look").addEventListener("input", e => { const k = e.target.id; set[k] = k in RULES ? +e.target.value || 0 : e.target.value; look(); });
 $("lib").onclick = e => { const b = e.target.closest("button"); if (b) { const n = +b.dataset.i; deck[1] = mk(n, 0, TRACKS[n].dur, false); situation = ""; panel(); } };
 $("copy").onclick = async () => { const text = JSON.stringify(set); try { await navigator.clipboard.writeText(text); $("copied").textContent = "Copied. Paste it in the chat."; } catch { $("copied").textContent = text; } };

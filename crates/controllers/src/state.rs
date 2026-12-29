@@ -70,6 +70,11 @@ pub trait State {
         0.5
     }
 
+    /// The effect on the filter knobs is switched on.
+    fn color_fx_on(&self) -> bool {
+        true
+    }
+
     /// The effect is switched on.
     fn fx(&self) -> bool {
         false
