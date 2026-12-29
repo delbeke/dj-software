@@ -69,7 +69,9 @@ Pieter marked all 20 on 2026-12-29. Within one bar, on the four tracks that star
 - **The breakdown is solved well enough to try on lights**, on this small set. On the other 16 tracks it finds 84% of the times the kick leaves and 86% of the returns, but those started from its own suggestions, so that number flatters it. Two of the 16 were left exactly as suggested.
 - **It cuts too often.** With an empty track he marked 1.9 changes a minute, and with suggestions 4.2. An extra cut inside a part that goes on does no harm to lights that only follow the events above.
 - **Full energy is not loudness.** On the empty tracks all four came straight after a breakdown or a build-up, and louder parts elsewhere were a groove to him. So it is the return of the kick, and not a level.
-- **A build-up is not found.** A level threshold, tuned on the 16, found 2 of 5 with 2 false. It needs the rise itself, or simply the last bars before the kick returns.
+- **A build-up is a rise after a breakdown, and its start is the hard part.** Rule: the last part before the kick returns, after another part without a kick, where the highs or the level rise. The last one or two bars are left out when they go quiet, because a gap before the drop hides the slope. With the cuts placed by ear it names all 5 build-ups of the four tracks and no other part. With our own cuts it finds 3 of 5 with 2 false. A build-up is often the last 4 bars of a phrase of 8, and block matching does not cut there. A level threshold alone found 2 of 5.
+- **The other 16 cannot judge build-ups yet.** The page never suggested that name, and 15 parts that rise into the kick are still called breakdown. These tests were tried once and their code is not kept.
+- **Lights may not need the start.** The return of the kick is known ahead, so they can build up over the last 4 bars before it, as strongly as the energy rises.
 - rekordbox names parts of a song and does not say when the kick leaves. Its down and chorus are the nearest it has.
 - Four tracks are few: one more miss changes the numbers a lot.
 
