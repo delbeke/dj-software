@@ -366,7 +366,7 @@ Last. The show side listens. It cannot start a deck, move a fader, or write a cu
 - [ ] Per deck: playing, tempo, effective BPM, key, position in seconds and beats
 - [ ] Beat phase and bar phase in `[0, 1)`
 - [ ] Active loop and the next cue ahead of the playhead
-- [ ] The phrase the deck is in, how far into it, and which one comes next and when, so the lights can prepare for a chorus. Nothing for a track without phrases
+- [ ] The part the deck is in, how far into it, and which one comes next and when, so the lights can prepare for the return of the kick. Nothing for a track without a fixed grid
 - [ ] Title, artist, and library id repeated in the stream
 - [ ] An event when a deck loads a new track or a cue changes
 - [ ] 30–50 messages a second
@@ -405,7 +405,9 @@ How an import behaves is in [direction.md](direction.md#rekordbox-usb-sticks). A
 - [x] A progress bar and the time left for an import and an export
 - [ ] Import a stick that only has a OneLibrary
 - [x] Import the phrases rekordbox found, also alone for tracks that are in the library, and show them under the overview
-- [ ] Pieter checks the phrases of about 20 varied tracks by ear, before they are what our own detector is measured against
+- [x] Pieter marks 30 varied tracks by ear, because what rekordbox calls a chorus is not where the energy is
+- [x] Our own parts for every track with a fixed grid, measured against those marks, under the overview
+- [ ] Pieter judges the parts while he mixes, on tracks he did not mark
 - [ ] Export the phrases as well
 
 ## 25. Ready for a live set
@@ -448,6 +450,5 @@ Someone who does not write software can install the app.
 - A signed installer, so Windows does not warn about it. That takes a certificate that costs money each year
 - The app says that there is a newer version
 - If a 96 kHz card is ever used, scale the grain lengths with the card's rate. The pitch is already right there, but the grains last half as long and the band splits land twice as high (`NOMINAL_RATE` in `keylock.rs`)
-- Phrase detection for tracks that were never in rekordbox, measured against the imported phrases
 - Bar 1 from the music. The first beat with a run of attacks is bar 1, which is right on 108 of 141 playlist tracks whose beats are right. Chord changes alone get 100, the first sound 101, kick and loudness about 55, and chord changes overruling the first beat fix as many as they break. Many misses are radio edits that start mid-bar. It needs a downbeat model trained on labelled tracks. The settings strip already moves the grid by a beat and puts beat 1 at the playhead
 - The deck follows a flexible grid: quantize, loops, and sync read the beat under the playhead, not one tempo and a first beat

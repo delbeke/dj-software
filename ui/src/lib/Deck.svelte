@@ -147,8 +147,9 @@
   });
 
   const phrases = $derived(view?.phrases ?? []);
-  const phraseNames = $derived(phrases.map((phrase) => PHRASE_NAME[phrase.kind]).join(", "));
-  $effect(() => phraseStrip?.draw(phrases, view?.durationFrames ?? 0));
+  const parts = $derived(view?.parts ?? []);
+  const phraseNames = $derived((parts.length ? parts : phrases).map((phrase) => PHRASE_NAME[phrase.kind]).join(", "));
+  $effect(() => phraseStrip?.draw(parts, phrases, view?.durationFrames ?? 0));
 
   const gridBpm = $derived(grid?.bpm ?? null);
   const gridOrigin = $derived(grid?.origin ?? null);
@@ -368,7 +369,7 @@
       </div>
       <canvas
         class="phrases"
-        aria-label={phraseNames ? `Phrases: ${phraseNames}` : "No phrases"}
+        aria-label={phraseNames ? `Parts: ${phraseNames}` : "No parts"}
         bind:this={phraseCanvas}
         onpointermove={(event) => (event.currentTarget.title = phraseStrip?.nameAt(event.offsetX) ?? "")}
       ></canvas>

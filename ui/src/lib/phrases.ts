@@ -1,16 +1,23 @@
-import type { PhraseMark } from "./api";
+import type { PartMark, PhraseMark } from "./api";
 import { css, type Rgb } from "./marks.ts";
 import type { View } from "./waveform";
 
-/** The names rekordbox has for the parts of a track. */
-export const PHRASE_NAME: Record<PhraseMark["kind"], string> = {
+type Mark = PartMark | PhraseMark;
+type Kind = Mark["kind"];
+
+/** Our names for the parts of a track, and then those only rekordbox has. */
+export const PHRASE_NAME: Record<Kind, string> = {
   intro: "Intro",
+  groove: "Groove",
+  breakdown: "Break",
+  buildup: "Build",
+  full: "Full",
+  outro: "Outro",
   up: "Up",
   down: "Down",
   verse: "Verse",
   bridge: "Bridge",
   chorus: "Chorus",
-  outro: "Outro",
 };
 
 type Look = { ground: Rgb; ink: Rgb };
@@ -20,13 +27,18 @@ const DARK: Rgb = [0.06, 0.05, 0.12];
 const EDGE: Look = { ground: [0.19, 0.19, 0.25], ink: LIGHT };
 const CALM: Look = { ground: [0.24, 0.22, 0.38], ink: LIGHT };
 const BUSY: Look = { ground: [0.37, 0.33, 0.6], ink: LIGHT };
+const RISING: Look = { ground: [0.51, 0.47, 0.79], ink: DARK };
 const PEAK: Look = { ground: [0.65, 0.6, 0.97], ink: DARK };
 
 /** One violet, lighter where there is more going on. Nothing else on the
  * screen is violet, so a phrase is not taken for a state or a mark. */
-export const PHRASE_LOOK: Record<PhraseMark["kind"], Look> = {
+export const PHRASE_LOOK: Record<Kind, Look> = {
   intro: EDGE,
   outro: EDGE,
+  breakdown: CALM,
+  groove: BUSY,
+  buildup: RISING,
+  full: PEAK,
   down: CALM,
   bridge: CALM,
   verse: BUSY,
@@ -35,7 +47,7 @@ export const PHRASE_LOOK: Record<PhraseMark["kind"], Look> = {
 };
 
 export type Block = {
-  kind: PhraseMark["kind"];
+  kind: Kind;
   /** The part that can be seen, in CSS pixels from the left. */
   x: number;
   width: number;
@@ -50,7 +62,7 @@ const GAP = 1;
 
 /** Where each phrase goes in a strip of `width` that shows `view`. */
 export function layoutPhrases(
-  phrases: PhraseMark[],
+  phrases: Mark[],
   duration: number,
   view: View,
   width: number,
@@ -76,12 +88,19 @@ export function phraseAt(blocks: Block[], x: number): string {
   return block ? PHRASE_NAME[block.kind] : "";
 }
 
+/** What the pointer shows: our name, and the one of rekordbox when it has one. */
+export function nameOf(ours: string, theirs: string): string {
+  if (!theirs) return ours;
+  return ours ? `${ours} (rekordbox: ${theirs})` : theirs;
+}
+
 const FONT = "600 11px Bahnschrift, 'Arial Narrow', sans-serif";
 
 /** The strip under the overview. */
 export function attachPhrases(canvas: HTMLCanvasElement) {
   const context = canvas.getContext("2d");
-  let phrases: PhraseMark[] = [];
+  let phrases: Mark[] = [];
+  let theirs: PhraseMark[] = [];
   let duration = 0;
   let view: View = { origin: 0, span: 1 };
   let size = { width: 0, height: 0 };
@@ -120,8 +139,10 @@ export function attachPhrases(canvas: HTMLCanvasElement) {
   observer.observe(canvas);
 
   return {
-    draw(next: PhraseMark[], frames: number) {
-      phrases = next;
+    /** Our parts. A track that has none shows what rekordbox named. */
+    draw(parts: PartMark[], named: PhraseMark[], frames: number) {
+      phrases = parts.length ? parts : named;
+      theirs = parts.length ? named : [];
       duration = frames;
       paint();
     },
@@ -131,7 +152,8 @@ export function attachPhrases(canvas: HTMLCanvasElement) {
       view = next;
       if (phrases.length) paint();
     },
-    nameAt: (x: number) => phraseAt(blocks, x),
+    nameAt: (x: number) =>
+      nameOf(phraseAt(blocks, x), phraseAt(layoutPhrases(theirs, duration, view, size.width, measure), x)),
     drop() {
       observer.disconnect();
     },

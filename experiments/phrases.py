@@ -434,6 +434,30 @@ def hash_of(text: str) -> int:
     return zlib.crc32(text.encode())
 
 
+# ---- the stored picture ----
+
+def picture(track: dict) -> dict:
+    """What the rules below need, from the picture the app keeps of a track and
+    its grid. No audio is read. crates/analyser/src/parts.rs does the same."""
+    levels, rate, count = track["levels"], track["slices"], track["count"]
+    beats = per_beat(levels, rate, track)
+    beats = beats / np.maximum(np.percentile(beats, 90, axis=0), 1e-4)
+    # The attack of the kick: how much the lows rise within 70 ms around the beat.
+    low = levels[:, 1]
+    low = (low + np.r_[0, low[:-1]]) / 2
+    gap = int(round(0.07 * rate))
+    lift = np.maximum(low[gap:] - low[:-gap], 0)
+    at = (track["first"] + np.arange(count) * track["beat"]) * rate
+    kick = np.array([lift[max(0, int(here - 0.07 * rate)):max(1, int(here + 0.093 * rate))].max(initial=0) for here in at])
+    # The sound of a bar is its four bands, a quarter of a beat at a time.
+    steps = per_beat(np.sqrt(levels), rate * 1.0, track | {"beat": track["beat"] / 4, "count": count * 4})
+    steps = (steps - steps.mean(0)) / (steps.std(0) + 1e-6)
+    return {key: value for key, value in track.items() if key != "levels"} | {
+        "describe": beats, "kick": kick / max(np.percentile(kick, 80), 1e-6),
+        "bass": beats[:, 1] / max(np.percentile(beats[:, 1], 75), 1e-6), "blocks": blocks(track, steps.reshape(count, -1)),
+    }
+
+
 # ---- the kick ----
 
 def breakdowns(track: dict, kick: float = 0.35, bass: float = 0.45, shortest: int = 8) -> list[tuple[int, int]]:
@@ -453,7 +477,7 @@ def breakdowns(track: dict, kick: float = 0.35, bass: float = 0.45, shortest: in
             if end - start >= shortest and start > there[0] and end <= there[-1]]
 
 
-def kick_breaks(track: dict, kick: float = 0.5, bass: float = 0.7, shortest: int = 4) -> list[tuple[int, int]]:
+def kick_breaks(track: dict, kick: float = 0.7, bass: float = 0.7, shortest: int = 4) -> list[tuple[int, int]]:
     """Where the kick is away and the bass is not full, read from the beats and
     not from the cuts. The limits were chosen on the 14 tracks marked from nothing."""
     smooth = lambda values: np.array([np.median(values[max(0, i - 1):i + 2]) for i in range(len(values))])
@@ -514,6 +538,9 @@ def rise(track: dict, start: int, end: int, least: float = 0.1, straight: float 
         slope, base = np.polyfit(bar, part, 1)
         if part.std() < 1e-6 or slope * (len(part) - 1) < least or np.corrcoef(bar, part)[0, 1] < straight:
             continue
+        # A lift in only the last two bars announces the change and is no build-up.
+        if part[-3] - part[0] < 0.15 * (part[-1] - part[0]):
+            continue
         miss = ((part - slope * bar - base) ** 2).sum() + (((energy[:at] - energy[:at].mean()) ** 2).sum() if at else 0)
         if best is None or miss < best[0]:
             best = miss, at
@@ -539,6 +566,36 @@ def full_energy(track: dict, above: float = 0.11, after_rise: float = 0.06) -> l
     usual = energy[order[np.searchsorted(total, total[-1] / 2)]]
     return [(start, end, bool(here - usual >= above - after_rise * any(abs(start - at) <= 4 for at in after)))
             for (start, end), here in zip(spans, energy)]
+
+
+def parts(track: dict, thin: float = 0.7) -> list[tuple[int, int, str]]:
+    """One row of names from the first beat to the last."""
+    count = track["count"]
+    names = np.full(count, "", object)
+    for start, end, is_full in full_energy(track):
+        names[start:end] = "full" if is_full else "groove"
+    for start, end in kick_breaks(track) + dips(track):
+        names[start:end] = "breakdown"
+        up = rise(track, start, end)
+        if up:
+            names[up[0]:up[1]] = "buildup"
+    # What is left is a few beats, or has no kick at either end of the track.
+    energy = track["describe"][:, [0, 3]].mean(1)
+    heard = np.isin(names, ("groove", "full"))
+    usual = np.median(energy[heard]) if heard.any() else np.median(energy)
+    edges = sorted({0, count, *(int(cut_) for cut_ in track["blocks"]), *(np.flatnonzero(names[1:] != names[:-1]) + 1)})
+    spans = list(zip(edges, edges[1:]))
+    weak = lambda start, end: names[start] in ("", "groove") and (names[start] == "" or energy[start:end].mean() < thin * usual)
+    for name, side in (("intro", spans), ("outro", spans[::-1])):
+        for start, end in side:
+            if not weak(start, end):
+                break
+            names[start:end] = name
+    for at in range(count):
+        if names[at] == "":
+            names[at] = names[at - 1] if at else "groove"
+    edges = [0, *(np.flatnonzero(names[1:] != names[:-1]) + 1), count]
+    return [(int(start), int(end), names[start]) for start, end in zip(edges, edges[1:])]
 
 
 # ---- the report ----

@@ -337,9 +337,9 @@ function wave(canvas, d, detail, seed) {
     g.fillStyle = soft; g.fillRect(x - w * .0035, 0, w * .007, h);
   }
 }
-/* Made-up phrases, as parts of the track. The colours are those of ui/src/lib/phrases.ts. */
-const PHRASES = [["INTRO",0,.09],["UP",.09,.17],["CHORUS",.17,.34],["DOWN",.34,.42],["UP",.42,.5],["CHORUS",.5,.76],["DOWN",.76,.79],["CHORUS",.79,.9],["OUTRO",.9,1]];
-const VIOLET = {INTRO:"#303040",OUTRO:"#303040",DOWN:"#3d3861",UP:"#5e5499",CHORUS:"#a699f7"};
+/* Made-up parts of the track. The colours are those of ui/src/lib/phrases.ts. */
+const PHRASES = [["INTRO",0,.09],["GROOVE",.09,.34],["BREAK",.34,.42],["BUILD",.42,.5],["FULL",.5,.63],["GROOVE",.63,.76],["BREAK",.76,.77],["GROOVE",.77,.9],["OUTRO",.9,1]];
+const VIOLET = {INTRO:"#303040",OUTRO:"#303040",BREAK:"#3d3861",GROOVE:"#5e5499","BUILD":"#8278c9",FULL:"#a699f7"};
 function phrases(canvas, d) {
   const r = devicePixelRatio || 1, w = canvas.clientWidth, h = canvas.clientHeight;
   if (!w) return;
@@ -352,7 +352,7 @@ function phrases(canvas, d) {
     const x = Math.max(0, from + a * wide), end = Math.min(w, from + b * wide - 1);
     if (end <= x) continue;
     g.fillStyle = VIOLET[name]; g.fillRect(x, 0, end - x, h);
-    g.fillStyle = name === "CHORUS" ? "#0f0d1f" : "#e8e8ed";
+    g.fillStyle = name === "FULL" || name === "BUILD" ? "#0f0d1f" : "#e8e8ed";
     const text = [name, name[0]].find(t => g.measureText(t).width + 8 <= end - x);
     if (text) g.fillText(text, x + 4, h / 2 + 1);
   }

@@ -96,6 +96,22 @@ Pieter then marked 10 tracks taken by chance from his Beatport list, all from no
 - On the 16 tracks that started from suggestions the build-up rule finds 4 of 13 with 15 false. The page did not offer build-ups there, and they are party tracks and not house, so it is not clear which of the two is the cause.
 - The limits for the kick were chosen on these same 14 tracks, so expect somewhat less on new ones.
 
+### In the app
+
+`crates/analyser/src/parts.rs` has these rules, and `parts` in `experiments/phrases.py` gives the same names on every beat of the 30 marked tracks. They read the stored picture and not the audio, which was tried first and is as good: the picture has the level and three bands 200 times a second, and that shows the kick. So a track needs about a millisecond and nothing is stored. With the kick read that way, its limit moved from 0.5 to 0.7 of its usual strength.
+
+| What the app shows, found | 14 tracks that started empty | False |
+|---|---|---|
+| Kick returns after a break of more than 2 bars (35) | 32 | 6 |
+| Kick leaves for more than 2 bars (35) | 28 | 10 |
+| Breaks of 1 or 2 bars (24) | 24 | 18 not marked |
+| Build-ups of 4 bars or more (22) | 18 | 3 |
+
+- The limits were chosen on these same tracks, with 30 settings tried, so these numbers flatter it. The way to know is to look at other tracks.
+- Groove against full energy is right for 89% of the time in house and 90% on the first four. On those four it finds only 16% of the full energy, against 41% from the audio.
+- All six names together are right for 71% of the time in house and 57% on the 16 party tracks. Most of that is where an intro ends and an outro starts, and groove that he called full energy.
+- A build-up also has to be under way before its last two bars. Otherwise two flat bars and a short lift pass as a rise of four. That dropped 3 false ones and 1 right one on the party tracks, and none in house.
+
 A rise in loudness and kick finds 58% of the places where rekordbox starts a chorus, and 56% of what it finds is one. The marks by ear explain it: rekordbox's chorus is not the same thing as a drop.
 
 Not worth it now: a large model, separated stems, or chords. On our tracks the notes and the sound added nothing.

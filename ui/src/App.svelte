@@ -195,14 +195,13 @@
     follow(live.map((item) => item.trackId));
   });
 
-  // An edit in the library (title, colour) reaches a track that is already loaded.
+  // An edit in the library (title, colour) or of the grid reaches a track that
+  // is already loaded. A host that just started counts from 0.
   let seenCatalogue = 0;
   $effect(() => {
     const value = catalogue;
     if (value === seenCatalogue) return;
-    const first = seenCatalogue === 0;
     seenCatalogue = value;
-    if (first) return;
     for (let index = 0; index < decks.length; index += 1) {
       const id = decks[index]?.view.id;
       if (id == null) continue;
