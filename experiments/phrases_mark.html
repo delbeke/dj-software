@@ -70,10 +70,10 @@ const $ = (id) => document.getElementById(id);
 const NAMES = { intro: "Intro", groove: "Groove", breakdown: "Breakdown", buildup: "Build-up", full: "Full energy", outro: "Outro" };
 const LOOK = { intro: ["#303040", "#e7e8ec"], outro: ["#303040", "#e7e8ec"], breakdown: ["#3d3861", "#e7e8ec"],
   groove: ["#5e5499", "#e7e8ec"], buildup: ["#7d72c4", "#0f0d1f"], full: ["#a699f7", "#0f0d1f"] };
-// A slice of the wave is a level and three bands.
-const RED = "#d13d33", AMBER = "#f5bd75", ICE = "#9ee0ff";
 const audio = new Audio();
-let tracks = [], track = null, levels = null, picture = null, chosen = null, before = [], span = 64, last = 0, ready = false, ticket = 0;
+let tracks = [], track = null, levels = null, chosen = null, before = [], span = 64, last = 0, ready = false, ticket = 0;
+// Goes up when something on the page changed, so a still page is not drawn again.
+let version = 0;
 
 const beatAt = (time) => (time - track.first) / track.beat;
 const timeAt = (beat) => track.first + beat * track.beat;
@@ -179,9 +179,25 @@ function toggle() { if (ready) audio.paused ? audio.play() : audio.pause(); }
 function finish() {
   track.done = !track.done;
   save();
-  const next = track.done && [...tracks.slice(tracks.indexOf(track) + 1), ...tracks].find((item) => !item.done);
+  const next = track.done && following();
   next ? open(next) : refresh();
 }
+
+// The sound of a track, and of the one after it before it is asked for.
+const sounds = new Map();
+function sound(item) {
+  let found = sounds.get(item.id);
+  sounds.delete(item.id);
+  found ??= fetch(`/sound/${item.id}`).then((answer) => {
+    if (!answer.ok) throw new Error("no sound");
+    return answer.blob();
+  });
+  found.catch(() => sounds.delete(item.id));
+  sounds.set(item.id, found);
+  if (sounds.size > 3) sounds.delete(sounds.keys().next().value);
+  return found;
+}
+const following = () => [...tracks.slice(tracks.indexOf(track) + 1), ...tracks].find((item) => !item.done && item !== track);
 
 async function open(item) {
   const mine = ++ticket;
@@ -190,16 +206,15 @@ async function open(item) {
   audio.removeAttribute("src");
   audio.load();
   if (old) URL.revokeObjectURL(old);
-  [track, chosen, before, levels, picture, ready, last] = [item, item.parts[0], [], null, null, false, 0];
+  [track, chosen, before, levels, ready, last] = [item, item.parts[0], [], null, false, 0];
+  forget();
   refresh();
   try {
     const wave = await (await fetch(`/wave/${item.id}`)).arrayBuffer();
     if (mine !== ticket) return;
     levels = new Uint8Array(wave);
-    picture = null;
-    const sound = await fetch(`/sound/${item.id}`);
-    if (!sound.ok) throw new Error();
-    const blob = await sound.blob();
+    version++;
+    const blob = await sound(item);
     if (mine !== ticket) return;
     audio.src = URL.createObjectURL(blob);
     await new Promise((ok, no) => { audio.onloadedmetadata = ok; audio.onerror = no; });
@@ -210,6 +225,8 @@ async function open(item) {
     return;
   }
   refresh();
+  const next = following();
+  if (next) sound(next).catch(() => {});
 }
 
 // ---- the keys ----
@@ -232,8 +249,8 @@ gap("play");
 key("play", "back", "−8 bars", "←", () => go(now() - 32));
 key("play", "on", "+8 bars", "→", () => go(now() + 32));
 gap("play");
-key("play", "closer", "Closer", "+", () => { span = Math.max(16, span / 2); });
-key("play", "wider", "Wider", "−", () => { span = Math.min(256, span * 2); });
+key("play", "closer", "Closer", "+", () => { span = Math.max(16, span / 2); version++; });
+key("play", "wider", "Wider", "−", () => { span = Math.min(256, span * 2); version++; });
 Object.entries(NAMES).forEach(([kind, label], index) => key("names", kind, label, index + 1, () => name(kind)));
 key("edit", "add", "Add change here", "M", () => add(false));
 key("edit", "drop", "Remove", "Del", drop);
@@ -286,34 +303,67 @@ function refresh() {
   $("part").textContent = NAMES[chosen[1]];
   const length = endOf(chosen) - chosen[0];
   $("partNote").textContent = `Part ${track.parts.indexOf(chosen) + 1} of ${track.parts.length} · ${+(length / 4).toFixed(2)} bars`;
-  picture = null;
+  version++;
 }
 
 // ---- drawing ----
 
 function fit(canvas) {
   const scale = devicePixelRatio || 1, width = Math.round(canvas.clientWidth * scale), height = Math.round(canvas.clientHeight * scale);
-  if (canvas.width !== width || canvas.height !== height) { canvas.width = width; canvas.height = height; picture = null; }
+  if (canvas.width !== width || canvas.height !== height) { canvas.width = width; canvas.height = height; }
   const pen = canvas.getContext("2d");
   pen.setTransform(scale, 0, 0, scale, 0, 0);
-  return [pen, canvas.clientWidth, canvas.clientHeight];
+  return [pen, canvas.clientWidth, canvas.clientHeight, scale];
 }
-function waveform(pen, width, middle, half, from, to) {
-  if (!levels) return;
-  const slices = levels.length / 4, each = ((to - from) * track.slices) / width;
-  for (const [band, colour, alpha] of [[1, RED, 1], [2, AMBER, 0.75], [3, ICE, 0.7]]) {
-    pen.fillStyle = colour;
-    pen.globalAlpha = alpha;
-    pen.beginPath();
-    for (let x = 0; x < width; x++) {
-      const start = Math.floor(from * track.slices + x * each), end = Math.max(start + 1, Math.floor(from * track.slices + (x + 1) * each));
-      let most = 0;
-      for (let at = Math.max(0, start); at < Math.min(end, slices); at++) most = Math.max(most, levels[at * 4 + band]);
-      if (most) pen.rect(x, middle - (most / 255) * half, 1, (most / 255) * half * 2);
+
+// What a pixel shows for each set of bands that reach it: the lows, 75% mids
+// over them, and 70% highs over both.
+const INK = Array.from({ length: 8 }, (_, bands) => {
+  if (!bands) return 0;
+  let colour = [18, 20, 26];
+  for (const [bit, over, share] of [[1, [209, 61, 51], 1], [2, [245, 189, 117], 0.75], [4, [158, 224, 255], 0.7]])
+    if (bands & bit) colour = colour.map((under, index) => under + (over[index] - under) * share);
+  const [red, green, blue] = colour.map(Math.round);
+  return ((255 << 24) | (blue << 16) | (green << 8) | red) >>> 0;
+});
+/** The wave from one time to another as a picture, `width` by `height` pixels of the screen. */
+function paint(width, height, from, to) {
+  const store = document.createElement("canvas");
+  [store.width, store.height] = [width, height];
+  const pen = store.getContext("2d"), image = pen.createImageData(width, height), pixels = new Uint32Array(image.data.buffer);
+  // A slice of the wave is a level and three bands.
+  const slices = levels.length / 4, start = from * track.slices, each = ((to - from) * track.slices) / width, middle = height / 2;
+  for (let x = 0; x < width; x++) {
+    const first = Math.floor(start + x * each), end = Math.min(slices, Math.max(first + 1, Math.floor(start + (x + 1) * each)));
+    let low = 0, mid = 0, high = 0;
+    for (let at = Math.max(0, first) * 4; at < end * 4; at += 4) {
+      if (levels[at + 1] > low) low = levels[at + 1];
+      if (levels[at + 2] > mid) mid = levels[at + 2];
+      if (levels[at + 3] > high) high = levels[at + 3];
     }
-    pen.fill();
+    const unit = middle / 255, reach = Math.ceil(Math.max(low, mid, high) * unit);
+    for (let away = 0; away < reach; away++) {
+      const ink = INK[(away < low * unit ? 1 : 0) | (away < mid * unit ? 2 : 0) | (away < high * unit ? 4 : 0)];
+      pixels[Math.floor(middle + away) * width + x] = ink;
+      pixels[Math.ceil(middle - away - 1) * width + x] = ink;
+    }
   }
-  pen.globalAlpha = 1;
+  pen.putImageData(image, 0, 0);
+  return store;
+}
+
+// The zoomed wave is painted once, in tiles, and then only moves.
+const TILE = 1024, tiles = new Map();
+let overview = null;
+function forget() { tiles.clear(); overview = null; version++; }
+function tile(index, perBeat, height) {
+  const key = `${index} ${perBeat} ${height}`;
+  let found = tiles.get(key);
+  tiles.delete(key);
+  found ??= paint(TILE, height, timeAt((index * TILE) / perBeat), timeAt(((index + 1) * TILE) / perBeat));
+  tiles.set(key, found);
+  if (tiles.size > 24) tiles.delete(tiles.keys().next().value);
+  return found;
 }
 function strip(pen, y, height, place, width) {
   pen.font = "11px Bahnschrift, sans-serif";
@@ -330,28 +380,27 @@ function strip(pen, y, height, place, width) {
   }
 }
 function drawWhole() {
-  const [pen, width, height] = fit($("whole")), seconds = levels ? levels.length / 4 / track.slices : timeAt(track.count);
-  const place = (beat) => (timeAt(beat) / seconds) * width;
-  if (!picture) {
-    const store = document.createElement("canvas");
-    store.width = $("whole").width; store.height = $("whole").height;
-    const under = store.getContext("2d");
-    under.scale(store.width / width, store.height / height);
-    waveform(under, width, 38, 36, 0, seconds);
-    strip(under, 80, 22, place, width);
-    picture = store;
-  }
+  const [pen, width, height, scale] = fit($("whole")), seconds = levels ? levels.length / 4 / track.slices : timeAt(track.count);
   pen.clearRect(0, 0, width, height);
-  pen.drawImage(picture, 0, 0, width, height);
+  if (levels) {
+    const [across, down] = [$("whole").width, Math.round(74 * scale)];
+    if (overview?.width !== across || overview.height !== down) overview = paint(across, down, 0, seconds);
+    pen.drawImage(overview, 0, 1, width, 74);
+  }
+  strip(pen, 80, 22, (beat) => (timeAt(beat) / seconds) * width, width);
   pen.fillStyle = "rgb(255 107 46)";
   pen.fillRect((audio.currentTime / seconds) * width - 1, 0, 2, height);
 }
 let dragging = null;
 const nearPlace = (beat, width) => width / 2 + ((beat - now()) / span) * width;
 function drawNear() {
-  const [pen, width, height] = fit($("near")), middle = now();
+  const [pen, width, height, scale] = fit($("near")), middle = now();
   pen.clearRect(0, 0, width, height);
-  waveform(pen, width, height / 2, height / 2 - 36, timeAt(middle - span / 2), timeAt(middle + span / 2));
+  if (levels) {
+    const across = $("near").width, perBeat = across / span, left = middle * perBeat - across / 2, tall = Math.round((height - 72) * scale);
+    for (let index = Math.floor(left / TILE); index * TILE < left + across; index++)
+      pen.drawImage(tile(index, perBeat, tall), Math.round(index * TILE - left) / scale, 36, TILE / scale, tall / scale);
+  }
   for (let beat = Math.max(0, Math.ceil(middle - span / 2)); beat <= Math.min(track.count, middle + span / 2); beat++) {
     const bar = (beat - track.bar) % 4 === 0;
     if (!bar && span > 64) continue;
@@ -369,6 +418,8 @@ function drawNear() {
   pen.fillStyle = "rgb(255 107 46)";
   pen.fillRect(width / 2 - 1, 24, 2, height - 24);
 }
+let seen = "";
+function write(id, text) { if ($(id).textContent !== String(text)) $(id).textContent = text; }
 function frame() {
   if (track) {
     const at = now();
@@ -377,11 +428,15 @@ function frame() {
       if (passed && passed !== chosen) { chosen = passed; refresh(); }
     }
     last = at;
-    $("time").textContent = ready ? clock(audio.currentTime) : "—";
-    $("bar").textContent = ready ? Math.max(0, Math.floor((at - track.bar + 0.01) / 4) + 1) : "—";
-    actions.play.firstChild.data = audio.paused ? "Play" : "Pause";
-    drawWhole();
-    drawNear();
+    const sight = [version, audio.currentTime, audio.paused, $("near").clientWidth, $("whole").clientWidth, devicePixelRatio].join();
+    if (sight !== seen) {
+      seen = sight;
+      write("time", ready ? clock(audio.currentTime) : "—");
+      write("bar", ready ? Math.max(0, Math.floor((at - track.bar + 0.01) / 4) + 1) : "—");
+      actions.play.firstChild.data = audio.paused ? "Play" : "Pause";
+      drawWhole();
+      drawNear();
+    }
   }
   requestAnimationFrame(frame);
 }
@@ -422,7 +477,6 @@ $("near").onpointerup = $("near").onpointercancel = () => {
   if (part && JSON.stringify(track.parts) !== old) { before.push([old, track.parts.indexOf(part)]); save(); refresh(); }
   if (played) audio.play();
 };
-addEventListener("resize", () => { picture = null; });
 
 
 fetch("/tracks").then((answer) => answer.json()).then((found) => {
