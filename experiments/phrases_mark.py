@@ -187,9 +187,24 @@ def serve(labels: Labels, library: dict[int, dict], port: int, show: bool) -> No
         pass
 
 
-def score(labels: Labels, library: dict[int, dict]) -> None:
-    done = [track for track in labels.tracks if track["done"] and track["id"] in library]
-    print(f"{len(done)} of {len(labels.tracks)} tracks are done")
+# What the lights need to know: the names that count as the same, and what comes before.
+QUIET = ("breakdown", "buildup")
+EVENTS = {
+    "kick leaves": lambda old, new: new in QUIET and old not in QUIET,
+    "kick returns": lambda old, new: old in QUIET and new in ("groove", "full"),
+    "full energy": lambda old, new: new == "full" and old != "full",
+}
+# rekordbox's names, in the order of phrases.NAMES.
+THEIRS = ["intro", "groove", "breakdown", "full", "outro"]
+
+
+def events(parts: list, wanted) -> np.ndarray:
+    return np.array([start for (_, old), (start, new) in zip(parts, parts[1:]) if wanted(old, new)], float)
+
+
+def score(labels: Labels, library: dict[int, dict], every: bool) -> None:
+    done = [track for track in labels.tracks if (track["done"] or every) and track["id"] in library]
+    print(f"{len(done)} of {len(labels.tracks)} tracks" + ("" if every else " are done"))
     starts = lambda parts: np.array([beat for beat, _ in parts[1:]], float)
 
     def spread(parts, count):
@@ -205,6 +220,12 @@ def score(labels: Labels, library: dict[int, dict]) -> None:
         for name, cuts in (("block matching", lambda t: starts(t["suggested"])), ("rekordbox", lambda t: library[t["id"]]["cuts"])):
             print("  {:<16}within 1 bar: precision {:.2f}, recall {:.2f}, F {:.2f}".format(
                 name, *phrases.rate([(cuts(t), starts(t["parts"])) for t in group], 4.1)))
+        theirs = lambda t: [[start, THEIRS[kind]] for start, _, kind in library[t["id"]]["phrases"]]
+        for event, wanted in EVENTS.items():
+            for name, parts in (("block matching", lambda t: t["suggested"]), ("rekordbox", theirs)):
+                pairs = [(events(parts(t), wanted), events(t["parts"], wanted)) for t in group]
+                print("  {:<13}{:<16}{:>3} times, by ear {:>3}: precision {:.2f}, recall {:.2f}".format(
+                    event, name, *(sum(map(len, side)) for side in zip(*pairs)), *phrases.rate(pairs, 4.1)[:2]))
         ours, ear = (np.concatenate([spread(t[key], library[t["id"]]["count"]) for t in group]) for key in ("suggested", "parts"))
         for kind in ("full", "breakdown"):
             at = KINDS.index(kind)
@@ -220,6 +241,7 @@ def main() -> None:
     parser.add_argument("--port", type=int, default=47330)
     parser.add_argument("--no-browser", action="store_true")
     parser.add_argument("--score", action="store_true", help="compare the marks with the detector and with rekordbox")
+    parser.add_argument("--all", action="store_true", help="also score the tracks that are not marked as done")
     args = parser.parse_args()
     if args.score and not args.labels.is_file():
         parser.error(f"there are no marks yet in {args.labels}")
@@ -230,7 +252,7 @@ def main() -> None:
         if track["id"] not in library:
             print(f"not found, so left out: {track['artist']} - {track['title']}")
     if args.score:
-        score(labels, library)
+        score(labels, library, args.all)
     else:
         serve(labels, library, args.port, not args.no_browser)
 

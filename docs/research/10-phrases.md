@@ -53,8 +53,26 @@ Paraphrase the GPL ones, as with Mixxx.
 2. **Cut with block matching, on bars, in Rust.** It learned nothing from rekordbox, so there is no question about its terms, and it is within 0.03 of the model that did.
 3. **Describe each part by what is in it**: loudness against the track, kick, and bass. "Louder than the mean" alone agrees with chorus or not for 76% of the time, against 82% for the trained model.
 4. **Get bar 1 right first.** All of this counts bars. The analyser puts beat 1 right in about three tracks out of four ([roadmap](../roadmap.md#later)), and these tests used rekordbox's grids. Where the 8-bar pattern falls can help to find bar 1 as well.
-5. **Judge it by ear.** About 20 tracks, with every breakdown, drop, and change marked by Pieter, on the page of [phrases_mark.py](../../experiments/README.md#marks-by-ear). Count how many events are found and how many are false. Do not ask for more than 0.77 against anyone's labels.
+5. **Judge it by ear.** Done for 20 tracks, see [By ear](#by-ear), on the page of [phrases_mark.py](../../experiments/README.md#marks-by-ear). Count how many events are found and how many are false. Do not ask for more than 0.77 against anyone's labels.
 
-A rise in loudness and kick finds 58% of the places where rekordbox starts a chorus, and 56% of what it finds is one. So a drop is not solved by the rule above, and rekordbox's chorus is not the same thing as a drop. Only labels by ear can tell how much of that is the rule.
+### By ear
+
+Pieter marked all 20 on 2026-12-29. Within one bar, on the four tracks that started empty, which are the fair test:
+
+| | Block matching | rekordbox |
+|---|---|---|
+| Kick and bass leave (7 times) | 7 found, none false | 2 found, 7 false |
+| Kick returns (7 times) | 7 found, none false | 0 found, 7 false |
+| Full energy starts (4 times) | 4 found, 7 false | 2 found, 6 false |
+| All changes (32) | 29 found, 39 false | 27 found, 29 false |
+
+- **The breakdown is solved well enough to try on lights**, on this small set. On the other 16 tracks it finds 84% of the times the kick leaves and 86% of the returns, but those started from its own suggestions, so that number flatters it. Two of the 16 were left exactly as suggested.
+- **It cuts too often.** With an empty track he marked 1.9 changes a minute, and with suggestions 4.2. An extra cut inside a part that goes on does no harm to lights that only follow the events above.
+- **Full energy is not loudness.** On the empty tracks all four came straight after a breakdown or a build-up, and louder parts elsewhere were a groove to him. So it is the return of the kick, and not a level.
+- **A build-up is not found.** A level threshold, tuned on the 16, found 2 of 5 with 2 false. It needs the rise itself, or simply the last bars before the kick returns.
+- rekordbox names parts of a song and does not say when the kick leaves. Its down and chorus are the nearest it has.
+- Four tracks are few: one more miss changes the numbers a lot.
+
+A rise in loudness and kick finds 58% of the places where rekordbox starts a chorus, and 56% of what it finds is one. The marks by ear explain it: rekordbox's chorus is not the same thing as a drop.
 
 Not worth it now: a large model, separated stems, or chords. On our tracks the notes and the sound added nothing.
