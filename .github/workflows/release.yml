@@ -18,6 +18,11 @@ on:
 permissions:
   contents: read
 
+env:
+  # The version on Pieter's computer, so a release sounds like what was tried
+  # there and a new lint does not stop it. Both workflows name it.
+  RUST: 1.94.0
+
 jobs:
   test:
     if: github.event_name == 'push'
@@ -41,8 +46,8 @@ jobs:
           if ($env:GITHUB_REF_NAME -ne "v$app") { throw "The tag is $env:GITHUB_REF_NAME and tauri.conf.json says $app." }
       - name: Rust
         run: |
-          rustup toolchain install stable --profile minimal
-          rustup default stable
+          rustup toolchain install $env:RUST --profile minimal
+          rustup default $env:RUST
       - name: Build
         run: ./scripts/build-installer.ps1
       - name: Install, update while the host runs, and uninstall

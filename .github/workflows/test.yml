@@ -14,6 +14,11 @@ concurrency:
   group: tests-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  # The version on Pieter's computer, so a release sounds like what was tried
+  # there and a new lint does not stop it. Both workflows name it.
+  RUST: 1.94.0
+
 jobs:
   rust:
     name: Engine, library, and host
@@ -23,8 +28,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Rust
         run: |
-          rustup toolchain install stable --profile minimal --component clippy
-          rustup default stable
+          rustup toolchain install $env:RUST --profile minimal --component clippy
+          rustup default $env:RUST
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
