@@ -974,7 +974,9 @@ mod tests {
         // Nothing points at the stick, so it can be pulled out.
         std::fs::remove_dir_all(&root).unwrap();
         let file = bench.library().existing_path(first).unwrap().unwrap();
-        assert!(file.starts_with(bench.dir.join("imports")), "{}", file.display());
+        // Resolve both: a temporary folder can go by its short Windows name.
+        let imports = std::fs::canonicalize(bench.dir.join("imports")).unwrap();
+        assert!(std::fs::canonicalize(&file).unwrap().starts_with(imports), "{}", file.display());
     }
 
     #[test]
