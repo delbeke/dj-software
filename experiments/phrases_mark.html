@@ -1,0 +1,434 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Mark the changes</title>
+<style>
+  :root { color-scheme: dark; --ground: #0e0f12; --wave: #12141a; --divider: #2a2d34; --text: #e7e8ec; --quiet: #8b909a;
+    --idle: #143540; --idle-text: #c3f1f0; --key: #1c1f26; --key-hover: #2f333d; --key-on: #414651; --off: #5c616b; }
+  * { box-sizing: border-box; }
+  body { margin: 0; height: 100vh; display: flex; background: var(--ground); color: var(--text); font: 13px "Segoe UI", sans-serif; }
+  button { font: inherit; color: inherit; border: 0; background: var(--key); cursor: pointer; padding: 6px 12px; text-align: center; white-space: nowrap; }
+  button:hover { background: var(--key-hover); }
+  button:focus-visible { outline: 2px solid var(--text); outline-offset: -2px; }
+  button:disabled { background: none; color: var(--off); cursor: default; }
+  button.on { background: var(--key-on); box-shadow: inset 0 -3px var(--text); }
+  small, .box span { display: block; font: 11px Bahnschrift, "Segoe UI", sans-serif; font-stretch: condensed; text-transform: uppercase; color: var(--quiet); }
+  nav { width: 260px; flex: none; border-right: 1px solid var(--divider); display: flex; flex-direction: column; }
+  nav header { padding: 14px; }
+  #list { overflow-y: auto; flex: 1; }
+  #list button { display: block; width: 100%; text-align: left; background: none; padding: 6px 14px; }
+  #list button:hover { background: var(--key-hover); }
+  #list button.on { background: var(--key-on); box-shadow: inset 3px 0 var(--text); }
+  #list b { font-weight: 400; display: block; overflow: hidden; text-overflow: ellipsis; }
+  #list small { text-transform: none; overflow: hidden; text-overflow: ellipsis; }
+  main { flex: 1; min-width: 0; padding: 14px 20px; overflow-y: auto; }
+  h1 { font-size: 15px; font-weight: 600; margin: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  p { margin: 4px 0; color: var(--quiet); line-height: 1.45; max-width: 90ch; }
+  .row { display: flex; flex-wrap: wrap; gap: 2px; margin-top: 12px; }
+  .row i { width: 26px; }
+  .boxes { gap: 4px; }
+  .box { background: var(--idle); color: var(--idle-text); padding: 5px 10px 6px; min-width: 104px; font: 22px Bahnschrift, sans-serif; font-variant-numeric: tabular-nums; }
+  .box span { color: inherit; opacity: .75; }
+  .box.wide { min-width: 170px; }
+  .box.alarm { background: #ff3a26; color: #1d0200; }
+  canvas { display: block; width: 100%; margin-top: 12px; background: var(--wave); touch-action: none; }
+  #whole { height: 104px; cursor: pointer; }
+  #near { height: 200px; cursor: grab; }
+  dl { display: grid; grid-template-columns: max-content 1fr; gap: 3px 14px; margin: 16px 0 0; max-width: 90ch; }
+  dt { color: var(--text); } dd { margin: 0; color: var(--quiet); }
+</style>
+<nav>
+  <header><h1>Mark the changes</h1><p id="count"></p></header>
+  <div id="list"></div>
+</nav>
+<main>
+  <h1 id="title">Loading</h1>
+  <p id="hint"></p>
+  <div class="row boxes">
+    <div class="box"><span>Time</span><b id="time" style="font-weight:400">—</b></div>
+    <div class="box"><span>Bar</span><b id="bar" style="font-weight:400">—</b></div>
+    <div class="box wide"><span id="partNote">Part</span><b id="part" style="font-weight:400">—</b></div>
+    <div class="box" id="saveBox"><span>Marks</span><b id="saved" style="font-weight:400">Saved</b></div>
+  </div>
+  <canvas id="whole" aria-label="The whole track with its parts. Click to go there."></canvas>
+  <canvas id="near" aria-label="The music around the playhead. Drag a mark to move it."></canvas>
+  <div class="row" id="play"></div>
+  <div class="row" id="names"></div>
+  <div class="row" id="edit"></div>
+  <dl>
+    <dt>Which changes?</dt><dd>Every place where you would want the lights to change. Leave out small fills.</dd>
+    <dt>Intro, outro</dt><dd>Before the track gets going, and after it is over.</dd>
+    <dt>Groove</dt><dd>The beat runs, but this is not the peak. A verse is mostly this.</dd>
+    <dt>Breakdown</dt><dd>The kick or the bass is gone and the energy is down.</dd>
+    <dt>Build-up</dt><dd>The tension rises towards what comes next.</dd>
+    <dt>Full energy</dt><dd>The drop, or a chorus at full strength.</dd>
+  </dl>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+const NAMES = { intro: "Intro", groove: "Groove", breakdown: "Breakdown", buildup: "Build-up", full: "Full energy", outro: "Outro" };
+const LOOK = { intro: ["#303040", "#e7e8ec"], outro: ["#303040", "#e7e8ec"], breakdown: ["#3d3861", "#e7e8ec"],
+  groove: ["#5e5499", "#e7e8ec"], buildup: ["#7d72c4", "#0f0d1f"], full: ["#a699f7", "#0f0d1f"] };
+// A slice of the wave is a level and three bands.
+const RED = "#d13d33", AMBER = "#f5bd75", ICE = "#9ee0ff";
+const audio = new Audio();
+let tracks = [], track = null, levels = null, picture = null, chosen = null, before = [], span = 64, last = 0, ready = false, ticket = 0;
+
+const beatAt = (time) => (time - track.first) / track.beat;
+const timeAt = (beat) => track.first + beat * track.beat;
+const now = () => (track ? beatAt(audio.currentTime) : 0);
+const holding = (beat) => track.parts.filter((part) => part[0] <= beat + 0.01).at(-1) ?? track.parts[0];
+const endOf = (part) => track.parts[track.parts.indexOf(part) + 1]?.[0] ?? track.count;
+const clock = (time) => `${Math.floor(Math.max(0, time) / 60)}:${String(Math.floor(Math.max(0, time) % 60)).padStart(2, "0")}`;
+const onBar = (beat) => Math.round((beat - track.bar) / 4) * 4 + track.bar;
+
+// ---- saving ----
+
+const waiting = new Map();
+let sending = false, timer = 0;
+function show(text, wrong = false) { $("saved").textContent = text; $("saveBox").classList.toggle("alarm", wrong); }
+function save(which = track) {
+  waiting.set(which.id, which);
+  show("Saving");
+  clearTimeout(timer);
+  timer = setTimeout(send, 250);
+}
+const body = (item) => JSON.stringify({ id: item.id, parts: item.parts, done: item.done });
+async function send() {
+  if (sending) return;
+  sending = true;
+  try {
+    while (waiting.size) {
+      const [id, item] = waiting.entries().next().value;
+      waiting.delete(id);
+      try {
+        const answer = await fetch("/save", { method: "POST", headers: { "Content-Type": "application/json" }, body: body(item) });
+        if (!answer.ok) throw new Error(await answer.text());
+      } catch (error) {
+        if (!waiting.has(id)) waiting.set(id, item);
+        throw error;
+      }
+    }
+    show("Saved");
+  } catch {
+    show("Not saved", true);
+    timer = setTimeout(send, 2000);
+  }
+  sending = false;
+}
+addEventListener("beforeunload", (event) => { if (waiting.size || sending) { send(); event.preventDefault(); } });
+
+// ---- changing ----
+
+function change(work) {
+  const old = JSON.stringify(track.parts), index = track.parts.indexOf(chosen);
+  if (work() === false) return;
+  track.parts.sort((a, b) => a[0] - b[0]);
+  if (JSON.stringify(track.parts) === old) return;
+  before.push([old, index]);
+  save();
+  refresh();
+}
+function undo() {
+  if (!before.length) return;
+  const [parts, index] = before.pop();
+  track.parts = JSON.parse(parts);
+  chosen = track.parts[Math.max(0, index)] ?? track.parts[0];
+  save();
+  refresh();
+}
+const taken = (beat) => track.parts.some((part) => part[0] === beat);
+function add(exact) {
+  const beat = exact ? Math.round(now()) : onBar(now());
+  if (beat <= 0 || beat >= track.count) return;
+  const there = track.parts.find((part) => part[0] === beat);
+  if (there) { chosen = there; return refresh(); }
+  change(() => { const part = [beat, holding(beat)[1] === "intro" ? "groove" : holding(beat)[1]]; track.parts.push(part); chosen = part; });
+}
+function shift(beats) {
+  const at = track.parts.indexOf(chosen), to = chosen[0] + beats;
+  if (at < 1 || to <= track.parts[at - 1][0] || to >= endOf(chosen)) return;
+  change(() => { chosen[0] = to; });
+}
+function drop() {
+  const at = track.parts.indexOf(chosen);
+  if (at < 1) return;
+  change(() => { track.parts.splice(at, 1); chosen = track.parts[at - 1]; });
+}
+function name(kind) { change(() => { chosen[1] = kind; }); }
+
+// ---- playing ----
+
+function go(beat) {
+  if (!ready) return;
+  audio.currentTime = Math.min(Math.max(0, timeAt(beat)), audio.duration - 0.05);
+  chosen = holding(beatAt(audio.currentTime));
+  last = now();
+  refresh();
+}
+function hear(step) {
+  if (!ready) return;
+  const part = track.parts[Math.min(Math.max(track.parts.indexOf(chosen) + step, 0), track.parts.length - 1)];
+  go(part[0] - 8);
+  chosen = part;
+  refresh();
+  audio.play();
+}
+function toggle() { if (ready) audio.paused ? audio.play() : audio.pause(); }
+function finish() {
+  track.done = !track.done;
+  save();
+  const next = track.done && [...tracks.slice(tracks.indexOf(track) + 1), ...tracks].find((item) => !item.done);
+  next ? open(next) : refresh();
+}
+
+async function open(item) {
+  const mine = ++ticket;
+  audio.pause();
+  const old = audio.src;
+  audio.removeAttribute("src");
+  audio.load();
+  if (old) URL.revokeObjectURL(old);
+  [track, chosen, before, levels, picture, ready, last] = [item, item.parts[0], [], null, null, false, 0];
+  refresh();
+  try {
+    const wave = await (await fetch(`/wave/${item.id}`)).arrayBuffer();
+    if (mine !== ticket) return;
+    levels = new Uint8Array(wave);
+    picture = null;
+    const sound = await fetch(`/sound/${item.id}`);
+    if (!sound.ok) throw new Error();
+    const blob = await sound.blob();
+    if (mine !== ticket) return;
+    audio.src = URL.createObjectURL(blob);
+    await new Promise((ok, no) => { audio.onloadedmetadata = ok; audio.onerror = no; });
+    if (mine !== ticket) return;
+    ready = true;
+  } catch {
+    if (mine === ticket) $("hint").textContent = "This track could not be loaded. Is the program still running?";
+    return;
+  }
+  refresh();
+}
+
+// ---- the keys ----
+
+const actions = {};
+function key(row, id, label, note, act) {
+  const button = document.createElement("button");
+  button.innerHTML = `${label}<small>${note}</small>`;
+  button.onclick = () => { act(); button.blur(); };
+  $(row).append(button);
+  actions[id] = button;
+}
+const gap = (row) => $(row).append(document.createElement("i"));
+key("play", "play", "Play", "Space", toggle);
+gap("play");
+key("play", "previous", "Previous change", "P", () => hear(-1));
+key("play", "again", "Again", "R", () => hear(0));
+key("play", "next", "Next change", "N", () => hear(1));
+gap("play");
+key("play", "back", "−8 bars", "←", () => go(now() - 32));
+key("play", "on", "+8 bars", "→", () => go(now() + 32));
+gap("play");
+key("play", "closer", "Closer", "+", () => { span = Math.max(16, span / 2); });
+key("play", "wider", "Wider", "−", () => { span = Math.min(256, span * 2); });
+Object.entries(NAMES).forEach(([kind, label], index) => key("names", kind, label, index + 1, () => name(kind)));
+key("edit", "add", "Add change here", "M", () => add(false));
+key("edit", "drop", "Remove", "Del", drop);
+gap("edit");
+key("edit", "bar-", "−1 bar", "Shift ,", () => shift(-4));
+key("edit", "beat-", "−1 beat", ",", () => shift(-1));
+key("edit", "beat+", "+1 beat", ".", () => shift(1));
+key("edit", "bar+", "+1 bar", "Shift .", () => shift(4));
+gap("edit");
+key("edit", "undo", "Undo", "Ctrl Z", undo);
+gap("edit");
+key("edit", "done", "Track done", "Enter", finish);
+
+const KEYS = { " ": "play", p: "previous", r: "again", n: "next", ArrowLeft: "back", ArrowRight: "on", "+": "closer", "=": "closer", "-": "wider",
+  m: "add", Delete: "drop", Backspace: "drop", Enter: "done" };
+const MOVES = { Comma: ["beat-", "bar-"], Period: ["beat+", "bar+"] };
+addEventListener("keydown", (event) => {
+  if (!track || event.altKey || event.metaKey) return;
+  if (event.ctrlKey) { if (event.key.toLowerCase() === "z") { event.preventDefault(); undo(); } return; }
+  // A key that has the focus still answers to Enter and Space, for whoever tabs to it.
+  if (document.activeElement?.tagName === "BUTTON" && (event.key === " " || event.key === "Enter")) return;
+  const digit = /^Digit([1-6])$/.exec(event.code) ?? /^Numpad([1-6])$/.exec(event.code);
+  const id = digit ? Object.keys(NAMES)[digit[1] - 1] : MOVES[event.code]?.[+event.shiftKey] ?? KEYS[event.key.length === 1 ? event.key.toLowerCase() : event.key];
+  if (!id || (event.repeat && (id === "done" || id === "play"))) return;
+  event.preventDefault();
+  if (!actions[id].disabled) actions[id].click();
+});
+
+function refresh() {
+  $("list").replaceChildren(...tracks.map((item) => {
+    const button = document.createElement("button"), title = document.createElement("b"), note = document.createElement("small");
+    title.textContent = item.title;
+    note.textContent = `${item.done ? "✓ Done" : "To do"} · ${item.parts.length - 1} changes${item.empty ? " · started empty" : ""}`;
+    button.append(title, note);
+    button.className = item === track ? "on" : "";
+    button.onclick = () => item !== track && open(item);
+    return button;
+  }));
+  $("count").textContent = `${tracks.filter((item) => item.done).length} of ${tracks.length} tracks done`;
+  $("title").textContent = [track.artist, track.title].filter(Boolean).join(" - ");
+  $("hint").textContent = !ready ? "Loading the sound…"
+    : track.empty ? "This one starts empty on purpose, so your ear is not led. Play it and press M at every change."
+    : "Press N to hear each suggested change, starting two bars before it. Keep it, move it, rename it, or remove it, and press M where one is missing.";
+  const first = chosen === track.parts[0];
+  for (const id of ["drop", "bar-", "beat-", "beat+", "bar+"]) actions[id].disabled = first;
+  for (const id of ["play", "previous", "again", "next", "back", "on", "add"]) actions[id].disabled = !ready;
+  actions.undo.disabled = !before.length;
+  for (const kind of Object.keys(NAMES)) actions[kind].classList.toggle("on", chosen[1] === kind);
+  actions.done.classList.toggle("on", track.done);
+  $("part").textContent = NAMES[chosen[1]];
+  const length = endOf(chosen) - chosen[0];
+  $("partNote").textContent = `Part ${track.parts.indexOf(chosen) + 1} of ${track.parts.length} · ${+(length / 4).toFixed(2)} bars`;
+  picture = null;
+}
+
+// ---- drawing ----
+
+function fit(canvas) {
+  const scale = devicePixelRatio || 1, width = Math.round(canvas.clientWidth * scale), height = Math.round(canvas.clientHeight * scale);
+  if (canvas.width !== width || canvas.height !== height) { canvas.width = width; canvas.height = height; picture = null; }
+  const pen = canvas.getContext("2d");
+  pen.setTransform(scale, 0, 0, scale, 0, 0);
+  return [pen, canvas.clientWidth, canvas.clientHeight];
+}
+function waveform(pen, width, middle, half, from, to) {
+  if (!levels) return;
+  const slices = levels.length / 4, each = ((to - from) * track.slices) / width;
+  for (const [band, colour, alpha] of [[1, RED, 1], [2, AMBER, 0.75], [3, ICE, 0.7]]) {
+    pen.fillStyle = colour;
+    pen.globalAlpha = alpha;
+    pen.beginPath();
+    for (let x = 0; x < width; x++) {
+      const start = Math.floor(from * track.slices + x * each), end = Math.max(start + 1, Math.floor(from * track.slices + (x + 1) * each));
+      let most = 0;
+      for (let at = Math.max(0, start); at < Math.min(end, slices); at++) most = Math.max(most, levels[at * 4 + band]);
+      if (most) pen.rect(x, middle - (most / 255) * half, 1, (most / 255) * half * 2);
+    }
+    pen.fill();
+  }
+  pen.globalAlpha = 1;
+}
+function strip(pen, y, height, place, width) {
+  pen.font = "11px Bahnschrift, sans-serif";
+  pen.textBaseline = "middle";
+  for (const part of track.parts) {
+    const left = Math.max(0, place(part[0])), right = Math.min(width, place(endOf(part)));
+    if (right <= left) continue;
+    pen.fillStyle = LOOK[part[1]][0];
+    pen.fillRect(left, y, Math.max(1, right - left - 1), height);
+    if (part === chosen) { pen.strokeStyle = "#e7e8ec"; pen.lineWidth = 2; pen.strokeRect(left + 1, y + 1, Math.max(1, right - left - 3), height - 2); }
+    const label = NAMES[part[1]].toUpperCase(), text = [label, label[0]].find((each) => pen.measureText(each).width + 8 < right - left);
+    pen.fillStyle = LOOK[part[1]][1];
+    if (text) pen.fillText(text, left + 5, y + height / 2 + 1);
+  }
+}
+function drawWhole() {
+  const [pen, width, height] = fit($("whole")), seconds = levels ? levels.length / 4 / track.slices : timeAt(track.count);
+  const place = (beat) => (timeAt(beat) / seconds) * width;
+  if (!picture) {
+    const store = document.createElement("canvas");
+    store.width = $("whole").width; store.height = $("whole").height;
+    const under = store.getContext("2d");
+    under.scale(store.width / width, store.height / height);
+    waveform(under, width, 38, 36, 0, seconds);
+    strip(under, 80, 22, place, width);
+    picture = store;
+  }
+  pen.clearRect(0, 0, width, height);
+  pen.drawImage(picture, 0, 0, width, height);
+  pen.fillStyle = "rgb(255 107 46)";
+  pen.fillRect((audio.currentTime / seconds) * width - 1, 0, 2, height);
+}
+let dragging = null;
+const nearPlace = (beat, width) => width / 2 + ((beat - now()) / span) * width;
+function drawNear() {
+  const [pen, width, height] = fit($("near")), middle = now();
+  pen.clearRect(0, 0, width, height);
+  waveform(pen, width, height / 2, height / 2 - 36, timeAt(middle - span / 2), timeAt(middle + span / 2));
+  for (let beat = Math.max(0, Math.ceil(middle - span / 2)); beat <= Math.min(track.count, middle + span / 2); beat++) {
+    const bar = (beat - track.bar) % 4 === 0;
+    if (!bar && span > 64) continue;
+    pen.fillStyle = bar ? "rgb(231 232 236 / .35)" : "rgb(231 232 236 / .1)";
+    pen.fillRect(nearPlace(beat, width), 28, 1, height - 56);
+  }
+  strip(pen, 0, 24, (beat) => nearPlace(beat, width), width);
+  for (const part of track.parts.slice(1)) {
+    const x = nearPlace(part[0], width);
+    pen.fillStyle = "#a699f7";
+    pen.fillRect(x - 1, 24, part === chosen ? 3 : 2, height - 24);
+    pen.fillRect(x - 6, height - 14, 13, 14);
+    if (part === chosen) { pen.strokeStyle = "#e7e8ec"; pen.lineWidth = 2; pen.strokeRect(x - 7, height - 15, 15, 14); }
+  }
+  pen.fillStyle = "rgb(255 107 46)";
+  pen.fillRect(width / 2 - 1, 24, 2, height - 24);
+}
+function frame() {
+  if (track) {
+    const at = now();
+    if (!audio.paused && !dragging) {
+      const passed = track.parts.filter((part) => part[0] > last && part[0] <= at).at(-1);
+      if (passed && passed !== chosen) { chosen = passed; refresh(); }
+    }
+    last = at;
+    $("time").textContent = ready ? clock(audio.currentTime) : "—";
+    $("bar").textContent = ready ? Math.max(0, Math.floor((at - track.bar + 0.01) / 4) + 1) : "—";
+    actions.play.firstChild.data = audio.paused ? "Play" : "Pause";
+    drawWhole();
+    drawNear();
+  }
+  requestAnimationFrame(frame);
+}
+
+// ---- the pointer ----
+
+$("whole").onpointerdown = (event) => {
+  const box = $("whole").getBoundingClientRect(), seconds = levels ? levels.length / 4 / track.slices : 0;
+  if (seconds) go(beatAt(((event.clientX - box.left) / box.width) * seconds));
+};
+const grabbed = (event) => {
+  const box = $("near").getBoundingClientRect();
+  const close = (part) => Math.abs(nearPlace(part[0], box.width) - (event.clientX - box.left));
+  return track?.parts.slice(1).filter((part) => close(part) < 9).sort((a, b) => close(a) - close(b))[0];
+};
+$("near").onpointerdown = (event) => {
+  if (!ready) return;
+  const part = grabbed(event);
+  $("near").setPointerCapture(event.pointerId);
+  dragging = { part, x: event.clientX, beat: part ? part[0] : now(), old: JSON.stringify(track.parts), played: !audio.paused };
+  // The picture has to stand still under the mark.
+  audio.pause();
+  if (part) { chosen = part; refresh(); }
+};
+$("near").onpointermove = (event) => {
+  if (!dragging) { $("near").style.cursor = grabbed(event) ? "ew-resize" : "grab"; return; }
+  const moved = ((event.clientX - dragging.x) / $("near").clientWidth) * span;
+  if (!dragging.part) return go(dragging.beat - moved);
+  const at = track.parts.indexOf(dragging.part), wanted = event.shiftKey ? Math.round(dragging.beat + moved) : onBar(dragging.beat + moved);
+  // A click must not pull a mark that is off the bar onto it.
+  const to = Math.abs(event.clientX - dragging.x) < 4 ? dragging.beat : wanted;
+  if (to > track.parts[at - 1][0] && to < endOf(dragging.part)) { dragging.part[0] = to; refresh(); }
+};
+$("near").onpointerup = $("near").onpointercancel = () => {
+  if (!dragging) return;
+  const { part, old, played } = dragging;
+  dragging = null;
+  if (part && JSON.stringify(track.parts) !== old) { before.push([old, track.parts.indexOf(part)]); save(); refresh(); }
+  if (played) audio.play();
+};
+addEventListener("resize", () => { picture = null; });
+
+
+fetch("/tracks").then((answer) => answer.json()).then((found) => {
+  tracks = found;
+  open(tracks.find((item) => !item.done) ?? tracks[0]);
+  frame();
+}).catch(() => { $("title").textContent = "The tracks could not be loaded. Is the program still running?"; });
+</script>
+</html>

@@ -96,13 +96,16 @@ def catalogue(db: Path) -> list[dict]:
             slices = np.frombuffer(picture, np.uint8, offset=12).reshape(-1, 5) / 255.0
             # A band is stored as the square root of its level.
             levels = np.c_[slices[:, 1], slices[:, 2:] ** 2]
-            count = int((len(levels) / 200 - first) / beat)
+            # A slice is a whole number of samples, so at 44.1 kHz there are not 200 a
+            # second but 200.45. That is half a second by the end of a track.
+            slices = rate / (rate // 200)
+            count = int((len(levels) / slices - first) / beat)
             if count < 64:
                 continue
             in_beats = lambda frame: (frame / rate - first) / beat
             tracks.append({
                 "id": id_, "title": title, "artist": artist, "file": str(file), "beat": beat, "first": first,
-                "count": count, "bar": round((origin / rate - first) / beat) % 4, "levels": levels,
+                "count": count, "bar": round((origin / rate - first) / beat) % 4, "levels": levels, "slices": slices,
                 "cuts": np.array([in_beats(start) for start, _, _ in phrases[1:]]),
                 "phrases": [(in_beats(start), in_beats(end), KIND[kind]) for start, end, kind in phrases],
                 # Another mix of a song in the training set would be a peek at the answer.
@@ -112,6 +115,16 @@ def catalogue(db: Path) -> list[dict]:
 
 
 # ---- what each beat sounds like ----
+
+def decode(file: str, rate: int, channels: int, kind: str) -> bytes:
+    """The sound from ffmpeg, starting where our own decoder starts.
+
+    An encoder puts 25 to 48 ms of silence before the music. ffmpeg leaves that
+    out and our decoder does not, and the grid is counted from ours."""
+    keep = ["-flags2", "+skip_manual"] + (["-ignore_editlist", "1"] if file.lower().endswith((".m4a", ".mp4")) else [])
+    return subprocess.run(["ffmpeg", "-v", "error", *keep, "-i", file, "-map", "0:a:0", "-ac", str(channels), "-ar", str(rate), "-f", kind, "-"],
+                          capture_output=True, check=True).stdout
+
 
 def per_beat(values: np.ndarray, per_second: float, track: dict) -> np.ndarray:
     """The mean of each beat."""
@@ -129,10 +142,7 @@ def listen(track: dict) -> dict:
     quiet()
     import librosa
 
-    raw = subprocess.run(
-        ["ffmpeg", "-v", "error", "-i", track["file"], "-ac", "1", "-ar", str(RATE), "-f", "f32le", "-"],
-        capture_output=True, check=True).stdout
-    audio = np.frombuffer(raw, np.float32)
+    audio = np.frombuffer(decode(track["file"], RATE, 1, "f32le"), np.float32)
     power = np.abs(librosa.stft(audio, n_fft=1024, hop_length=HOP)) ** 2
     mel = librosa.power_to_db(librosa.feature.melspectrogram(S=power, sr=RATE, n_mels=40), top_db=80).T
     rise = np.maximum(np.diff(mel, axis=0, prepend=mel[:1]), 0)
@@ -201,7 +211,7 @@ def features(track: dict) -> dict:
     heard = listen(track)
     quiet()
     count, at = track["count"], np.arange(track["count"])
-    levels = per_beat(track["levels"], 200, track)
+    levels = per_beat(track["levels"], track["slices"], track)
     levels = levels / np.maximum(np.percentile(levels, 90, axis=0), 1e-4)
     kick = heard["kick"] / max(np.percentile(heard["kick"], 80), 1e-6)
     mel = (heard["mel"] - heard["mel"].mean(0)) / (heard["mel"].std() + 1e-6)

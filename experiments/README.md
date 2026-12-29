@@ -97,16 +97,27 @@ On 2026-12-29, with 119 tracks and 1783 cuts, F within one bar:
 
 | | Cuts | Names, share of the time |
 |---|---|---|
-| A cut every 32 beats | 0.51 | |
-| The levels the catalogue already has | 0.69 | 0.72 |
-| With the sound of each beat | 0.71 | 0.73 |
-| With its notes as well | 0.70 | 0.73 |
+| A cut every 32 beats | 0.52 | |
+| The levels the catalogue already has | 0.70 | 0.74 |
+| With the sound of each beat | 0.70 | 0.74 |
+| With its notes as well | 0.70 | 0.74 |
 | Block matching on bars, not trained | 0.67 | |
 
-- The sound and the notes add almost nothing, so measuring them for a whole library is not worth it. Two people who mark the same song agree for about 0.77 ([10-phrases](../docs/research/10-phrases.md)), so 0.7 is closer to the limit than it looks.
+- The sound and the notes add nothing, so measuring them for a whole library is not worth it. Two people who mark the same song agree for about 0.77 ([10-phrases](../docs/research/10-phrases.md)), so 0.7 is closer to the limit than it looks.
 - Block matching compares every bar with every other and cuts where they stop being alike. It learned nothing from rekordbox and comes close to the models that did.
 - Whether the track is at full energy (a chorus) is right 82% of the time, against 52% for always the same answer.
-- It finds 23% of the time rekordbox calls down or bridge.
-- A plain rule looks more useful for a breakdown, but nobody has checked it by ear yet: the kick and the bass are gone for two bars or more. It finds 274 places in 93 tracks. 41% of them start and 64% end on a cut of rekordbox, against 9% by chance. rekordbox calls most of that time "up", so its names cannot tell whether the rule is right. That takes listening: the places are in `experiments/results/breakdowns.txt`.
+- It finds 21% of the time rekordbox calls down or bridge.
+- A plain rule looks more useful for a breakdown, but nobody has checked it by ear yet: the kick and the bass are gone for two bars or more. It finds 281 places in 94 tracks. 43% of them start and 60% end on a cut of rekordbox, against 9% by chance. rekordbox calls most of that time "up", so its names cannot tell whether the rule is right. That takes listening: the places are in `experiments/results/breakdowns.txt`.
 
-The labels are a computer's guess as well. Read rekordbox's terms before a model that learned from them goes into a release. The rule did not learn from them.
+### Marks by ear
+
+```powershell
+experiments/.venv/Scripts/python experiments/phrases_mark.py
+experiments/.venv/Scripts/python experiments/phrases_mark.py --score
+```
+
+The first opens a page to mark where 20 tracks change, starting from the suggestions of block matching. Every change is saved in `phrase-labels.json` beside the catalogue, and the tracks stay the same once they are chosen. Four of them start empty, because a suggestion pulls the ear towards itself: those are the fair test. `--score` compares block matching and rekordbox with the marks of the tracks that are done, those four apart.
+
+### What to keep in mind
+
+The labels of rekordbox are a computer's guess as well. Read rekordbox's terms before a model that learned from them goes into a release. The rule did not learn from them.

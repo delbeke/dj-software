@@ -20,7 +20,7 @@ F for boundaries, as each paper reports it. The sets differ, so only compare wit
 | [Block matching](https://arxiv.org/abs/2603.27218), plain spectrum | Harmonix, pop | 0.48 | 0.69 | Nothing |
 | EDMFormer | 98 dance tracks, 10 to test | 0.62 | 0.64 | 88 labelled dance tracks |
 
-On our 119 tracks, against rekordbox, within one bar (about 2 seconds): block matching 0.67, a model that learned from the other tracks 0.71, a cut every 32 beats 0.51. Three quite different sets of features all stop near 0.7. That is what a limit in the labels looks like, though it does not prove one.
+On our 119 tracks, against rekordbox, within one bar (about 2 seconds): block matching 0.67, a model that learned from the other tracks 0.70, a cut every 32 beats 0.52. Three quite different sets of features all stop near 0.7. That is what a limit in the labels looks like, though it does not prove one.
 
 ## Methods
 
@@ -50,11 +50,11 @@ Paraphrase the GPL ones, as with Mixxx.
 ## What we should do
 
 1. **Aim at events, not names.** Lights need to know when the track is at full energy, when the kick and the bass leave, when they return, and how long until the next change. rekordbox's names stay as they are for tracks that have them.
-2. **Cut with block matching, on bars, in Rust.** It learned nothing from rekordbox, so there is no question about its terms, and it is within 0.04 of the model that did.
+2. **Cut with block matching, on bars, in Rust.** It learned nothing from rekordbox, so there is no question about its terms, and it is within 0.03 of the model that did.
 3. **Describe each part by what is in it**: loudness against the track, kick, and bass. "Louder than the mean" alone agrees with chorus or not for 76% of the time, against 82% for the trained model.
 4. **Get bar 1 right first.** All of this counts bars. The analyser puts beat 1 right in about three tracks out of four ([roadmap](../roadmap.md#later)), and these tests used rekordbox's grids. Where the 8-bar pattern falls can help to find bar 1 as well.
-5. **Judge it by ear.** About 20 tracks, with every breakdown, drop, and change marked by Pieter. Count how many events are found and how many are false. Do not ask for more than 0.77 against anyone's labels.
+5. **Judge it by ear.** About 20 tracks, with every breakdown, drop, and change marked by Pieter, on the page of [phrases_mark.py](../../experiments/README.md#marks-by-ear). Count how many events are found and how many are false. Do not ask for more than 0.77 against anyone's labels.
 
-A rise in loudness and kick finds 58% of the places where rekordbox starts a chorus, and 57% of what it finds is one. So a drop is not solved by the rule above, and rekordbox's chorus is not the same thing as a drop. Only labels by ear can tell how much of that is the rule.
+A rise in loudness and kick finds 58% of the places where rekordbox starts a chorus, and 56% of what it finds is one. So a drop is not solved by the rule above, and rekordbox's chorus is not the same thing as a drop. Only labels by ear can tell how much of that is the rule.
 
-Not worth it now: a large model, separated stems, or chords. On our tracks the notes and the sound added nothing to speak of.
+Not worth it now: a large model, separated stems, or chords. On our tracks the notes and the sound added nothing.

@@ -1,0 +1,234 @@
+"""Mark by ear where 20 tracks change, to judge a phrase detector with.
+
+    experiments/.venv/Scripts/python experiments/phrases_mark.py
+    experiments/.venv/Scripts/python experiments/phrases_mark.py --score
+
+The first run picks the tracks, from ones where block matching agrees with
+rekordbox to ones where it does not, and writes them with its suggestions to
+`phrase-labels.json` beside the catalogue. After that the choice stays, also when
+the library grows. The page saves every change there. The catalogue is only read.
+
+A suggestion pulls the ear towards itself. So four tracks start empty, and
+`--score` shows them apart: those are the fair test.
+"""
+
+from __future__ import annotations
+
+import argparse
+import io
+import json
+import os
+import threading
+import wave
+import webbrowser
+from concurrent.futures import ProcessPoolExecutor
+from functools import lru_cache
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+import numpy as np
+
+import phrases
+
+PAGE = Path(__file__).with_name("phrases_mark.html")
+KINDS = ["intro", "groove", "breakdown", "buildup", "full", "outro"]
+TRACKS = 20
+EMPTY = 4
+RATE = 44_100
+
+
+def suggest(track: dict) -> list[list]:
+    """The cuts of block matching, with a name from the kick, the bass, and the level."""
+    edges = sorted({0, *(int(cut) for cut in track["blocks"])} | {track["count"]})
+    level = track["describe"][:, 0]
+    parts = []
+    for start, end in zip(edges, edges[1:]):
+        loud = level[start:end].mean() >= 0.85
+        gone = np.median(track["kick"][start:end]) <= 0.35 and np.median(track["bass"][start:end]) <= 0.45
+        kind = "breakdown" if gone else "full" if loud else "groove"
+        if kind != "full" and start == 0:
+            kind = "intro"
+        if kind != "full" and end == track["count"]:
+            kind = "outro"
+        parts.append([start, kind])
+    return parts
+
+
+def pick(db: Path) -> list[dict]:
+    with ProcessPoolExecutor(phrases.JOBS) as pool:
+        tracks = list(pool.map(phrases.features, phrases.catalogue(db)))
+    one_each = list({track["song"]: track for track in tracks}.values())
+    agrees = lambda track: phrases.rate([(track["blocks"], track["cuts"])], 4.1)[2]
+    one_each.sort(key=lambda track: (agrees(track), track["id"]))
+    chance = np.random.default_rng(3)
+    chosen = [group[chance.integers(len(group))] for group in np.array_split(np.array(one_each, object), TRACKS)]
+    out = []
+    for index, track in enumerate(chosen):
+        empty = index % (TRACKS // EMPTY) == 2
+        suggested = suggest(track)
+        out.append({
+            "id": track["id"], "artist": track["artist"], "title": track["title"], "empty": empty, "done": False,
+            "suggested": suggested, "parts": [[0, "intro"]] if empty else suggested,
+        })
+    out = [out[index] for index in chance.permutation(len(out))]
+    # Two with suggestions first, to get to know the page, and the empty ones between the rest.
+    empty, rest = ([track for track in out if track["empty"] == want] for want in (True, False))
+    for index, track in enumerate(empty):
+        rest.insert(2 + index * (TRACKS // EMPTY), track)
+    return rest
+
+
+class Labels:
+    def __init__(self, path: Path, db: Path):
+        self.path, self.lock = path, threading.Lock()
+        if path.is_file():
+            self.tracks = json.loads(path.read_text(encoding="utf-8"))["tracks"]
+        else:
+            print("choosing the tracks, this takes a moment the first time")
+            self.tracks = pick(db)
+            self.write()
+
+    def write(self) -> None:
+        """Whole or not at all, so a crash cannot leave half a file."""
+        fresh = self.path.with_suffix(".new")
+        fresh.write_text(json.dumps({"tracks": self.tracks}, ensure_ascii=False, indent=1), encoding="utf-8")
+        os.replace(fresh, self.path)
+
+    def change(self, id_: int, parts: list, done: bool) -> None:
+        clean = [[int(beat), str(kind)] for beat, kind in parts]
+        beats = [beat for beat, _ in clean]
+        if not clean or beats[0] != 0 or beats != sorted(set(beats)) or any(kind not in KINDS for _, kind in clean):
+            raise ValueError("these are not the parts of a track")
+        with self.lock:
+            track = next(track for track in self.tracks if track["id"] == id_)
+            track["parts"], track["done"] = clean, bool(done)
+            self.write()
+
+
+@lru_cache(maxsize=3)
+def sound(file: str) -> bytes:
+    """A WAV, because a browser jumps to the wrong place in some MP3s."""
+    raw = phrases.decode(file, RATE, 2, "s16le")
+    out = io.BytesIO()
+    with wave.open(out, "wb") as file_:
+        file_.setnchannels(2)
+        file_.setsampwidth(2)
+        file_.setframerate(RATE)
+        file_.writeframes(raw)
+    return out.getvalue()
+
+
+def serve(labels: Labels, library: dict[int, dict], port: int, show: bool) -> None:
+    hosts = {f"127.0.0.1:{port}", f"localhost:{port}"}
+
+    class Page(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def answer(self, body: bytes, kind: str, status: int = 200) -> None:
+            self.send_response(status)
+            self.send_header("Content-Type", kind)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            try:
+                self.wfile.write(body)
+            except ConnectionError:
+                pass  # another track was chosen before this one had loaded
+
+        def json(self, value, status: int = 200) -> None:
+            self.answer(json.dumps(value).encode(), "application/json", status)
+
+        def do_GET(self):
+            # Another site cannot read this through a name that points here.
+            if self.headers.get("Host") not in hosts:
+                return self.json("no", 403)
+            what, _, id_ = self.path.strip("/").partition("/")
+            if not what:
+                return self.answer(PAGE.read_bytes(), "text/html; charset=utf-8")
+            if what == "tracks":
+                known = [track for track in labels.tracks if track["id"] in library]
+                facts = ("beat", "first", "bar", "count", "slices")
+                return self.json([track | {key: library[track["id"]][key] for key in facts} for track in known])
+            track = library.get(int(id_)) if id_.isdecimal() else None
+            if track and what == "sound":
+                return self.answer(sound(track["file"]), "audio/wav")
+            if track and what == "wave":
+                levels = track["levels"][:, :1], np.sqrt(track["levels"][:, 1:])
+                return self.answer((np.hstack(levels) * 255).astype(np.uint8).tobytes(), "application/octet-stream")
+            self.json("not here", 404)
+
+        def do_POST(self):
+            # A form on another site cannot send JSON without asking first.
+            if self.headers.get("Host") not in hosts or self.headers.get("Content-Type") != "application/json":
+                return self.json("no", 403)
+            try:
+                sent = json.loads(self.rfile.read(min(int(self.headers["Content-Length"]), 1_000_000)))
+                labels.change(sent["id"], sent["parts"], sent["done"])
+            except (ValueError, KeyError, TypeError, StopIteration) as error:
+                return self.json(str(error), 400)
+            except OSError as error:
+                return self.json(str(error), 500)
+            self.json("saved")
+
+    server = ThreadingHTTPServer(("127.0.0.1", port), Page)
+    server.daemon_threads = True
+    print(f"marks: {labels.path}\npage:  http://127.0.0.1:{port}\nCtrl+C stops it", flush=True)
+    if show:
+        webbrowser.open(f"http://127.0.0.1:{port}")
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+
+
+def score(labels: Labels, library: dict[int, dict]) -> None:
+    done = [track for track in labels.tracks if track["done"] and track["id"] in library]
+    print(f"{len(done)} of {len(labels.tracks)} tracks are done")
+    starts = lambda parts: np.array([beat for beat, _ in parts[1:]], float)
+
+    def spread(parts, count):
+        out = np.zeros(count, int)
+        for (start, kind), end in zip(parts, [beat for beat, _ in parts[1:]] + [count]):
+            out[start:end] = KINDS.index(kind)
+        return out
+
+    for title, group in (("started empty", [t for t in done if t["empty"]]), ("started from suggestions", [t for t in done if not t["empty"]])):
+        if not group:
+            continue
+        print(f"\n{title}: {len(group)} tracks, {sum(len(t['parts']) - 1 for t in group)} changes")
+        for name, cuts in (("block matching", lambda t: starts(t["suggested"])), ("rekordbox", lambda t: library[t["id"]]["cuts"])):
+            print("  {:<16}within 1 bar: precision {:.2f}, recall {:.2f}, F {:.2f}".format(
+                name, *phrases.rate([(cuts(t), starts(t["parts"])) for t in group], 4.1)))
+        ours, ear = (np.concatenate([spread(t[key], library[t["id"]]["count"]) for t in group]) for key in ("suggested", "parts"))
+        for kind in ("full", "breakdown"):
+            at = KINDS.index(kind)
+            both = np.sum((ours == at) & (ear == at))
+            print(f"  {kind:<16}found {both / max(1, np.sum(ear == at)):.2f} of the time, right when said {both / max(1, np.sum(ours == at)):.2f}")
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser()
+    folder = Path.home() / "Music" / "DJ Library"
+    parser.add_argument("--db", type=Path, default=folder / "dj-library.sqlite")
+    parser.add_argument("--labels", type=Path, default=folder / "phrase-labels.json")
+    parser.add_argument("--port", type=int, default=47330)
+    parser.add_argument("--no-browser", action="store_true")
+    parser.add_argument("--score", action="store_true", help="compare the marks with the detector and with rekordbox")
+    args = parser.parse_args()
+    if args.score and not args.labels.is_file():
+        parser.error(f"there are no marks yet in {args.labels}")
+    labels = Labels(args.labels, args.db)
+    chosen = {track["id"] for track in labels.tracks}
+    library = {track["id"]: track for track in phrases.catalogue(args.db) if track["id"] in chosen}
+    for track in labels.tracks:
+        if track["id"] not in library:
+            print(f"not found, so left out: {track['artist']} - {track['title']}")
+    if args.score:
+        score(labels, library)
+    else:
+        serve(labels, library, args.port, not args.no_browser)
+
+
+if __name__ == "__main__":
+    main()
