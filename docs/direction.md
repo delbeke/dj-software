@@ -21,7 +21,7 @@ Two surfaces, on purpose:
 | Surface | Direction | Who uses it | What moves |
 |---|---|---|---|
 | Control | Both ways | Our UI, a custom UI, a controller host | Load, seek, cues, loops, tempo, quantize mode, library queries |
-| Show | Engine to listeners only | Lighting, visuals, a broadcast overlay | Now playing, BPM, key, cue, beat phase, bar, position |
+| Show | Engine to listeners only | Lighting, visuals, a broadcast overlay | Now playing, BPM, key, cue, beat phase, bar, position, phrase |
 
 The show stream is not a back door into the mixer. A lighting tool can listen without being allowed to hit play. Control binds to localhost unless the config file opens it. The show stream can be opened on its own, so a venue can see timecode while control stays on the booth machine.
 
@@ -72,7 +72,7 @@ The two overviews, the left waves, share one time. A minute is as wide on both, 
 - The tracks stand still while there is room, and the playheads move over them. The played part leaves on the left only when what is still to come would not fit on the right: when a track waits while the other plays on. At least a tenth of the width then stays for what has been played. Once both play, the picture stands still again.
 - The longer track sets the scale: all of it fits in nine tenths of the width. So the rest of both tracks is always in view, and the scale does not change while a track plays.
 
-Under each overview are the [phrases](#rekordbox-usb-sticks) of the track, so the end of an outro and the start of an intro can be seen against each other. A track without phrases has an empty line there.
+Under each overview are the [phrases](#rekordbox-usb-sticks) of the track, so the end of an outro and the start of an intro can be seen against each other. A track without phrases has an empty line there. Phrases are to look at and for the lights: no gesture snaps to them.
 
 A click on the overview moves the playhead there, but only while that channel's fader is down, so a stray click never cuts what the room hears. The host checks the fader itself and drops the seek otherwise. A fader at -46 dB or below counts as down. The crossfader does not count. A click on a cue's head still opens that mark.
 
@@ -192,7 +192,7 @@ Axes, all independent:
 
 | Axis | Range | Default |
 |---|---|---|
-| Division | Off, 1/16, 1/8, 1/4, 1/2, 1 beat, 2 beats, 1 bar (4), phrase | 1 beat |
+| Division | Off, 1/16, 1/8, 1/4, 1/2, 1 beat, 2 beats, 1 bar (4) | 1 beat |
 | What snaps | Cue set, cue jump, loop in/out, play start, beat jump | All of those on |
 | Phase source | This deck's grid, or the other deck's phase | The other deck, when sync is on |
 
@@ -333,5 +333,4 @@ The engine does not mention "FLX4". It mentions controls. Which device is plugge
 ## Open questions
 
 - Wire format for control (custom socket versus OSC for both surfaces). Show data should be OSC either way.
-- Whether phrase-length quantize ships in the first version or waits until phrase detection exists. The division list can include it before the detector does; until then it behaves as one bar.
 - How many decks the engine allows beyond the two the FLX4 and the first screen show. The control API should number them so a later client can open deck 3 without a protocol change. The first screen draws two.

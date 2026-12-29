@@ -84,7 +84,7 @@ The main cue and eight hot cues, from the pad to the catalogue and back. The scr
 
 ## 5. Quantize
 
-The engine reads the division, which gestures snap, and the phase source, every buffer. They are changed on the screen, not from the FLX4. Phrase is one bar until phrase detection exists.
+The engine reads the division, which gestures snap, and the phase source, every buffer. They are changed on the screen, not from the FLX4.
 
 - [x] Quantize, with a press in the second half of the division waiting for the next one
 - [x] Division, which gestures snap, and the master's phase while sync is on
@@ -366,6 +366,7 @@ Last. The show side listens. It cannot start a deck, move a fader, or write a cu
 - [ ] Per deck: playing, tempo, effective BPM, key, position in seconds and beats
 - [ ] Beat phase and bar phase in `[0, 1)`
 - [ ] Active loop and the next cue ahead of the playhead
+- [ ] The phrase the deck is in, how far into it, and which one comes next and when, so the lights can prepare for a chorus. Nothing for a track without phrases
 - [ ] Title, artist, and library id repeated in the stream
 - [ ] An event when a deck loads a new track or a cue changes
 - [ ] 30–50 messages a second
@@ -448,6 +449,5 @@ Someone who does not write software can install the app.
 - The app says that there is a newer version
 - If a 96 kHz card is ever used, scale the grain lengths with the card's rate. The pitch is already right there, but the grains last half as long and the band splits land twice as high (`NOMINAL_RATE` in `keylock.rs`)
 - Phrase detection for tracks that were never in rekordbox, measured against the imported phrases
-- Phrase quantize that is longer than one bar, from the stored phrases
 - Bar 1 from the music. The first beat with a run of attacks is bar 1, which is right on 108 of 141 playlist tracks whose beats are right. Chord changes alone get 100, the first sound 101, kick and loudness about 55, and chord changes overruling the first beat fix as many as they break. Many misses are radio edits that start mid-bar. It needs a downbeat model trained on labelled tracks. The settings strip already moves the grid by a beat and puts beat 1 at the playhead
 - The deck follows a flexible grid: quantize, loops, and sync read the beat under the playhead, not one tempo and a first beat
