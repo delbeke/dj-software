@@ -84,3 +84,27 @@ The rekordbox dataset prints a row per file and then these columns:
 A `.m4a` file is listed as undecoded, because the deck's decoder has no AAC.
 
 Ballroom has beat labels and no key. The library has TBPM and TKEY tags and no beat positions, so it scores tempo and key only.
+
+## Phrases
+
+```powershell
+experiments/.venv/Scripts/python experiments/phrases.py
+```
+
+This asks whether we can find the phrases of a track ourselves. It learns from the phrases that rekordbox found and an import put in the catalogue, and scores each track with a model that did not see that song. The catalogue is only read. The first run decodes every track; later ones take a bit over a minute.
+
+On 2026-12-29, with 119 tracks and 1783 cuts, F within one bar:
+
+| | Cuts | Names, share of the time |
+|---|---|---|
+| A cut every 32 beats | 0.51 | |
+| The levels the catalogue already has | 0.69 | 0.72 |
+| With the sound of each beat | 0.71 | 0.73 |
+| With its notes as well | 0.70 | 0.73 |
+
+- The sound and the notes add almost nothing, so measuring them for a whole library is not worth it. A model like this stays far from the 0.85 we wanted before building it in.
+- Whether the track is at full energy (a chorus) is right 82% of the time, against 52% for always the same answer.
+- It finds 23% of the time rekordbox calls down or bridge.
+- A plain rule looks more useful for a breakdown, but nobody has checked it by ear yet: the kick and the bass are gone for two bars or more. It finds 274 places in 93 tracks. 41% of them start and 64% end on a cut of rekordbox, against 9% by chance. rekordbox calls most of that time "up", so its names cannot tell whether the rule is right. That takes listening: the places are in `experiments/results/breakdowns.txt`.
+
+The labels are a computer's guess as well. Read rekordbox's terms before a model that learned from them goes into a release. The rule did not learn from them.
