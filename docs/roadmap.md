@@ -6,30 +6,41 @@ Tick an item when its commit is on `master`. A line that names the controller or
 
 ## Order
 
-1. [x] Playback and the two-deck mix
-2. [x] Tempo, pitch, and key lock
-3. [x] Beat grid
-4. [x] Cues
-5. [x] Quantize
-6. [x] Looping
-7. [x] Sync
-8. [x] Jog, nudge, and scratch
-9. [x] DDJ-FLX4 mapping
-10. [x] SQLite library
-11. [x] Screen
-12. [x] Mixer and the FLX4 outputs
-13. [x] Controls the engine already has
-14. [x] Cues and loops the deck still lacks
-15. [x] Catalogue follow-ups
-16. [ ] Loading and analysis that keep up with a real library
-17. [ ] The rest of the controller
-18. [ ] Config file
-19. [ ] Control API and the host
-20. [ ] Waveform look
-21. [ ] Key-lock stretcher
-22. [ ] Lighting OSC feed
+A block keeps its number, because other files refer to it. This list says what comes next, so it does not follow the numbers.
 
-Blocks 1–15 are on `master`. Block 16 is next. The master cue puts the master sum on the headphones, so the mix can be heard while the later blocks are tried. A deck starts once the first chunk is published. The silence fade, the partial waveform, and sample-level zoom wait on block 16. The coloured waveform uses the crossover from block 12 and is drawn in block 20. The lighting feed is last. It only listens.
+Open, in this order:
+
+- [ ] 25: Ready for a live set
+- [ ] 16: Loading and analysis that keep up with a real library
+- [ ] 17: The rest of the controller
+- [ ] 18: Config file
+- [ ] 19: Control API and the host
+- [ ] 20: Waveform look
+- [ ] 22: Lighting OSC feed
+
+Built, with a check or a small addition left:
+
+- [ ] 12: Mixer and the FLX4 outputs
+- [ ] 21: Key-lock stretcher
+- [ ] 23: Effects
+- [ ] 24: rekordbox USB sticks
+
+Finished:
+
+- [x] 1: Playback and the two-deck mix
+- [x] 2: Tempo, pitch, and key lock
+- [x] 3: Beat grid
+- [x] 4: Cues
+- [x] 5: Quantize
+- [x] 6: Looping
+- [x] 7: Sync
+- [x] 8: Jog, nudge, and scratch
+- [x] 9: DDJ-FLX4 mapping
+- [x] 10: SQLite library
+- [x] 11: Screen
+- [x] 13: Controls the engine already has
+- [x] 14: Cues and loops the deck still lacks
+- [x] 15: Catalogue follow-ups
 
 ## 1. Playback and the two-deck mix
 
@@ -44,7 +55,7 @@ The callback owns playback. Play, the channel faders, and the crossfader are on 
 
 ## 2. Tempo, pitch, and key lock
 
-Tempo and pitch are different numbers. Key lock is on in the engine. The hardware cannot turn it off yet (block 13). The stretcher itself is block 21.
+Tempo and pitch are different numbers. Key lock is on by default and is switched in the settings strip, because the FLX4 has no button for it. The stretcher itself is block 21.
 
 - [x] Tempo and pitch are separate numbers
 - [x] Key lock between 0.25× and 4×, bypassed at unity tempo
@@ -79,7 +90,7 @@ The engine reads the division, which gestures snap, and the phase source, every 
 
 ## 6. Looping
 
-The read wraps and the join crossfades. Loop in, loop out, and loop exit are on the FLX4. The screen draws the loop and the slip ghost. Loop roll and beat jump are commands with no binding (block 13). A latched beat loop, and halve and double, are commands (block 14).
+The read wraps and the join crossfades. Loop in, loop out, and loop exit are on the FLX4. The screen draws the loop and the slip ghost. Loop roll and beat jump came to the pads in block 13. A latched beat loop, and halve and double, are blocks 14 and 17.
 
 - [x] Loops wrap the read and crossfade the join
 - [x] Loop in and loop out snap to the grid
@@ -94,7 +105,7 @@ The read wraps and the join crossfades. Loop in, loop out, and loop exit are on 
 
 ## 7. Sync
 
-How it behaves is in [direction.md](direction.md#beat-sync). Sync seeks once, then bends. The sync button and the master are on the FLX4. A queued command arms or clears the other deck, and the controller does not send that yet (block 13). The screen marks the cue that will fire.
+How it behaves is in [direction.md](direction.md#beat-sync). Sync seeks once, then bends. The sync button and the master are on the FLX4. Shift and CUE arms start-on-next-cue (block 13), and the screen marks the cue that will fire.
 
 - [x] Sync seeks once on engage, then bends by at most 3%
 - [x] A 140 BPM track following 70 stays at double-time
@@ -171,10 +182,16 @@ The sum is one stereo buffer. `render_engine` writes that pair to channels 1–2
 - [x] An offline test: with no deck cued, the button off leaves the headphone frames silent at every cue-mix position; the button on, 0 is silence, 1 matches main, and 0.5 is half the master
 - [x] EQ and a filter on each deck, with one crossover shared with the waveform bands
 - [x] A per-deck headphone cue mixed into that same headphone pair
+- [x] A limiter on the master: a stretched club master peaks up to 4 dB above full scale, and two decks can add up to more
+- [x] Auto gain from the stored loudness and peak, switched in the settings strip and set in `dj.toml`
+- [x] The TRIM knobs of the FLX4
+- [x] The channel level meters of the FLX4, checked on the unit
+- [x] The screen shows auto gain, TRIM, and their total for each deck
+- [ ] Auto gain, TRIM, and the limiter checked with the FLX4
 
 ## 13. Controls the engine already has
 
-Each of these already changes the engine. The map has no action for it, or the call is a method a queue cannot carry. Loop roll releases back to the slip playhead. Beat jump moves on the grid. Key lock and quantize stay on the screen: the FLX4 has no button for either, and beat sync already covers most of what quantize would be reached for. A controller with its own button can still bind them.
+The engine could do each of these before a button could. Loop roll releases back to the slip playhead. Beat jump moves on the grid. Key lock and quantize stay on the screen: the FLX4 has no button for either, and beat sync already covers most of what quantize would be reached for. A controller with its own button can still bind them.
 
 - [x] Loop roll from a pad
 - [x] Beat jump from a pad
@@ -190,7 +207,7 @@ Each of these already changes the engine. The map has no action for it, or the c
 
 ## 14. Cues and loops the deck still lacks
 
-The catalogue and the waveform already know a memory cue and a saved loop. The deck holds the memory cues. A saved loop stays stored, and loading does not arm it. Block 17 binds them: 4 BEAT/EXIT and the BEAT LOOP pads set the latched loop, and CUE/LOOP CALL halves and doubles it.
+The deck holds the memory cues. A saved loop stays stored, and loading does not arm it. Block 17 binds them: 4 BEAT/EXIT and the BEAT LOOP pads set the latched loop, and CUE/LOOP CALL halves and doubles it.
 
 - [x] A latched beat loop of a given length. Releasing the pad leaves it on. Loop roll stays a hold
 - [x] Halve and double the active loop. A change ahead of the playhead does not click
@@ -253,7 +270,6 @@ Decode on a worker. The callback reads published chunks. Analysis stays off that
 - [x] The loaded track is analysed before the batch queue
 - [x] The grid is on the kick and stays there to the end of the track: the beat comes from the pattern of the whole beat, learned from grids prepared in rekordbox, and the tempo from one line through all sections
 - [x] The line under the list shows how far the analyser is, with a cancel, and a track that could not be analysed says why
-- [ ] Batch analysis yields to a playing deck
 - [x] Musical key
 - [x] Loudness (EBU R128) and peak, stored for replay gain
 - [ ] A partial waveform while a track is still being read
@@ -311,6 +327,7 @@ The screen loads a track over localhost and listens for position and speed. This
 - [ ] An external block can take over a role
 - [ ] A crashed analyser, controller host, UI, or show publisher restarts without stopping playback
 - [ ] `cargo deny` installed and run before a commit that adds a dependency
+- [ ] GitHub runs the tests, clippy, and `cargo deny` on Windows for every pull request
 
 ## 20. Waveform look
 
@@ -336,14 +353,22 @@ Our own phase vocoder replaced the overlap-add, which lost the bass and played a
 - [x] Pieter listens to it on the FLX4 with his own tracks
 - [x] Only attacks are treated as attacks, the harmonics of a voice stay in step, and notes up to 1300 Hz are told apart ([03-pitch-lock.md](research/03-pitch-lock.md#our-own-stretcher-measured))
 - [x] Pieter compares it with the version before, blind (`experiments/keylock_listen.py`): 18 to 12 for the new one
-- [ ] Pieter listens to it on the FLX4
-- [x] A limiter on the master: a stretched club master peaks up to 4 dB above full scale, and two decks can add up to more
-- [x] Auto gain from the stored loudness and peak, switched in the settings strip and set in `dj.toml`
-- [x] The TRIM knobs of the FLX4
-- [x] The channel level meters of the FLX4, checked on the unit
-- [x] The screen shows auto gain, TRIM, and their total for each deck
-- [ ] Auto gain, TRIM, and the limiter checked with the FLX4
-- [ ] Later, if a 96 kHz card is ever used: scale the grain lengths with the card's rate. The pitch is already right there, but the grains last half as long and the band splits land twice as high (`NOMINAL_RATE` in `keylock.rs`)
+- [ ] Pieter listens to the new version on the FLX4
+
+## 22. Lighting OSC feed
+
+Last. The show side listens. It cannot start a deck, move a fader, or write a cue. The callback publishes a lock-free snapshot. A network thread sends it. The host already has most of these numbers in its snapshot (`crates/host/src/snapshot.rs`). The bar phase is only as good as beat 1 of the grid, which the analyser puts on the wrong beat in about one track in four ([Later](#later)).
+
+- [ ] A `show` crate that only listens to engine state and cannot control playback
+- [ ] The callback publishes a lock-free snapshot; a network thread sends it
+- [ ] Off until the config turns it on
+- [ ] Per deck: playing, tempo, effective BPM, key, position in seconds and beats
+- [ ] Beat phase and bar phase in `[0, 1)`
+- [ ] Active loop and the next cue ahead of the playhead
+- [ ] Title, artist, and library id repeated in the stream
+- [ ] An event when a deck loads a new track or a cue changes
+- [ ] 30–50 messages a second
+- [ ] An offline test: a click track at a known tempo gives the right beat phase
 
 ## 23. Effects
 
@@ -377,31 +402,32 @@ How an import behaves is in [direction.md](direction.md#rekordbox-usb-sticks). A
 - [x] Export as OneLibrary as well, without OpenSSL
 - [x] A progress bar and the time left for an import and an export
 - [ ] Import a stick that only has a OneLibrary
-- [ ] Reach the memory cues of a track from the FLX4
 
-## 22. Lighting OSC feed
+## 25. Ready for a live set
 
-Last. The show side listens. It cannot start a deck, move a fader, or write a cue. The callback publishes a lock-free snapshot. A network thread sends it.
+What can stop the music or lose work in front of a room.
 
-- [ ] A `show` crate that only listens to engine state and cannot control playback
-- [ ] The callback publishes a lock-free snapshot; a network thread sends it
-- [ ] Off until the config turns it on
-- [ ] Per deck: playing, tempo, effective BPM, key, position in seconds and beats
-- [ ] Beat phase and bar phase in `[0, 1)`
-- [ ] Active loop and the next cue ahead of the playhead
-- [ ] Title, artist, and library id repeated in the stream
-- [ ] An event when a deck loads a new track or a cue changes
-- [ ] 30–50 messages a second
-- [ ] An offline test: a click track at a known tempo gives the right beat phase
+- [ ] The audio thread runs above the others. cpal 0.15.3 asks for it with a thread id where Windows wants a handle, and drops the error, so the thread stays at normal priority. Measured: 0, where time critical is 15
+- [ ] Batch analysis yields to a playing deck, and its thread runs below the others
+- [ ] A cue or a hot loop set on the controller is stored soon after it is set. Today it waits until another track takes the deck or the host stops, so a crash or a flat battery loses it. An edit in the settings strip is already stored after 0.3 s
+- [ ] Closing the host's window stores the cues and the catalogue, as Ctrl+C does. Not tried yet: Windows may end the program before it has written them
+- [ ] Count the buffers that came too late, and show it while the set runs. The host only counts the errors the card reports, and prints them when it stops
+- [ ] Copy the catalogue before an upgrade changes it, and keep a few dated copies
+- [ ] The screen stays on while a deck plays
+- [ ] A release build that starts with one click, without Vite and without consoles. The catalogue and `dj.toml` then need a fixed folder, because today they are in the folder the host starts from
 
 ## Later
 
 - The library list shows key and tempo as chips, compared with the leading deck
 - Import from Traktor and Serato
-- Stems, automix, recording
+- Record the mix to a file
+- Stems and automix
 - Ableton Link, if Ableton grants a separate licence
 - MIDI clock out
 - More decks than two
+- What the SAMPLER, KEYBOARD, KEY SHIFT, and PAD FX pads do. None of them has an engine yet
+- An installer, once there is a release build
+- If a 96 kHz card is ever used, scale the grain lengths with the card's rate. The pitch is already right there, but the grains last half as long and the band splits land twice as high (`NOMINAL_RATE` in `keylock.rs`)
 - Phrase detection, so phrase quantize is longer than one bar
 - Bar 1 from the music. The first beat with a run of attacks is bar 1, which is right on 108 of 141 playlist tracks whose beats are right. Chord changes alone get 100, the first sound 101, kick and loudness about 55, and chord changes overruling the first beat fix as many as they break. Many misses are radio edits that start mid-bar. It needs a downbeat model trained on labelled tracks. The settings strip already moves the grid by a beat and puts beat 1 at the playhead
 - The deck follows a flexible grid: quantize, loops, and sync read the beat under the playhead, not one tempo and a first beat
