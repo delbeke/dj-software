@@ -49,6 +49,10 @@
   let overview = $state<ReturnType<typeof attachWaveform> | null>(null);
   let detail = $state<ReturnType<typeof attachWaveform> | null>(null);
   let phraseCanvas = $state<HTMLCanvasElement | null>(null);
+  /** Where the pointer is on the strip, 0 to 1, and what is there. */
+  let pointed = $state<number | null>(null);
+  let pointedName = $state("");
+  let pointedTheirs = $state("");
   let phraseStrip = $state<ReturnType<typeof attachPhrases> | null>(null);
 
   const view = $derived(track?.view ?? null);
@@ -123,6 +127,12 @@
       overview?.show(timeline.place(index, track ? laneOf(frame, span, rate, tempo) : null));
       overview?.head(fraction, ghostFraction, firingFraction);
       if (overview) phraseStrip?.show(overview.view());
+      // The strip moves under a pointer that stands still.
+      if (pointed != null && phraseCanvas && phraseStrip) {
+        const under = phraseStrip.nameAt(pointed * phraseCanvas.clientWidth);
+        pointedName = under.name;
+        pointedTheirs = under.theirs;
+      }
       detail?.head(fraction, ghostFraction, firingFraction);
       handle = requestAnimationFrame(tick);
     };
@@ -371,8 +381,15 @@
         class="phrases"
         aria-label={phraseNames ? `Parts: ${phraseNames}` : "No parts"}
         bind:this={phraseCanvas}
-        onpointermove={(event) => (event.currentTarget.title = phraseStrip?.nameAt(event.offsetX) ?? "")}
+        onpointermove={(event) => (pointed = event.offsetX / event.currentTarget.clientWidth)}
+        onpointerleave={() => (pointed = null)}
       ></canvas>
+      {#if pointed != null && pointedName}
+        <div class="part-name" style:--at={pointed}>
+          {pointedName}
+          {#if pointedTheirs}<span>rekordbox: {pointedTheirs}</span>{/if}
+        </div>
+      {/if}
     </div>
     <div class="detail">
       <!-- svelte-ignore a11y_no_static_element_interactions -->

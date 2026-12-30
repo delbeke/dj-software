@@ -72,11 +72,11 @@ The two overviews, the left waves, share one time. A minute is as wide on both, 
 - The tracks stand still while there is room, and the playheads move over them. The played part leaves on the left only when what is still to come would not fit on the right: when a track waits while the other plays on. At least a tenth of the width then stays for what has been played. Once both play, the picture stands still again.
 - The longer track sets the scale: all of it fits in nine tenths of the width. So the rest of both tracks is always in view, and the scale does not change while a track plays.
 
-Under each overview are the parts of the track, as our own analyser hears them: intro, groove, break, build, full, and outro. So the end of an outro and the start of an intro can be seen against each other. They are to look at and for the lights: no gesture snaps to them, and they do not have to be perfect.
+Under each overview are the parts of the track, as our own analyser hears them: intro, groove, break, build-up, high energy, and outro. So the end of an outro and the start of an intro can be seen against each other. They are to look at and for the lights: no gesture snaps to them, and they do not have to be perfect.
 
 - A break is where the kick and the bass leave, also for one or two bars.
-- A build is a rise in energy of four bars or more at the end of a break. A shorter lift only announces the change.
-- Full is a block that stands out from what is usual in the same track. A track that is equally loud all the way has none.
+- A build-up is a rise in energy of four bars or more at the end of a break. A shorter lift only announces the change.
+- High energy is a block that stands out from what is usual in the same track. A track that is equally loud all the way has none.
 
 They are worked out from the stored picture and the grid each time a track is shown, so nothing is stored, and a grid that is moved moves its parts. A track without a grid, or with a flexible one, has none. When rekordbox named the [phrases](#rekordbox-usb-sticks) of a track, the pointer shows that name beside ours, and they are drawn when there is nothing of our own. What the rules find and miss is in [10-phrases](research/10-phrases.md#in-the-app).
 

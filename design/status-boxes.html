@@ -74,7 +74,9 @@ button,input,select{font:inherit;color:inherit}
 .gain{display:flex;justify-content:flex-end;gap:16px;height:20px;overflow:hidden;color:#8b909a;font-size:11px;line-height:20px;white-space:nowrap;font-variant-numeric:tabular-nums}
 .gain b{display:inline-block;min-width:28px;color:#e7e8ec;font-weight:400;text-align:right}
 .waves .gain+canvas{height:127px}
-/* The phrases, in the line under the left wave. */
+/* The parts, in the line under the left wave, and the name under the pointer. */
+.waves>div{position:relative}
+.part-name{position:absolute;bottom:22px;left:calc(var(--at)*100%);z-index:2;padding:2px 8px;background:#0e0f12;border:1px solid #2a2d34;font-size:13px;white-space:nowrap;pointer-events:none;transform:translateX(calc(var(--at)*-100%))}
 .waves canvas.phrases,[data-layout=strip] .waves canvas.phrases{height:14px;margin-top:2px;background:none}
 [data-layout=strip] .waves .gain+canvas{height:81px}
 [data-layout=squares] .deck{grid-template-columns:322px minmax(0,1fr)}
@@ -285,7 +287,8 @@ const inner = f => `${f.drain != null ? `<i class="drain" style="width:${(f.drai
 const box = (f, cls = "") => `<div class="box ${cls} ${f.blink && set.blink !== "0" ? "blink" : ""}" data-s="${f.s}">${inner(f)}</div>`;
 
 /* ---- drawing ---- */
-$("decks").innerHTML = [0, 1].map(i => `<div class="deck"><div class="facts"><div class="name"><div class="title"></div><div class="artist"></div></div><div class="boxes"></div></div><div class="waves"><div><div class="gain"></div><canvas></canvas><canvas class="phrases"></canvas></div><div class="detail"><canvas></canvas><div class="zoom"><button data-z="-1" title="Zoom in, on both decks">+</button><button data-z="1" title="Zoom out, on both decks">−</button></div></div></div></div>`).join("") + `<div class="joint" aria-hidden="true"></div>`;
+$("decks").innerHTML = [0, 1].map(i => `<div class="deck"><div class="facts"><div class="name"><div class="title"></div><div class="artist"></div></div><div class="boxes"></div></div><div class="waves"><div><div class="gain"></div><canvas></canvas><canvas class="phrases"></canvas><div class="part-name" hidden></div></div><div class="detail"><canvas></canvas><div class="zoom"><button data-z="-1" title="Zoom in, on both decks">+</button><button data-z="1" title="Zoom out, on both decks">−</button></div></div></div></div>`).join("") + `<div class="joint" aria-hidden="true"></div>`;
+document.querySelectorAll(".phrases").forEach(c => c.addEventListener("pointermove", e => c.pointed = e.offsetX / c.clientWidth));
 /* One zoom for both decks, in beats. */
 const ZOOM = [4, 5, 6, 8, 10, 12, 16];
 let zoom = 3;
@@ -338,24 +341,24 @@ function wave(canvas, d, detail, seed) {
   }
 }
 /* Made-up parts of the track. The colours are those of ui/src/lib/phrases.ts. */
-const PHRASES = [["INTRO",0,.09],["GROOVE",.09,.34],["BREAK",.34,.42],["BUILD",.42,.5],["FULL",.5,.63],["GROOVE",.63,.76],["BREAK",.76,.77],["GROOVE",.77,.9],["OUTRO",.9,1]];
-const VIOLET = {INTRO:"#303040",OUTRO:"#303040",BREAK:"#3d3861",GROOVE:"#5e5499","BUILD":"#8278c9",FULL:"#a699f7"};
+const PHRASES = [["Intro",0,.09],["Groove",.09,.34],["Break",.34,.42],["Build-up",.42,.5],["High energy",.5,.63],["Groove",.63,.76],["Break",.76,.77],["Groove",.77,.9],["Outro",.9,1]];
+const PART = {Intro:"#414651",Outro:"#414651",Break:"#336b99","Build-up":"#9e75db",Groove:"#d48a42","High energy":"#d13d33"};
 function phrases(canvas, d) {
+  const tip = canvas.nextElementSibling, at = canvas.matches(":hover") ? canvas.pointed : null;
+  let under = "";
   const r = devicePixelRatio || 1, w = canvas.clientWidth, h = canvas.clientHeight;
   if (!w) return;
   if (canvas.width !== Math.round(w * r) || canvas.height !== Math.round(h * r)) { canvas.width = Math.round(w * r); canvas.height = Math.round(h * r); }
   const g = canvas.getContext("2d"); g.setTransform(r, 0, 0, r, 0, 0); g.clearRect(0, 0, w, h);
-  if (!d.t?.bpm) return;
+  if (!d.t?.bpm) { tip.hidden = true; return; }
   const {secs, head} = shared(), from = (head - (d.t.dur - d.left)) / secs * w, wide = d.t.dur / secs * w;
-  g.font = "600 11px Bahnschrift, 'Arial Narrow', sans-serif"; g.textBaseline = "middle";
   for (const [name, a, b] of PHRASES) {
     const x = Math.max(0, from + a * wide), end = Math.min(w, from + b * wide - 1);
     if (end <= x) continue;
-    g.fillStyle = VIOLET[name]; g.fillRect(x, 0, end - x, h);
-    g.fillStyle = name === "FULL" || name === "BUILD" ? "#0f0d1f" : "#e8e8ed";
-    const text = [name, name[0]].find(t => g.measureText(t).width + 8 <= end - x);
-    if (text) g.fillText(text, x + 4, h / 2 + 1);
+    g.fillStyle = PART[name]; g.fillRect(x, 0, end - x, h);
+    if (at * w >= x && at * w < end + 1 && at != null) under = name;
   }
+  tip.textContent = under; tip.hidden = !under; tip.style.setProperty("--at", at ?? 0);
 }
 function draw() {
   strips.forEach((s, i) => {
