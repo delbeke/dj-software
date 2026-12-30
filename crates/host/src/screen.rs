@@ -1243,9 +1243,13 @@ fn track_view(library: &Library, id: i64) -> Result<TrackView, Reply> {
     let loops = library
         .loops(id)
         .map_err(|err| Reply::text(500, "Internal Server Error", &err.to_string()))?;
+    let phrases = library
+        .phrases(id)
+        .map_err(|err| Reply::text(500, "Internal Server Error", &err.to_string()))?;
     let colour = library
         .colour(id)
         .map_err(|err| Reply::text(500, "Internal Server Error", &err.to_string()))?;
+    let parts = track_parts(&track.waveform, track.sample_rate, bpm, origin_frame, mode);
     Ok(TrackView {
         id: track.id,
         title: track.title,
@@ -1283,7 +1287,36 @@ fn track_view(library: &Library, id: i64) -> Result<TrackView, Reply> {
                 end_frame: loop_.end_frame,
             })
             .collect(),
+        parts,
+        phrases: phrases
+            .into_iter()
+            .map(|phrase| PhraseView {
+                kind: phrase.kind,
+                start_frame: phrase.start_frame,
+                end_frame: phrase.end_frame,
+            })
+            .collect(),
     })
+}
+
+/// Our own names for the parts of a track. They are worked out each time from
+/// the stored picture and the grid, so they are never older than either. A
+/// flexible grid has no tempo to count bars with.
+fn track_parts(peaks: &[u8], rate: Option<u32>, bpm: Option<f64>, origin: Option<f64>, mode: Option<&str>) -> Vec<PartView> {
+    let (Some(rate), Some(bpm), Some(origin), Some("fixed")) = (rate, bpm, origin, mode) else {
+        return Vec::new();
+    };
+    let Some(wave) = dj_analyser::decode_waveform(peaks) else {
+        return Vec::new();
+    };
+    dj_analyser::find_parts(&wave, rate, bpm, origin)
+        .into_iter()
+        .map(|part| PartView {
+            kind: part.kind.name(),
+            start_frame: part.start_frame,
+            end_frame: part.end_frame,
+        })
+        .collect()
 }
 
 fn parse_query(query: &str) -> Result<Query, &'static str> {
@@ -1495,6 +1528,9 @@ struct TrackView {
     waveform_bytes: usize,
     cues: Vec<CueView>,
     loops: Vec<LoopView>,
+    /// What our analyser hears, and below it what rekordbox named.
+    parts: Vec<PartView>,
+    phrases: Vec<PhraseView>,
 }
 
 #[derive(Serialize)]
@@ -1512,6 +1548,22 @@ struct CueView {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct LoopView {
+    start_frame: f64,
+    end_frame: f64,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PhraseView {
+    kind: String,
+    start_frame: f64,
+    end_frame: f64,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PartView {
+    kind: &'static str,
     start_frame: f64,
     end_frame: f64,
 }
@@ -1534,6 +1586,56 @@ mod tests {
     use dj_library::{CueKind, Grid, Library, TrackDraft};
 
     use super::*;
+
+    #[test]
+    fn the_parts_follow_the_grid_and_need_no_store() {
+        // 48 bars at 120 BPM, a kick at the start of each beat, and no lows
+        // in bars 17 to 24.
+        let slices = 48 * 400;
+        let kick = |at: usize| (at % 100 < 20 && !(16 * 400..24 * 400).contains(&at)) as u8;
+        let band = |on: u8, off: u8| (0..slices).map(|at| if kick(at) > 0 { on } else { off }).collect::<Vec<u8>>();
+        let wave = dj_analyser::Waveform {
+            slices_per_second: dj_analyser::SLICES_PER_SECOND,
+            peak: band(200, 40),
+            body: band(120, 30),
+            low: band(200, 0),
+            mid: band(100, 90),
+            high: band(60, 50),
+        };
+        let dir = std::env::temp_dir().join(format!("dj-parts-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("parts.wav"), wav(&[1, 2, 3, 4])).unwrap();
+        let mut library = Library::memory().unwrap();
+        let root = library.add_root(&dir).unwrap();
+        let draft = TrackDraft {
+            title: "Parts",
+            artist: "",
+            album: "",
+            duration_frames: Some(96 * 48_000),
+            sample_rate: Some(48_000),
+        };
+        let id = library.import(root, "parts.wav", draft).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        library.set_waveform(id, &dj_analyser::encode_waveform(&wave)).unwrap();
+        let mut parts = |grid: Option<Grid>| {
+            if let Some(grid) = grid {
+                library.set_grid(id, &grid).unwrap();
+            }
+            let view = track_view(&library, id).unwrap_or_else(|_| panic!("a view"));
+            view.parts
+                .iter()
+                .map(|part| (part.kind, part.start_frame / 96_000.0, part.end_frame / 96_000.0))
+                .collect::<Vec<_>>()
+        };
+        assert!(parts(None).is_empty(), "no grid, no bars");
+        let fixed = |origin_frame| Grid::Fixed { bpm: 120.0, origin_frame };
+        let there = [("groove", 0.0, 16.0), ("breakdown", 16.0, 24.0), ("groove", 24.0, 48.0)];
+        assert_eq!(parts(Some(fixed(0.0))), there);
+        let moved = parts(Some(fixed(96.0)));
+        assert_eq!(moved[1].1, 16.001, "0.001 of a bar later, with the grid");
+        let flexible = Grid::Flexible { bpm: Some(120.0), beats: vec![0.0, 24_000.0, 48_000.0] };
+        assert!(parts(Some(flexible)).is_empty(), "there is no one tempo");
+    }
 
     #[test]
     fn loading_a_track_carries_its_memory_cues() {
@@ -1737,6 +1839,8 @@ mod tests {
         );
         assert_eq!(wave.status, 200);
         assert_eq!(wave.body, vec![0, 10, 255]);
+
+        assert!(text.contains("\"parts\":[]"), "a picture that cannot be read has no parts: {text}");
 
         let missing = respond(&library, "GET /api/tracks/999999 HTTP/1.1\r\n\r\n");
         assert_eq!(missing.status, 404);

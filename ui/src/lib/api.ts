@@ -38,6 +38,20 @@ export type LoopMark = {
   endFrame: number;
 };
 
+/** A part of the arrangement, as rekordbox named it. */
+export type PhraseMark = {
+  kind: "intro" | "up" | "down" | "verse" | "bridge" | "chorus" | "outro";
+  startFrame: number;
+  endFrame: number;
+};
+
+/** A part of the arrangement, as our own analyser hears it. */
+export type PartMark = {
+  kind: "intro" | "groove" | "breakdown" | "buildup" | "full" | "outro";
+  startFrame: number;
+  endFrame: number;
+};
+
 export type TrackView = {
   id: number;
   title: string;
@@ -53,6 +67,8 @@ export type TrackView = {
   waveformBytes: number;
   cues: CueMark[];
   loops: LoopMark[];
+  parts: PartMark[];
+  phrases: PhraseMark[];
 };
 
 export type LoadedTrack = {

@@ -207,8 +207,8 @@ export function openStick(path: string): Promise<Stick> {
   return send("POST", "/api/sticks/open", { path });
 }
 
-export function importStick(path: string, playlists: number[]): Promise<unknown> {
-  return send("POST", "/api/sticks/import", { path, playlists });
+export function importStick(path: string, playlists: number[], phrasesOnly: boolean): Promise<unknown> {
+  return send("POST", "/api/sticks/import", { path, playlists, phrasesOnly });
 }
 
 /** The drives a playlist can go to. */

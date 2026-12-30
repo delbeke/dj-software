@@ -4,7 +4,8 @@
   background: var(--ground);
   color: var(--text);
 
-  /* docs/style.md. Orange and red mean a warning and nothing else. */
+  /* docs/style.md. Orange and red mean a warning, except in the
+     wave and in the parts under it. */
   --ground: #0e0f12;
   --wave-ground: #12141a;
   --divider: #2a2d34;
@@ -531,9 +532,11 @@ button.status-box.open,
 }
 
 /* The left wave gives up a line for the gain, in plain small text, and as much
-   below, so its centre stays level with the right wave's. */
+   below, so its centre stays level with the right wave's. The phrases are in
+   the line below. */
 .overview {
   display: grid;
+  position: relative;
   grid-template-rows: 20px minmax(0, 1fr) 20px;
   min-width: 0;
   min-height: 0;
@@ -647,6 +650,38 @@ button.status-box.open,
 /* Cue heads and numbered flags, over the wave. */
 .wave canvas.marks {
   pointer-events: none;
+}
+
+/* The parts, right under the wave they belong to. They are 7px high. The empty
+   11px below them count for the pointer, so a thin strip is easy to hit. */
+.phrases {
+  display: block;
+  width: 100%;
+  height: 18px;
+  padding-bottom: 11px;
+  margin-top: 2px;
+}
+
+/* The name of the part under the pointer, over the foot of the wave. It is
+   there at once. It slides from its left edge to its right edge as the pointer
+   crosses the strip, so it never leaves the wave. */
+.part-name {
+  position: absolute;
+  bottom: 22px;
+  left: calc(var(--at) * 100%);
+  z-index: 2;
+  padding: 2px 8px;
+  background: var(--ground);
+  border: 1px solid var(--divider);
+  font-size: 13px;
+  white-space: nowrap;
+  pointer-events: none;
+  transform: translateX(calc(var(--at) * -100%));
+}
+
+.part-name span {
+  margin-left: 6px;
+  color: var(--text-quiet);
 }
 
 /* Library pane: the tree on the left, the tracks on the right. */
@@ -1548,6 +1583,12 @@ body.dragging * {
   align-items: center;
   gap: 8px;
   padding: 3px 8px 3px 0;
+}
+
+.stick-only {
+  display: flex;
+  align-items: center;
+  gap: 8px;
 }
 
 .stick {

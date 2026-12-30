@@ -1,4 +1,4 @@
-//! The beat grid and the cues of one track, from its analysis files.
+//! The beat grid, the cues, and the phrases of one track, from its analysis files.
 //!
 //! rekordbox stores a time as whole milliseconds, and a grid as one time per
 //! beat. A grid with one tempo is fitted through all of its beats, which gives
@@ -10,7 +10,9 @@ use std::path::Path;
 use binrw::BinRead;
 use rekordcrate::anlz::{Beat, Content, CueListType, CueType, ANLZ};
 
+use crate::anlz::{file, sections};
 use crate::mp3;
+use crate::phrases::{self, Phrase};
 
 /// Everything in seconds from the first sample our decoder gives.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -19,6 +21,8 @@ pub struct Analysis {
     /// Pad and mark. Pad `0` is hot cue A.
     pub hot: Vec<(u8, Mark)>,
     pub memory: Vec<Mark>,
+    /// In order. Empty when rekordbox did not look for them.
+    pub phrases: Vec<Phrase>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -41,8 +45,10 @@ pub struct Mark {
 const STRAIGHT: f64 = 0.004;
 
 pub(crate) fn read(folder: &Path, audio: &Path) -> Option<Analysis> {
-    let dat = parse(&folder.join("ANLZ0000.DAT"))?;
-    let ext = parse(&folder.join("ANLZ0000.EXT"));
+    let dat = parse(&std::fs::read(folder.join("ANLZ0000.DAT")).ok()?)?;
+    let (ext, structure) = std::fs::read(folder.join("ANLZ0000.EXT"))
+        .ok()
+        .map_or((None, None), |bytes| extended(&bytes));
     let columns = ext.iter().flat_map(|file| &file.sections).find_map(|section| {
         match &section.content {
             Content::WaveformDetail(wave) => Some(wave.data.len()),
@@ -76,16 +82,39 @@ pub(crate) fn read(folder: &Path, audio: &Path) -> Option<Analysis> {
     }
     out.hot.sort_by_key(|(pad, _)| *pad);
     out.memory.sort_by(|a, b| a.start.total_cmp(&b.start));
-    out.grid = dat.sections.iter().find_map(|section| match &section.content {
-        Content::BeatGrid(grid) => fit(&grid.beats, late),
+    let beats = dat.sections.iter().find_map(|section| match &section.content {
+        Content::BeatGrid(grid) => Some(&grid.beats),
         _ => None,
     });
+    if let Some(beats) = beats {
+        out.grid = fit(beats, late);
+        if let Some(structure) = structure {
+            out.phrases = phrases::read(&structure, &times(beats, late));
+        }
+    }
     Some(out)
 }
 
-fn parse(path: &Path) -> Option<ANLZ> {
-    let bytes = std::fs::read(path).ok()?;
+fn parse(bytes: &[u8]) -> Option<ANLZ> {
     ANLZ::read(&mut Cursor::new(bytes)).ok()
+}
+
+/// The `.EXT` file, and its phrases apart. rekordcrate gives up on the whole
+/// file when it finds a number in the phrases it does not know, and the cues
+/// would go with it.
+fn extended(bytes: &[u8]) -> (Option<ANLZ>, Option<Vec<u8>>) {
+    let Some(all) = sections(bytes) else {
+        return (parse(bytes), None);
+    };
+    let (structure, rest): (Vec<_>, Vec<_>) =
+        all.into_iter().partition(|section| &section.name == b"PSSI");
+    let structure = structure.into_iter().next().map(|section| section.bytes);
+    (parse(&file(&rest)), structure)
+}
+
+/// When each beat is, in seconds.
+fn times(beats: &[Beat], late: f64) -> Vec<f64> {
+    beats.iter().map(|beat| f64::from(beat.time) / 1000.0 - late).collect()
 }
 
 impl Analysis {
@@ -122,10 +151,7 @@ fn mark(kind: &CueType, start: u32, end: u32, late: f64) -> Mark {
 }
 
 fn fit(beats: &[Beat], late: f64) -> Option<Grid> {
-    let times: Vec<f64> = beats
-        .iter()
-        .map(|beat| f64::from(beat.time) / 1000.0 - late)
-        .collect();
+    let times = times(beats, late);
     let bar = beats
         .iter()
         .zip(&times)
@@ -295,6 +321,43 @@ mod tests {
         );
         assert_eq!(found.memory, [point(0.5), looped(1.0, 2.001)]);
         assert_eq!(found.grid, None);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn phrases_come_with_the_cues_and_follow_the_grid() {
+        let dir = std::env::temp_dir().join(format!("dj-anlz-phrases-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut content = Vec::new();
+        for beat in beats(120.0, 12_000, 500.0, 1, 64) {
+            content.extend_from_slice(&beat.beat_number.to_be_bytes());
+            content.extend_from_slice(&beat.tempo.to_be_bytes());
+            content.extend_from_slice(&beat.time.to_be_bytes());
+        }
+        let head = [0u32.to_be_bytes(), 0x80_0000u32.to_be_bytes(), 64u32.to_be_bytes()].concat();
+        std::fs::write(dir.join("ANLZ0000.DAT"), file(&[(b"PQTZ", head, content)])).unwrap();
+        let mut structure = crate::phrases::section(1, &[(1, 1), (33, 5)], 65, true);
+        let with = |structure: &[u8]| {
+            let mut ext = file(&[cues(true, &[(1, 25, u32::MAX)])]);
+            ext.extend_from_slice(structure);
+            let length = (ext.len() as u32).to_be_bytes();
+            ext[8..12].copy_from_slice(&length);
+            std::fs::write(dir.join("ANLZ0000.EXT"), ext).unwrap();
+            read(&dir, Path::new("track.wav")).unwrap()
+        };
+        let found = with(&structure);
+        assert_eq!(found.hot.len(), 1);
+        assert_eq!(
+            found.phrases,
+            [
+                Phrase { start: 0.5, end: 16.5, kind: "intro" },
+                Phrase { start: 16.5, end: 32.5, kind: "chorus" },
+            ]
+        );
+        // A size of entry nobody has seen yet: no phrases, but the cues stay.
+        structure[15] = 32;
+        let found = with(&structure);
+        assert_eq!((found.hot.len(), found.phrases.len()), (1, 0));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

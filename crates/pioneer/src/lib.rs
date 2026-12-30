@@ -17,6 +17,7 @@ mod key;
 mod mp3;
 mod one_library;
 mod pages;
+mod phrases;
 mod picture;
 mod write;
 
@@ -37,6 +38,7 @@ use rekordcrate::DeviceExport;
 
 pub use analysis::{Analysis, Grid, Mark};
 pub use anlz::MEMORY_CUES;
+pub use phrases::{Phrase, KINDS as PHRASE_KINDS};
 pub use picture::Picture;
 pub use write::{plays, Export, Sound, Tags};
 
@@ -207,7 +209,7 @@ impl Stick {
         self.root.join(&track.file)
     }
 
-    /// The grid and the cues rekordbox or a player stored for this track.
+    /// The grid, the cues, and the phrases rekordbox or a player stored for this track.
     /// Nothing when the stick has no analysis for it.
     pub fn analysis(&self, track: &Track) -> Option<Analysis> {
         let folder = track

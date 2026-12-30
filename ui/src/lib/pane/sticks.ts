@@ -28,6 +28,10 @@ export type StickRun = {
   title: string;
   added: number;
   known: number;
+  /** Nothing but phrases comes over, for tracks that are in the library. */
+  phrasesOnly: boolean;
+  /** Tracks whose phrases came over. */
+  phrases: number;
   playlists: number[];
   notes: { title: string; reason: string }[];
   error: string | null;
@@ -103,15 +107,24 @@ export type Outcome = {
   next: string;
 };
 
+function phrasesOutcome(run: StickRun): Outcome {
+  const counts = `Phrases for ${trackCount(run.phrases)} came over`;
+  if (run.error) return { line: "The import stopped.", counts, next: "" };
+  if (run.cancelled) return { line: "Import stopped.", counts, next: "Import again to go on from here." };
+  return { line: run.phrases ? `${counts}.` : "No phrases came over.", counts: "", next: "You can take the USB out." };
+}
+
 /** What a finished run did. */
 export function outcome(run: StickRun): Outcome {
   const known = run.known ? `, ${run.known} already ${run.export ? "on it" : "in your library"}` : "";
-  const counts = `${trackCount(run.added)} copied${known}`;
+  const phrases = run.phrases ? `, phrases for ${run.phrases}` : "";
+  const counts = `${trackCount(run.added)} copied${known}${phrases}`;
   if (run.export) {
     if (run.error) return { line: "The export stopped.", counts: "", next: "The playlists on the USB are as they were." };
     if (run.cancelled) return { line: "Export stopped.", counts: "", next: "The USB is as it was." };
     return { line: `“${run.what}” is on ${run.drive}.`, counts, next: "Eject the USB in Windows before you pull it out." };
   }
+  if (run.phrasesOnly) return phrasesOutcome(run);
   if (run.error) return { line: "The import stopped.", counts, next: "" };
   if (run.cancelled) return { line: "Import stopped before a playlist was made.", counts, next: "Import again to go on from here." };
   const line = run.playlists.length > 1 ? `${run.playlists.length} playlists are in your library.` : `“${run.what}” is in your library.`;

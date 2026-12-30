@@ -567,6 +567,8 @@ fn shift(analysis: &Analysis, late: f64) -> Analysis {
         grid: analysis.grid.clone(),
         hot: analysis.hot.iter().map(|(pad, at)| (*pad, mark(at))).collect(),
         memory: analysis.memory.iter().map(mark).collect(),
+        // An export does not write them.
+        phrases: Vec::new(),
     }
 }
 
@@ -755,6 +757,7 @@ mod tests {
             grid: Some(Grid::Fixed { bpm, first: 0.25 }),
             hot: vec![(0, Mark { start: 1.0, end: None })],
             memory: vec![Mark { start: 2.0, end: Some(4.0) }],
+            phrases: Vec::new(),
         }
     }
 

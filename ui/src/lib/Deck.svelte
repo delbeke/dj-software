@@ -4,6 +4,7 @@
   import type { CueMark, DeckLive, LoadedTrack } from "./api";
   import { drawnAt, follow, type Glide, type Motion } from "./motion";
   import Key from "./Key.svelte";
+  import { attachPhrases, PHRASE_NAME } from "./phrases";
   import StatusBox from "./StatusBox.svelte";
   import { place, type MarkId } from "./strip";
   import type { Strip } from "./strip.svelte";
@@ -47,6 +48,12 @@
   let detailMarks = $state<HTMLCanvasElement | null>(null);
   let overview = $state<ReturnType<typeof attachWaveform> | null>(null);
   let detail = $state<ReturnType<typeof attachWaveform> | null>(null);
+  let phraseCanvas = $state<HTMLCanvasElement | null>(null);
+  /** Where the pointer is on the strip, 0 to 1, and what is there. */
+  let pointed = $state<number | null>(null);
+  let pointedName = $state("");
+  let pointedTheirs = $state("");
+  let phraseStrip = $state<ReturnType<typeof attachPhrases> | null>(null);
 
   const view = $derived(track?.view ?? null);
   // The deck's own cues once it holds this track, so a cue set on the
@@ -119,6 +126,13 @@
       detail?.centre(looking(span));
       overview?.show(timeline.place(index, track ? laneOf(frame, span, rate, tempo) : null));
       overview?.head(fraction, ghostFraction, firingFraction);
+      if (overview) phraseStrip?.show(overview.view());
+      // The strip moves under a pointer that stands still.
+      if (pointed != null && phraseCanvas && phraseStrip) {
+        const under = phraseStrip.nameAt(pointed * phraseCanvas.clientWidth);
+        pointedName = under.name;
+        pointedTheirs = under.theirs;
+      }
       detail?.head(fraction, ghostFraction, firingFraction);
       handle = requestAnimationFrame(tick);
     };
@@ -141,6 +155,11 @@
     overview.draw(wave);
     detail.draw(wave);
   });
+
+  const phrases = $derived(view?.phrases ?? []);
+  const parts = $derived(view?.parts ?? []);
+  const phraseNames = $derived((parts.length ? parts : phrases).map((phrase) => PHRASE_NAME[phrase.kind]).join(", "));
+  $effect(() => phraseStrip?.draw(parts, phrases, view?.durationFrames ?? 0));
 
   const gridBpm = $derived(grid?.bpm ?? null);
   const gridOrigin = $derived(grid?.origin ?? null);
@@ -289,9 +308,11 @@
   onMount(() => {
     if (overviewCanvas) overview = attachWaveform(overviewCanvas, false, overviewMarks);
     if (detailCanvas) detail = attachWaveform(detailCanvas, true, detailMarks);
+    if (phraseCanvas) phraseStrip = attachPhrases(phraseCanvas);
     return () => {
       overview?.drop();
       detail?.drop();
+      phraseStrip?.drop();
     };
   });
 </script>
@@ -356,6 +377,19 @@
         <canvas bind:this={overviewCanvas}></canvas>
         <canvas class="marks" bind:this={overviewMarks}></canvas>
       </div>
+      <canvas
+        class="phrases"
+        aria-label={phraseNames ? `Parts: ${phraseNames}` : "No parts"}
+        bind:this={phraseCanvas}
+        onpointermove={(event) => (pointed = event.offsetX / event.currentTarget.clientWidth)}
+        onpointerleave={() => (pointed = null)}
+      ></canvas>
+      {#if pointed != null && pointedName}
+        <div class="part-name" style:--at={pointed}>
+          {pointedName}
+          {#if pointedTheirs}<span>rekordbox: {pointedTheirs}</span>{/if}
+        </div>
+      {/if}
     </div>
     <div class="detail">
       <!-- svelte-ignore a11y_no_static_element_interactions -->

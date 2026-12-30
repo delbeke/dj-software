@@ -31,6 +31,7 @@ openDJ itself says it draws on Mixxx for controller compatibility and inspiratio
 | [07-cues-quantize-slip](07-cues-quantize-slip.md) | Hot cues, quantize, slip, loop rolls |
 | [08-controllers](08-controllers.md) | How hardware talks to the engine |
 | [09-lessons](09-lessons.md) | What we should take, and what we should not |
+| [10-phrases](10-phrases.md) | Where a track changes, from papers instead of the two programs |
 
 Each chapter ends with ideas worth keeping. [09-lessons](09-lessons.md) ranks them.
 

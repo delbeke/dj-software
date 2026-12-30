@@ -20,10 +20,12 @@ mod beat_template;
 mod fft;
 mod key;
 mod loudness;
+mod parts;
 mod waveform;
 
 pub use key::{estimate_key, Key};
 pub use loudness::{measure_loudness, Loudness};
+pub use parts::{find_parts, Part, PartKind};
 pub use waveform::{
     decode_waveform, encode_waveform, measure_waveform, Waveform, SLICES_PER_SECOND, WAVEFORM_MAGIC,
 };

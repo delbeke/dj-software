@@ -451,6 +451,7 @@ mod tests {
                 (7, point_at(30.25)),
             ],
             memory: vec![point_at(0.533), Mark { start: 12.0, end: Some(14.0) }],
+            phrases: Vec::new(),
         }
     }
 
