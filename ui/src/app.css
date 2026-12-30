@@ -652,11 +652,13 @@ button.status-box.open,
   pointer-events: none;
 }
 
-/* The phrases, right under the wave they belong to. */
+/* The parts, right under the wave they belong to. They are 7px high. The empty
+   11px below them count for the pointer, so a thin strip is easy to hit. */
 .phrases {
   display: block;
   width: 100%;
-  height: 14px;
+  height: 18px;
+  padding-bottom: 11px;
   margin-top: 2px;
 }
 
