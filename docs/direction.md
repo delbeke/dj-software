@@ -45,7 +45,7 @@ Our own UI is the first client of this API, not a special case that reaches into
 
 We assume a controller is plugged in. The screen does not repeat the controller.
 
-A play button is not drawn. If the waveform is moving, the deck is playing. If it is still, it is not. The same rule covers cue, loop, sync, and the mixer: those controls live on the hardware. The screen shows things the hardware cannot show well — the wave, the grid, the cues, the library.
+A play button is not drawn. If the waveform is moving, the deck is playing. If it is still, it is not. The same rule covers cue, loop, sync, and the mixer: those controls live on the hardware. The screen shows things the hardware cannot show well — the wave, the grid, the cues, the library. The one exception is the bar of [autoplay](#autoplay), which is for when nobody is at the controller.
 
 Each deck is one horizontal strip. The strips are stacked, one above the other. The left of a strip is a narrow column of facts. The right is the waveform, and it gets the rest of the width.
 
@@ -214,7 +214,7 @@ One state for both decks, and one button on each.
 | Semi | Blinks | Moves together | Where the DJ put them |
 | Off | Dark | Free | Free |
 
-- Sync is on when the app starts.
+- Sync is on when the app starts. [Autoplay](#autoplay) turns it off.
 - A press while it is on or semi turns it off. Both tempos stay as they are. A press while it is off turns it on.
 - The deck whose button is pressed takes the tempo of the other one. When both play it also jumps once, at most half a beat. This does not depend on the master.
 - A pitch bend that moves the beat makes it semi. A brush of the wheel, less than 0.02 of a beat, is pulled back. A scratch leaves it on, and the deck jumps onto the beat when the platter is released.
@@ -308,6 +308,30 @@ The armed deck starts from its own cue (the main cue, or the cue it was waiting 
 
 The arm is a control. The controller can set it. The screen shows it as a mark on the master's waveform (the cue that will fire), with a line leading to it from the playhead in the zoomed wave. It can also show a waiting state on the other deck. It does not need its own button if the controller has one; the mark is information, which the screen is for.
 
+## Autoplay
+
+Background music before a party, from one playlist. It is a media player and not an automatic mix: one track ends, and the next one starts.
+
+- A right-click on a playlist or a smart playlist starts it. In the list that is open it starts at the chosen row, and the menu names that track. Otherwise it starts at the top. Both decks have to stand still, and what is on them is replaced. While autoplay is on, another playlist can take over the same way.
+- The decks take turns. The next track is loaded ahead on the other deck, and starts on the sample where the first one ends. There is no crossfade.
+- The order is that of the playlist, not that of a sorted column. An edit of the playlist counts for the next track. A smart playlist that loses a track because it was played goes on with the one that took its place.
+- Beat sync goes off, and stays off afterwards. Both decks go back to the recorded speed at the start, and then the tempo faders count. Auto loops on the pads are passed over.
+- A track starts at its first sound, not at its main cue. The main cue stays where it is.
+- A track whose file is missing or cannot be read is skipped.
+- A deck whose channel fader or the crossfader is closed is passed over: the next track then plays on the same deck, after a short gap. The bar warns while there is time to open the fader.
+- The DJ takes over by playing. A track the DJ loads on the deck that waits makes that deck theirs, and autoplay goes on on its own deck alone. When a track ends while the DJ's deck is heard, autoplay is over. A deck that is only in the headphones does not count. A load on the deck autoplay is playing on ends it too.
+- Pressing play on the track that waits is going to it early. The other track plays on until it ends or is stopped.
+
+The bar above the library shows that it is on, and has the keys of a media player:
+
+- Previous goes to the start of the track, and in its first three seconds to the track before.
+- Pause and play. A pause is only a pause.
+- Next fades the track out in half a second and starts the next one at once.
+- Repeat starts the list again at the top. It is on at first.
+- Stop lets the track play out and ends there. A second press takes that back.
+
+The line of the track is to look at, not to click. When autoplay ends by itself the bar says why and stays until it is closed, so the playlists do not move under the pointer.
+
 ## Align track mode
 
 A view mode. Playback does not change when it is turned on.
@@ -330,7 +354,7 @@ The engine does not mention "FLX4". It mentions controls. Which device is plugge
 
 ## What we are not taking from the references
 
-- A window full of pads, EQ, and a play button.
+- A window full of pads, EQ, and a play button. The [autoplay](#autoplay) bar is the only place with one.
 - Qt skins or a copied openDJ layout.
 - Their source, shaders, or controller scripts.
 - Analysis that can lock the audio thread, or a stretcher that resets on a loop wrap.

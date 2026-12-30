@@ -46,6 +46,8 @@ export type PaneHost = {
   analysis: () => AnalysisLive | null;
   /** The deck plays and the load lock is on, so it takes no other track. */
   refuses: (deck: number) => boolean;
+  /** The DJ plays a deck, so autoplay cannot start. */
+  busy: () => boolean;
   load: (deck: number, row: Row, from: LoadedFrom | null) => void;
   connection: (up: boolean) => void;
 };

@@ -188,6 +188,8 @@ pub(crate) struct View {
     title: String,
     artist: String,
     next: Option<NextView>,
+    /// The other deck is the DJ's.
+    theirs: bool,
     repeat: bool,
     stopping: bool,
     over: Option<Over>,
@@ -202,8 +204,6 @@ struct NextView {
     deck: usize,
     /// The other deck is not on the main output.
     fader_down: bool,
-    /// The other deck is the DJ's.
-    theirs: bool,
 }
 
 pub(crate) struct Autoplay {
@@ -650,8 +650,8 @@ impl Autoplay {
                 artist: next.row.artist,
                 deck: if run.theirs || closed { run.deck } else { other },
                 fader_down: closed && !run.theirs,
-                theirs: run.theirs,
             }),
+            theirs: run.theirs,
             repeat: run.repeat,
             stopping: run.stopping,
             over: run.over,
@@ -1013,7 +1013,7 @@ mod tests {
         booth.near_end(0);
         booth.turn(0, 1);
         assert!(booth.holds(1, 3), "the DJ's track is left alone");
-        assert!(booth.autoplay.view().unwrap().next.unwrap().theirs);
+        assert!(booth.autoplay.view().unwrap().theirs);
         // In the headphones only, the music goes on.
         booth.send(1, Command::SetGain(0.0));
         booth.send(1, Command::Play);

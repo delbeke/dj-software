@@ -1,7 +1,9 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { type AnalysisLive, DeckPlaying, HOST_DOWN, loadDeck, loadTrack, readTrackView, watchDecks, type Control, type DeckLive, type DeskState, type LiveMessage, type LoadedFrom, type LoadedTrack } from "./lib/api";
+  import { type AnalysisLive, type AutoplayLive, DeckPlaying, HOST_DOWN, loadDeck, loadTrack, readTrackView, watchDecks, type Control, type DeckLive, type DeskState, type LiveMessage, type LoadedFrom, type LoadedTrack } from "./lib/api";
   import { Timeline } from "./lib/align";
+  import { follows, leaves, waitsForAutoplay } from "./lib/autoplay";
+  import AutoplayBar from "./lib/AutoplayBar.svelte";
   import Deck from "./lib/Deck.svelte";
   import EffectList from "./lib/EffectList.svelte";
   import Joint from "./lib/Joint.svelte";
@@ -26,6 +28,7 @@
   let revision = 0;
   let catalogue = $state(0);
   let analysis = $state.raw<AnalysisLive | null>(null);
+  let autoplay = $state.raw<AutoplayLive | null>(null);
   const shown: (number | null)[] = [null, null];
   /** `at` is when the deck was at its position, on this page's clock. */
   let live = $state.raw<(DeckLive & { at: number })[]>([blank(), blank()]);
@@ -151,6 +154,10 @@
     const view = decks[leader]?.view;
     return view ? { bpm: heard(leader), key: view.musicalKey } : null;
   });
+  /** What a deck is compared with. The next track of autoplay is not mixed in, so it clashes with nothing. */
+  function against(index: number) {
+    return leader === index || waitsForAutoplay(autoplay, index) ? null : lead;
+  }
   const together = $derived(runTogether([0, 1].map((index) => ({ playing: running(index)?.playing ?? false, bpm: heard(index) }))));
 
   const UNREAD = "That track could not be read.";
@@ -232,6 +239,7 @@
       (message) => {
         if (message.catalogue != null) catalogue = message.catalogue;
         analysis = message.analysis ?? null;
+        autoplay = message.autoplay ?? null;
         if (hasController) followController(message);
         if (message.revision < revision) return;
         revision = message.revision;
@@ -271,11 +279,14 @@
 
 <svelte:window onkeydown={onKey} />
 
-<div class="app">
-  <Deck index={0} track={decks[0]} live={live[0]?.trackId === decks[0]?.view.id ? live[0] : null} against={leader === 0 ? null : lead} {strip} {timeline} {zoom} onzoom={setZoom} onmenu={(event, at) => openDeckMenu(0, event, at)} />
-  <Deck index={1} track={decks[1]} live={live[1]?.trackId === decks[1]?.view.id ? live[1] : null} against={leader === 1 ? null : lead} {strip} {timeline} {zoom} onzoom={setZoom} onmenu={(event, at) => openDeckMenu(1, event, at)} />
+<div class="app" class:autoplays={autoplay != null}>
+  <Deck index={0} track={decks[0]} live={live[0]?.trackId === decks[0]?.view.id ? live[0] : null} against={against(0)} followed={follows(autoplay, 0)} {strip} {timeline} {zoom} onzoom={setZoom} onmenu={(event, at) => openDeckMenu(0, event, at)} />
+  <Deck index={1} track={decks[1]} live={live[1]?.trackId === decks[1]?.view.id ? live[1] : null} against={against(1)} followed={follows(autoplay, 1)} {strip} {timeline} {zoom} onzoom={setZoom} onmenu={(event, at) => openDeckMenu(1, event, at)} />
   <Joint {timeline} on={together} />
   <SettingsStrip {strip} />
+  {#if autoplay}
+    <AutoplayBar auto={autoplay} live={live[autoplay.deck]} ask={(ask) => send({ do: "autoplay", ask })} />
+  {/if}
   <LibraryPane
     bind:this={pane}
     {onDecks}
@@ -283,6 +294,7 @@
     {catalogue}
     {analysis}
     refuses={(deck) => (desk.loadLock ?? false) && live[deck].playing}
+    busy={!leaves(autoplay, live.map((deck) => deck.playing))}
     onload={(deck, row, source) => void assign(deck, row, source)}
     onconnection={(up) => (hostDown = !up)}
   />

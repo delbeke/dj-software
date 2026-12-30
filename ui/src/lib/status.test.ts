@@ -40,6 +40,8 @@ check("no grid", bpm(null, null, 128).state === "none");
 check("alone", bpm(128, 128, null).state === "idle");
 
 const time = (left: number | null, playing = true, looping = false) => timeStatus(left, playing, looping);
+check("the next track follows by itself", timeStatus(4, true, false, true).state === "idle" && !timeStatus(4, true, false, true).blink);
+check("no track, also with autoplay", timeStatus(null, false, false, true).state === "none");
 check("plenty left", time(30).state === "idle");
 check("short", time(29.9).state === "warn");
 check("critical", time(9.9).state === "alarm" && !time(9.9).blink);

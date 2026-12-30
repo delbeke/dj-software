@@ -21,6 +21,7 @@
     catalogue,
     analysis,
     refuses,
+    busy,
     onload,
     onconnection,
   }: {
@@ -34,6 +35,8 @@
     analysis: AnalysisLive | null;
     /** The deck plays and the load lock is on. */
     refuses: (deck: number) => boolean;
+    /** The DJ plays a deck, so autoplay cannot start. */
+    busy: boolean;
     onload: (deck: number, row: Row, from: LoadedFrom | null) => void;
     onconnection: (up: boolean) => void;
   } = $props();
@@ -44,6 +47,7 @@
     catalogue: () => catalogue,
     analysis: () => analysis,
     refuses: (deck) => refuses(deck),
+    busy: () => busy,
     load: (deck, row, from) => onload(deck, row, from),
     connection: (up) => onconnection(up),
   });

@@ -1,7 +1,8 @@
 // The right-click menu of the tree: what each kind of line offers.
 
 import type { MenuItem } from "./ContextMenu.svelte";
-import type { NodeView } from "./model";
+import { rowKey, type NodeView } from "./model";
+import { startAutoplay } from "./client";
 import {
   analyseAll,
   analyseMissing,
@@ -77,9 +78,30 @@ function preparing(pane: Pane, node: NodeView): MenuItem {
   return { label: "Prepare", disabled: node.locked, action: () => pane.prepared.show(node.id) };
 }
 
+/** Plays the playlist by itself. In the open list it starts at the chosen row, and the menu names that track. */
+function autoplay(pane: Pane, node: NodeView): MenuItem {
+  const open = pane.source.kind === "node" && pane.source.id === node.id;
+  const chosen = open ? pane.cursorRow() : null;
+  // Not a track that the search found outside the playlist.
+  const at = chosen ? pane.rows.findIndex((row) => rowKey(row) === rowKey(chosen)) : -1;
+  const from = at < 0 ? null : pane.rows[at];
+  const busy = pane.host.busy();
+  return {
+    label: from && at > 0 ? `Autoplay from “${short(from.title)}”` : "Autoplay",
+    hint: busy ? "A deck plays" : undefined,
+    disabled: busy,
+    action: () => void pane.act(() => startAutoplay(node.id, from)),
+  };
+}
+
+function short(title: string): string {
+  return title.length > 32 ? `${title.slice(0, 31).trimEnd()}…` : title;
+}
+
 function nodeItems(pane: Pane, node: NodeView): MenuItem[] {
   const items: MenuItem[] = [];
   if (node.kind === "folder") items.push(...creating(pane, node.id), { separator: true });
+  if (node.kind !== "folder") items.push(autoplay(pane, node), { separator: true });
   if (node.kind === "playlist") {
     items.push(
       { label: "Add files…", disabled: node.locked, action: () => startImport(pane, null, node) },
