@@ -1,21 +1,23 @@
 <script lang="ts">
-  // The library pane: the tree on the left, the open list on the right. The
-  // state is in pane.svelte.ts.
+  // The library pane: the tree on the left, the open list beside it, and at the
+  // right the playlist that is being prepared. The state is in pane.svelte.ts.
   import { onMount } from "svelte";
-  import type { AnalysisLive } from "../api";
+  import type { AnalysisLive, LoadedFrom } from "../api";
   import { dragHandlers, droppedFiles, hoverFiles } from "./drop";
   import { treeKey, windowKey } from "./keys";
   import ListPane from "./ListPane.svelte";
-  import type { Row } from "./model";
+  import type { Playing, Row } from "./model";
   import { onFilesDropped } from "./native";
   import { rename } from "./nodeActions";
   import { Pane } from "./pane.svelte";
   import PaneOverlays from "./PaneOverlays.svelte";
+  import PreparedPane from "./PreparedPane.svelte";
   import Tree from "./Tree.svelte";
   import { openTreeMenu } from "./treeMenu";
 
   let {
     onDecks,
+    playing,
     catalogue,
     analysis,
     refuses,
@@ -24,22 +26,25 @@
   }: {
     /** The track on each deck, from the live feed. */
     onDecks: (number | null)[];
+    /** The decks that play a track from a playlist. */
+    playing: Playing[];
     /** The live feed's catalogue counter. A change means read again. */
     catalogue: number;
     /** The analyser's current run. */
     analysis: AnalysisLive | null;
     /** The deck plays and the load lock is on. */
     refuses: (deck: number) => boolean;
-    onload: (deck: number, row: Row) => void;
+    onload: (deck: number, row: Row, from: LoadedFrom | null) => void;
     onconnection: (up: boolean) => void;
   } = $props();
 
   const pane = new Pane({
     onDecks: () => onDecks,
+    playing: () => playing,
     catalogue: () => catalogue,
     analysis: () => analysis,
     refuses: (deck) => refuses(deck),
-    load: (deck, row) => onload(deck, row),
+    load: (deck, row, from) => onload(deck, row, from),
     connection: (up) => onconnection(up),
   });
   const handlers = dragHandlers(pane);
@@ -75,13 +80,11 @@
     };
   });
 
-  function startTreeResize(event: PointerEvent) {
+  /** Drag a splitter. `set` gets how far it went to the right. */
+  function startResize(event: PointerEvent, set: (by: number) => void) {
     event.preventDefault();
     const startX = event.clientX;
-    const start = pane.treeWidth;
-    const move = (next: PointerEvent) => {
-      pane.treeWidth = Math.max(160, Math.min(480, start + next.clientX - startX));
-    };
+    const move = (next: PointerEvent) => set(next.clientX - startX);
     const up = () => {
       window.removeEventListener("pointermove", move);
       window.removeEventListener("pointerup", up);
@@ -89,13 +92,34 @@
     window.addEventListener("pointermove", move);
     window.addEventListener("pointerup", up);
   }
+
+  function resizeTree(event: PointerEvent) {
+    const start = pane.treeWidth;
+    startResize(event, (by) => (pane.treeWidth = Math.max(160, Math.min(480, start + by))));
+  }
+
+  function resizePrepared(event: PointerEvent) {
+    // From what is drawn: in a narrow window that is less than what was chosen.
+    const splitter = event.currentTarget as HTMLElement;
+    const start = splitter.nextElementSibling?.getBoundingClientRect().width ?? prepared.width;
+    startResize(event, (by) => (prepared.width = Math.max(240, Math.min(900, start - by))));
+  }
+
+  const { prepared } = pane;
+  // The open list keeps enough for its search. The prepared one gives way first.
+  const columns = $derived(
+    prepared.node
+      ? `${pane.treeWidth}px 4px minmax(300px, 1fr) 4px minmax(200px, ${prepared.width}px)`
+      : `${pane.treeWidth}px 4px minmax(0, 1fr)`,
+  );
 </script>
 
-<section class="library" style:grid-template-columns="{pane.treeWidth}px 4px minmax(0, 1fr)">
+<section class="library" style:grid-template-columns={columns}>
   <Tree
     nodes={pane.nodes}
     pinned={pane.pinned}
     knobOnPinned={pane.knobOnPinned}
+    playing={pane.playing}
     sessions={pane.sessions}
     source={pane.source}
     expanded={pane.expanded}
@@ -112,8 +136,12 @@
     oncancelrename={() => (pane.renaming = null)}
     onkeyaction={(key, target) => treeKey(pane, key, target)}
   />
-  <div class="splitter" role="separator" aria-orientation="vertical" onpointerdown={startTreeResize}></div>
+  <div class="splitter" role="separator" aria-orientation="vertical" onpointerdown={resizeTree}></div>
   <ListPane {pane} {handlers} />
+  {#if prepared.node}
+    <div class="splitter" role="separator" aria-orientation="vertical" onpointerdown={resizePrepared}></div>
+    <PreparedPane {pane} node={prepared.node} {handlers} />
+  {/if}
 </section>
 
 <PaneOverlays {pane} />

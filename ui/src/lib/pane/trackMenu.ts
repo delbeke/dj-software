@@ -3,7 +3,19 @@
 
 import { readDetails, revealTrack } from "./client";
 import type { MenuItem } from "./ContextMenu.svelte";
-import { analyseChoices, COLOURS, COLUMNS, rowKey, type ColumnId, type Row } from "./model";
+import {
+  addChoices,
+  analyseChoices,
+  COLOURS,
+  COLUMNS,
+  rowKey,
+  type AddChoice,
+  type AddPlace,
+  type ColumnId,
+  type NodeView,
+  type Row,
+  type Source,
+} from "./model";
 import type { Pane } from "./pane.svelte";
 import {
   addTo,
@@ -33,8 +45,33 @@ export function openHeaderMenu(pane: Pane, event: MouseEvent) {
 }
 
 export async function openTrackMenu(pane: Pane, event: MouseEvent, row: Row | null) {
-  const items = row ? await rowItems(pane, pane.selection(row)) : listItems(pane);
+  const items = row
+    ? await rowItems(pane, pane.selection(row), { playlist: pane.openPlaylist, source: pane.source })
+    : listItems(pane);
+  if (row) {
+    const adopt = adoptItems(pane);
+    if (adopt.length) items.push({ separator: true }, ...adopt);
+  }
   pane.menu = { items, x: event.clientX, y: event.clientY };
+}
+
+/** The same menu for the playlist mounted at the right. */
+export async function openPreparedMenu(pane: Pane, event: MouseEvent, row: Row | null) {
+  const { prepared } = pane;
+  const playlist = prepared.node;
+  if (!playlist) return;
+  const items = row
+    ? await rowItems(pane, prepared.selection(row), { playlist, source: prepared.source, mounted: true })
+    : [addFilesItem(pane, playlist)];
+  pane.menu = { items, x: event.clientX, y: event.clientY };
+}
+
+function addFilesItem(pane: Pane, playlist: NodeView | null): MenuItem {
+  return {
+    label: playlist ? `Add files to ${playlist.name}…` : "Add files…",
+    disabled: playlist?.locked,
+    action: () => startImport(pane, null, playlist),
+  };
 }
 
 function toggleColumn(pane: Pane, id: ColumnId) {
@@ -57,11 +94,7 @@ function listItems(pane: Pane): MenuItem[] {
   const items: MenuItem[] = [];
   const playlist = pane.openPlaylist;
   if (pane.source.kind === "collection" || playlist) {
-    items.push({
-      label: playlist ? `Add files to ${playlist.name}…` : "Add files…",
-      disabled: playlist?.locked,
-      action: () => startImport(pane, null, pane.openPlaylist),
-    });
+    items.push(addFilesItem(pane, playlist));
   }
   items.push(...adoptItems(pane));
   if (pane.shown.length) {
@@ -74,14 +107,17 @@ function listItems(pane: Pane): MenuItem[] {
   return items.length ? items : [{ label: "Nothing to do here", disabled: true }];
 }
 
-async function rowItems(pane: Pane, list: Row[]): Promise<MenuItem[]> {
+/** The list the rows are in. `mounted` is the one at the right. */
+type From = { playlist: NodeView | null; source: Source; mounted?: boolean };
+
+async function rowItems(pane: Pane, list: Row[], { playlist, source, mounted }: From): Promise<MenuItem[]> {
   const single = list.length === 1 ? list[0] : null;
-  const playlist = pane.openPlaylist;
   const items: MenuItem[] = [];
+  const load = (deck: number, row: Row) => pane.load(deck, row, mounted ? source : undefined);
   if (single) {
     items.push(
-      { label: "Load on deck 1", hint: "Ctrl+1", disabled: single.missing, action: () => pane.load(0, single) },
-      { label: "Load on deck 2", hint: "Ctrl+2", disabled: single.missing, action: () => pane.load(1, single) },
+      { label: "Load on deck 1", hint: "Ctrl+1", disabled: single.missing, action: () => load(0, single) },
+      { label: "Load on deck 2", hint: "Ctrl+2", disabled: single.missing, action: () => load(1, single) },
       { separator: true },
     );
   }
@@ -92,10 +128,10 @@ async function rowItems(pane: Pane, list: Row[]): Promise<MenuItem[]> {
       hint: "Del",
       disabled: playlist.locked,
       danger: true,
-      action: () => void removeFromPlaylist(pane, list),
+      action: () => void removeFromPlaylist(pane, list, playlist),
     });
   }
-  if (pane.source.kind === "history" && list.some((item) => item.playId != null)) {
+  if (source.kind === "history" && list.some((item) => item.playId != null)) {
     items.push({ label: "Remove from history", hint: "Del", danger: true, action: () => removeFromHistory(pane, list) });
   }
   items.push(
@@ -128,25 +164,42 @@ async function rowItems(pane: Pane, list: Row[]): Promise<MenuItem[]> {
       { label: "Show in playlists", items: await holderItems(pane, single) },
     );
   }
-  const adopt = adoptItems(pane);
-  if (adopt.length) items.push({ separator: true }, ...adopt);
   return items;
 }
 
+/** The playlists that play, the pinned ones, and a search for the rest. */
 function addItems(pane: Pane, list: Row[]): MenuItem[] {
-  const items: MenuItem[] = pane.targets.length
-    ? pane.targets.map(({ node, path }) => ({
-        label: path,
-        disabled: node.locked,
-        hint: node.locked ? "locked" : undefined,
-        action: () => void addTo(pane, node, list),
-      }))
-    : [{ label: "No playlists yet", disabled: true }];
+  const { playing, pinned } = addChoices(pane.nodes, pane.host.playing());
+  const items: MenuItem[] = [];
+  for (const [choices, plays] of [[playing, true], [pinned, false]] as const) {
+    if (choices.length) items.push(...choices.map((choice) => choiceItem(pane, list, choice, plays)), { separator: true });
+  }
+  const any = pane.nodes.some((node) => node.kind === "playlist");
   items.push(
+    any
+      ? { label: "Other…", action: () => (pane.addDialog = list) }
+      : { label: "No playlists yet", disabled: true },
     { separator: true },
     { label: "New playlist from selection", action: () => void newPlaylistFrom(pane, list) },
   );
   return items;
+}
+
+function choiceItem(pane: Pane, list: Row[], { node, label }: AddChoice, plays: boolean): MenuItem {
+  if (node.locked) return { label, plays, disabled: true, hint: "locked" };
+  const at = (text: string, place: AddPlace): MenuItem => ({
+    label: text,
+    action: () => void addTo(pane, node, list, place),
+  });
+  return {
+    label,
+    plays,
+    items: [
+      at("At the start", "start"),
+      ...(plays ? [at("After the playing track", "playing")] : []),
+      at("At the end", "end"),
+    ],
+  };
 }
 
 function ratingItems(pane: Pane, list: Row[]): MenuItem[] {

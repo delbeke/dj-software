@@ -139,6 +139,12 @@ The key is shown as the catalogue stores it, a note name such as `C#m`. The rule
 - In the list, `·` waits, `◌` in the box ink is being measured, and an orange `!` could not be measured. The reason is on the `!` when the pointer is over it. A white `!` on red is a missing file.
 - A track that is measured again shows `·` and `◌` like a new one.
 
+## Playlists
+
+- A playlist that a deck plays from has a filled triangle, 10 px, in the box ink, in the place of its list sign. The same mark stands in the menu and the dialog that add tracks. It is a fact and not a button, and it is there only while the deck runs. The pointer names the deck.
+- The playlist being prepared stands at the right of the open list, with a splitter between them. It has the look of the open list without the search, and always the playlist's own order. While a drag can land in it, it has the 2 px blue outline of a deck that takes a track.
+- In a narrow window the prepared playlist gives way first, and then the key and the tempo go under the search. No filter is hidden, because it could be on.
+
 ## The bar
 
 - A bar is for work somebody waits for with a USB stick in their hand: an import and an export. It is 8 px high and square, the box ink on the box ground, so it is as quiet as a box in `idle`. It never turns green, orange, or red. A problem is told in words when the work is done.

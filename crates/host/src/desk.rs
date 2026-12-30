@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use dj_library::{Grid, Library};
+use serde::{Deserialize, Serialize};
 use dj_protocol::{BeatGrid, Command, Control};
 
 use crate::booth::Stage;
@@ -27,9 +28,20 @@ const BPM: std::ops::RangeInclusive<f64> = 20.0..=400.0;
 /// The shortest and longest loop the screen can ask for.
 const LOOP_BEATS: std::ops::RangeInclusive<f64> = 0.0625..=64.0;
 
+/// The playlist a track was loaded from. A track can be in many, so the screen
+/// says which one it was. The host only hands it back on the feed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct LoadedFrom {
+    playlist_id: i64,
+    /// The place in it. A smart playlist has none.
+    entry_id: Option<i64>,
+}
+
 /// The file on a deck, for the write-back.
 pub(crate) struct OnDeck {
     pub(crate) track: i64,
+    pub(crate) from: Option<LoadedFrom>,
     pub(crate) path: PathBuf,
     /// The main cue auto cue placed. A main cue still on that frame is not
     /// written back, so a later change of level still applies to the track.
@@ -75,6 +87,18 @@ impl Desk {
             waiting: Mutex::new((None, Vec::new())),
             seen: Mutex::new([None, None]),
         }
+    }
+
+    /// Where the track on each deck was loaded from.
+    pub(crate) fn sources(&self) -> [Option<LoadedFrom>; 2] {
+        let Ok(loaded) = self.loaded.lock() else {
+            return [None, None];
+        };
+        [0, 1].map(|deck| {
+            let on_deck = loaded[deck].as_ref()?;
+            // For a moment a new track is on the deck and not in this list yet.
+            (self.stage.track(deck) == on_deck.track).then_some(on_deck.from)?
+        })
     }
 
     /// One text frame from the screen. Anything that is not a message, or

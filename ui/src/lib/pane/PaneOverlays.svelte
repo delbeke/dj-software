@@ -1,7 +1,9 @@
 <script lang="ts">
   // What lies on top of the pane: the drag ghost, the menu, and the dialogs.
+  import AddDialog from "./AddDialog.svelte";
   import ContextMenu from "./ContextMenu.svelte";
   import { drag } from "./drag.svelte";
+  import { dropVerb } from "./drop";
   import ImportDialog from "./ImportDialog.svelte";
   import Modal from "./Modal.svelte";
   import { saveNode } from "./nodeActions";
@@ -9,7 +11,7 @@
   import type { Pane } from "./pane.svelte";
   import StickDialog from "./StickDialog.svelte";
   import StickExport from "./StickExport.svelte";
-  import { imported, importedStick, saveTracks } from "./trackActions";
+  import { addTo, imported, importedStick, saveTracks } from "./trackActions";
   import TrackDialog from "./TrackDialog.svelte";
 
   let { pane }: { pane: Pane } = $props();
@@ -23,11 +25,7 @@
 
   const dragVerb = $derived.by(() => {
     const { target, payload } = drag;
-    if (!payload || !target) return "";
-    if (target.kind === "deck") return target.refused ? `Deck ${target.deck + 1} is playing` : `Load on deck ${target.deck + 1}`;
-    if (payload.kind === "pin") return "Move";
-    if (payload.kind === "rows" && (payload.source.kind !== "node" || !payload.canMove)) return "Add";
-    return drag.copy ? "Copy" : "Move";
+    return payload && target ? dropVerb(pane, payload, target, drag.copy) : "";
   });
 
   async function confirmed() {
@@ -56,6 +54,17 @@
     genres={pane.genres}
     onclose={() => (pane.trackDialog = null)}
     onsave={(change) => saveTracks(pane, list, change)}
+  />
+{/if}
+
+{#if pane.addDialog}
+  {@const list = pane.addDialog}
+  <AddDialog
+    nodes={pane.nodes}
+    playing={pane.playing}
+    count={list.length}
+    onclose={() => (pane.addDialog = null)}
+    onadd={(node, place) => void addTo(pane, node, list, place)}
   />
 {/if}
 

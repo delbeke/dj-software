@@ -12,12 +12,15 @@
 import type { NodeView, Row, Source } from "./model";
 
 export type DragPayload =
-  | { kind: "rows"; source: Source; rows: Row[]; canMove: boolean }
+  /** `mounted` is a drag that starts in the playlist at the right. */
+  | { kind: "rows"; source: Source; rows: Row[]; canMove: boolean; mounted?: boolean }
   | { kind: "node"; node: NodeView }
   | { kind: "pin"; node: NodeView };
 
 export type DropTarget =
   | { kind: "list"; index: number }
+  /** The playlist mounted at the right. */
+  | { kind: "prepared"; index: number }
   | { kind: "node"; id: number; place: "into" | "before" | "after" }
   | { kind: "collection" }
   /** `refused` is a deck that plays with the load lock on. */

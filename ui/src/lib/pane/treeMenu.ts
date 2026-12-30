@@ -71,6 +71,12 @@ function creating(pane: Pane, parent: number | null): MenuItem[] {
   ];
 }
 
+/** Mounts the playlist at the right of the library, or takes it away again. */
+function preparing(pane: Pane, node: NodeView): MenuItem {
+  if (pane.prepared.id === node.id) return { label: "Stop preparing", action: () => pane.prepared.show(null) };
+  return { label: "Prepare", disabled: node.locked, action: () => pane.prepared.show(node.id) };
+}
+
 function nodeItems(pane: Pane, node: NodeView): MenuItem[] {
   const items: MenuItem[] = [];
   if (node.kind === "folder") items.push(...creating(pane, node.id), { separator: true });
@@ -78,6 +84,7 @@ function nodeItems(pane: Pane, node: NodeView): MenuItem[] {
     items.push(
       { label: "Add files…", disabled: node.locked, action: () => startImport(pane, null, node) },
       { separator: true },
+      preparing(pane, node),
     );
   }
   if (node.kind !== "folder") {

@@ -4,7 +4,7 @@
 // nodeActions.ts, and drop.ts, and the components only draw it.
 
 import { tick, untrack } from "svelte";
-import { CatalogueError, HOST_DOWN, type AnalysisLive, type CatalogueQuery } from "../api";
+import { CatalogueError, HOST_DOWN, type AnalysisLive, type CatalogueQuery, type LoadedFrom } from "../api";
 import { keep, stored } from "../prefs";
 import { readCollection, readRows, readTree } from "./client";
 import type { MenuItem } from "./ContextMenu.svelte";
@@ -15,7 +15,7 @@ import {
   DEFAULT_VISIBLE,
   nextAfter,
   pinnedNodes,
-  playlistTargets,
+  playingDecks,
   stepPinned,
   rowKey,
   sameSource,
@@ -25,24 +25,28 @@ import {
   totals,
   type ColumnId,
   type NodeView,
+  type Playing,
   type Row,
   type SessionView,
   type Sort,
   type Source,
 } from "./model";
+import { Prepared } from "./prepared.svelte";
 import type TrackTable from "./TrackTable.svelte";
 
 /** What the pane needs from the window around it. */
 export type PaneHost = {
   /** The track on each deck, from the live feed. */
   onDecks: () => (number | null)[];
+  /** The decks that play a track from a playlist. */
+  playing: () => Playing[];
   /** The live feed's catalogue counter. A change means read again. */
   catalogue: () => number;
   /** The analyser's current run, from the live feed. */
   analysis: () => AnalysisLive | null;
   /** The deck plays and the load lock is on, so it takes no other track. */
   refuses: (deck: number) => boolean;
-  load: (deck: number, row: Row) => void;
+  load: (deck: number, row: Row, from: LoadedFrom | null) => void;
   connection: (up: boolean) => void;
 };
 
@@ -101,10 +105,15 @@ export class Pane {
    */
   knob = $state<"tracks" | "pinned">("tracks");
 
+  /** The playlist mounted at the right. */
+  readonly prepared = new Prepared(() => this.nodes);
+
   // --- What is on top of the pane ------------------------------------------
 
   menu = $state<{ items: MenuItem[]; x: number; y: number } | null>(null);
   trackDialog = $state<Row[] | null>(null);
+  /** The tracks that wait for a playlist to be chosen. */
+  addDialog = $state<Row[] | null>(null);
   nodeDialog = $state<NodeView | null>(null);
   importDialog = $state<ImportRequest | null>(null);
   stickDialog = $state(false);
@@ -147,7 +156,8 @@ export class Pane {
   readonly chosenSum = $derived(totals(this.chosen));
   readonly analysisLine = $derived.by(() => analysisLine(this.host.analysis()));
   readonly genres = $derived([...new Set(this.rows.map((row) => row.genre).filter(Boolean))].sort());
-  readonly targets = $derived(playlistTargets(this.nodes));
+  /** The decks that play from each playlist. */
+  readonly playing = $derived.by(() => playingDecks(this.host.playing()));
   readonly pinned = $derived(pinnedNodes(this.nodes));
   /** The knob is on the pinned list. With nothing pinned it is on the tracks. */
   readonly knobOnPinned = $derived(this.knob === "pinned" && this.pinned.length > 0);
@@ -187,7 +197,7 @@ export class Pane {
       void this.query.key;
       void this.query.minBpm;
       void this.query.maxBpm;
-      const handle = setTimeout(() => void this.refresh(), 120);
+      const handle = setTimeout(() => void this.readList(), 120);
       return () => clearTimeout(handle);
     });
 
@@ -221,6 +231,11 @@ export class Pane {
   // --- Reading -------------------------------------------------------------
 
   async refresh() {
+    await Promise.all([this.readList(), this.prepared.read()]);
+  }
+
+  /** The tree and the open list. */
+  private async readList() {
     const mine = ++this.token;
     const asked = $state.snapshot(this.source) as Source;
     try {
@@ -360,16 +375,19 @@ export class Pane {
   /**
    * Put `row` on `deck`. When it is the cursor's row in the open list, the
    * cursor moves on to the next track to play in that list, so the LOAD
-   * button can be pressed again for it.
+   * button can be pressed again for it. `source` is the list the row is in,
+   * when that is not the open one.
    */
-  load(deck: number, row: Row) {
+  load(deck: number, row: Row, source?: Source) {
     if (row.missing) return;
     if (this.host.refuses(deck)) {
       this.say(`Deck ${deck + 1} is playing and keeps its track`);
       return;
     }
-    this.host.load(deck, row);
     const key = rowKey(row);
+    // A track the search found in the rest of the collection is in no playlist here.
+    const list = source ?? (this.shown.some((item) => rowKey(item) === key) ? this.source : null);
+    this.host.load(deck, row, list?.kind === "node" ? { playlistId: list.id, entryId: row.entryId ?? null } : null);
     const current = this.cursorRow();
     if (!current || rowKey(current) !== key) return;
     const onDecks = this.host.onDecks().map((id, at) => (at === deck ? row.id : id));
