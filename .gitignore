@@ -25,3 +25,4 @@ ui/src-tauri/bundle/
 experiments/.venv/
 experiments/data/
 experiments/results/
+experiments/__pycache__/

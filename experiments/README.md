@@ -84,3 +84,44 @@ The rekordbox dataset prints a row per file and then these columns:
 A `.m4a` file is listed as undecoded, because the deck's decoder has no AAC.
 
 Ballroom has beat labels and no key. The library has TBPM and TKEY tags and no beat positions, so it scores tempo and key only.
+
+## Phrases
+
+```powershell
+experiments/.venv/Scripts/python experiments/phrases.py
+```
+
+This asks whether we can find the phrases of a track ourselves. It learns from the phrases that rekordbox found and an import put in the catalogue, and scores each track with a model that did not see that song. The catalogue is only read. The first run decodes every track; later ones take a bit over a minute.
+
+On 2026-12-29, with 119 tracks and 1783 cuts, F within one bar:
+
+| | Cuts | Names, share of the time |
+|---|---|---|
+| A cut every 32 beats | 0.52 | |
+| The levels the catalogue already has | 0.70 | 0.74 |
+| With the sound of each beat | 0.70 | 0.74 |
+| With its notes as well | 0.70 | 0.74 |
+| Block matching on bars, not trained | 0.67 | |
+
+- The sound and the notes add nothing, so measuring them for a whole library is not worth it. Two people who mark the same song agree for about 0.77 ([10-phrases](../docs/research/10-phrases.md)), so 0.7 is closer to the limit than it looks.
+- Block matching compares every bar with every other and cuts where they stop being alike. It learned nothing from rekordbox and comes close to the models that did.
+- Whether the track is at full energy (a chorus) is right 82% of the time, against 52% for always the same answer.
+- It finds 21% of the time rekordbox calls down or bridge.
+- A plain rule looks more useful for a breakdown, but nobody has checked it by ear yet: the kick and the bass are gone for two bars or more. It finds 281 places in 94 tracks. 43% of them start and 60% end on a cut of rekordbox, against 9% by chance. rekordbox calls most of that time "up", so its names cannot tell whether the rule is right. That takes listening: the places are in `experiments/results/breakdowns.txt`.
+
+### Marks by ear
+
+```powershell
+experiments/.venv/Scripts/python experiments/phrases_mark.py
+experiments/.venv/Scripts/python experiments/phrases_mark.py --score
+```
+
+The first opens a page to mark where 20 tracks change, starting from the suggestions of block matching. Every change is saved in `phrase-labels.json` beside the catalogue, and the tracks stay the same once they are chosen. Where rekordbox has the wrong beat as the first of a bar, B and Shift B move the bars with their marks, for this page only. Four of the tracks start empty, because a suggestion pulls the ear towards itself: those are the fair test. `--score` compares block matching and rekordbox with the marks of the tracks that are done, those four apart. `--score --all` takes every track.
+
+`parts` in `phrases.py` has the rules that the app uses, in `crates/analyser/src/parts.rs`. Try a change here first, where the marks are, and then change both.
+
+`--playlist Beatport` marks 10 tracks of that playlist instead, taken by chance, which all start empty and are saved in `phrase-labels-beatport.json`. They need a beat grid and no phrases of rekordbox. A build-up is a rise of 4 bars or more: a short lift before a change is not one.
+
+### What to keep in mind
+
+The labels of rekordbox are a computer's guess as well. Read rekordbox's terms before a model that learned from them goes into a release. The rule did not learn from them.
