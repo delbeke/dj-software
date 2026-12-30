@@ -10,7 +10,6 @@
 //! on the main output. A track heard for `library.played_after_seconds` from
 //! the config file is marked played and logged in this run's session.
 
-use std::fs::File;
 use std::io::{Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
@@ -19,21 +18,22 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use dj_engine::{Command, Pad};
+use dj_engine::Command;
 use dj_library::{CueKind, Error as LibraryError, Grid, Library, Query};
 use rtrb::RingBuffer;
 use serde::{Deserialize, Serialize};
 
 use crate::analysis::Batch;
+use crate::autoplay::{Autoplay, StartRequest};
 use crate::awake::Awake;
+use crate::load::Loader;
 use crate::sticks::Sticks;
-use crate::booth::{Output as DeckOutput, Prepared, Stage};
-use crate::handover::LoadTicket;
+use crate::booth::{Output as DeckOutput, Stage};
 use crate::config::{config_path, Config};
 use crate::desk::{Desk, LoadedFrom, OnDeck};
 use crate::gain::noise_level;
 use crate::snapshot::DeckCues;
-use crate::library::{database_path, engine_grid, memory_frames, pad_of};
+use crate::library::database_path;
 use crate::output::Directed;
 use crate::played::{crossfader_gain, DeckSample, PlayWatch};
 use crate::plug::Plug;
@@ -57,15 +57,9 @@ pub struct ScreenOptions {
 struct Gate {
     stage: Arc<Stage>,
     clients: Arc<Mutex<Vec<Client>>>,
-    desk: Arc<Desk>,
     batch: Batch,
-    /// Linear level of the first sound, or `None` when auto cue is off.
-    auto_cue: Option<f32>,
-    /// `deck.cue_snap_ms` in seconds. A first sound this close to a beat is
-    /// that beat: the onset and the beat the analyser placed are one hit.
-    cue_snap: f64,
-    /// The loudness auto gain aims for, in LUFS.
-    loudness: f64,
+    loader: Loader,
+    autoplay: Arc<Autoplay>,
     sticks: Arc<Sticks>,
     /// Raised to end the host. Only the app that started it may.
     stop: Option<Arc<AtomicBool>>,
@@ -91,10 +85,6 @@ impl Catalogue {
         }
     }
 }
-
-/// How far into a track auto cue looks for the first sound. A quieter intro
-/// than that waits at the start.
-const AUTO_CUE_SECONDS: u64 = 60;
 
 pub fn serve(options: &ScreenOptions) -> Result<(), HostError> {
     let config = Config::load(&options.config)?;
@@ -182,7 +172,24 @@ pub fn serve(options: &ScreenOptions) -> Result<(), HostError> {
             move |track| (0..2).any(|deck| stage.track(deck) == track),
         ))
     };
+    let loader = Loader {
+        library: Arc::clone(&library),
+        stage: Arc::clone(&stage),
+        desk: Arc::clone(&desk),
+        batch: batch.clone(),
+        auto_cue: config.deck.auto_cue_level(),
+        cue_snap: config.deck.cue_snap_seconds(),
+        loudness: config.mixer.auto_gain_lufs,
+        hands: Arc::default(),
+    };
+    let autoplay = Arc::new(Autoplay::new(loader.clone(), Arc::clone(&reader)));
+    let playing_on = {
+        let autoplay = Arc::clone(&autoplay);
+        let stop = Arc::clone(&stop);
+        thread::spawn(move || autoplay.watch(&stop))
+    };
     let publishing = {
+        let autoplay = Arc::clone(&autoplay);
         let stage = Arc::clone(&stage);
         let clients = Arc::clone(&clients);
         let stop = Arc::clone(&stop);
@@ -190,7 +197,9 @@ pub fn serve(options: &ScreenOptions) -> Result<(), HostError> {
         let threshold = config.library.played_after_seconds;
         let desk = Arc::clone(&desk);
         let analysis = batch.clone();
-        thread::spawn(move || publish_loop(stage, clients, stop, library, threshold, desk, analysis))
+        thread::spawn(move || {
+            publish_loop(stage, clients, stop, library, threshold, desk, analysis, &autoplay)
+        })
     };
     let listener = TcpListener::bind(bind).map_err(|err| HostError::Library(err.to_string()))?;
     listener
@@ -221,11 +230,9 @@ pub fn serve(options: &ScreenOptions) -> Result<(), HostError> {
                 let gate = Gate {
                     stage: Arc::clone(&stage),
                     clients: Arc::clone(&clients),
-                    desk: Arc::clone(&desk),
                     batch: batch.clone(),
-                    auto_cue: config.deck.auto_cue_level(),
-                    cue_snap: config.deck.cue_snap_seconds(),
-                    loudness: config.mixer.auto_gain_lufs,
+                    loader: loader.clone(),
+                    autoplay: Arc::clone(&autoplay),
                     sticks: Arc::clone(&sticks),
                     stop: options.app.then(|| Arc::clone(&stop)),
                 };
@@ -245,6 +252,7 @@ pub fn serve(options: &ScreenOptions) -> Result<(), HostError> {
     let xruns = decks.errors();
     drop(decks);
     let _ = publishing.join();
+    let _ = playing_on.join();
     // Before the workers, which can take seconds to finish a track.
     remember([0, 1].map(|deck| stage.held(deck)), &desk.loaded, &options.db);
     sticks.shutdown();
@@ -433,6 +441,7 @@ fn accept_live(mut stream: TcpStream, request: &str, clients: &Mutex<Vec<Client>
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn publish_loop(
     stage: Arc<Stage>,
     clients: Arc<Mutex<Vec<Client>>>,
@@ -441,6 +450,7 @@ fn publish_loop(
     played_after: f64,
     desk: Arc<Desk>,
     analysis: Batch,
+    autoplay: &Autoplay,
 ) {
     let mut watch = PlayWatch::new(played_after, 2);
     let mut session = None;
@@ -486,6 +496,10 @@ fn publish_loop(
                 "from".into(),
                 serde_json::to_value(desk.sources()).unwrap_or_default(),
             );
+            object.insert(
+                "autoplay".into(),
+                serde_json::to_value(autoplay.view()).unwrap_or_default(),
+            );
         }
         let body = live.to_string();
         if let Ok(mut clients) = clients.lock() {
@@ -526,7 +540,7 @@ fn write_catalogue(
     let path = target.split('?').next().unwrap_or(target);
     if request_method(request) == Some("POST") && deck_index(path).is_some() {
         return match gate {
-            Some(gate) => load_deck(library, gate, request, body),
+            Some(gate) => load_deck(gate, request, body),
             None => cors(
                 Reply::text(503, "Service Unavailable", "the decks are not running"),
                 origin,
@@ -542,6 +556,17 @@ fn write_catalogue(
                 Reply::json(200, "OK", b"{}".to_vec(), None)
             }
             None => Reply::text(403, "Forbidden", "the app did not start this host"),
+        };
+        return cors(reply, origin);
+    }
+    if method == "POST" && path == "/api/autoplay" {
+        let reply = match (gate, serde_json::from_slice::<StartRequest>(body)) {
+            (None, _) => Reply::text(503, "Service Unavailable", "the decks are not running"),
+            (_, Err(_)) => Reply::text(400, "Bad Request", "playlistId is missing"),
+            (Some(gate), Ok(asked)) => match gate.autoplay.start(asked) {
+                Ok(()) => Reply::json(200, "OK", b"{}".to_vec(), None),
+                Err(reply) => reply,
+            },
         };
         return cors(reply, origin);
     }
@@ -565,7 +590,7 @@ fn write_catalogue(
     cors(reply, origin)
 }
 
-fn load_deck(library: &Mutex<Library>, gate: &Gate, request: &str, body: &[u8]) -> Reply {
+fn load_deck(gate: &Gate, request: &str, body: &[u8]) -> Reply {
     let origin = header(request, "origin");
     if let Some(origin) = origin.as_deref() {
         if !local_page(origin) {
@@ -590,143 +615,19 @@ fn load_deck(library: &Mutex<Library>, gate: &Gate, request: &str, body: &[u8]) 
     if gate.stage.refuses_load(deck as u8) {
         return cors(Reply::text(423, "Locked", "the deck is playing"), origin);
     }
-    // Before the lookup: the same track may be coming back.
-    write_back(gate, deck, asked.track_id);
-    let looked = match lookup(library, asked.track_id) {
-        Ok(looked) => looked,
-        Err(reply) => return cors(reply, origin),
-    };
-    // Open before accept, so a missing file does not cancel another load that
-    // is still on its way.
-    let file = match File::open(&looked.path) {
-        Ok(file) => file,
-        Err(_) => {
-            return cors(Reply::text(404, "Not Found", "the file is missing"), origin);
-        }
-    };
-    // Queue the load before the decoder publishes the first chunk. Analysis
-    // runs on its own worker. This request does not wait for it.
-    if looked.needs_analysis {
-        gate.batch.prioritize(asked.track_id);
-    }
-    let Some(ticket) = gate.stage.accept(deck) else {
-        return cors(Reply::text(404, "Not Found", "unknown deck"), origin);
-    };
-    let audio = match stream_opened(file, &ticket) {
-        Ok(audio) => audio,
-        Err(reply) => return cors(reply, origin),
-    };
-    if !ticket.current() {
-        return cors(replaced(), origin);
-    }
-    // A stored main cue wins. Without one, the deck waits on the first sound.
-    let auto_cue = match (looked.main, gate.auto_cue) {
-        (None, Some(level)) => first_sound(&audio, &ticket, level)
-            .map(|frame| onto_beat(frame, looked.grid, audio.sample_rate, gate.cue_snap)),
-        _ => None,
-    };
-    if !ticket.current() {
-        return cors(replaced(), origin);
-    }
-    let path = looked.path.clone();
-    gate.stage.offer(
-        deck,
-        &ticket,
-        Prepared {
-            track_id: asked.track_id,
-            audio: Some(audio),
-            grid: looked.grid,
-            gain: crate::gain::auto_gain(looked.loudness, gate.loudness),
-            measured: looked.loudness.is_some(),
-            main: looked.main.or(auto_cue),
-            hot: looked.hot,
-            memory: looked.memory,
-        },
-    );
-    let started = Instant::now();
-    loop {
-        if let Some(revision) = gate.stage.landed(deck, asked.track_id) {
-            if let Ok(mut loaded) = gate.desk.loaded.lock() {
-                loaded[deck] = Some(OnDeck {
-                    track: asked.track_id,
-                    from: asked.from,
-                    path,
-                    auto_cue,
-                });
-            }
+    match gate.loader.by_hand(deck, asked.track_id, asked.from) {
+        Ok(landed) => {
             let body = serde_json::json!({
                 "deck": deck,
                 "trackId": asked.track_id,
-                "revision": revision,
+                "revision": landed.revision,
             })
             .to_string()
             .into_bytes();
-            return cors(Reply::json(200, "OK", body, None), origin);
+            cors(Reply::json(200, "OK", body, None), origin)
         }
-        // Asked after the deck, because a load that was replaced can still have
-        // made it onto the deck, and then its cues have to be written back.
-        if !ticket.current() {
-            return cors(replaced(), origin);
-        }
-        if started.elapsed() > Duration::from_secs(2) {
-            return cors(
-                Reply::text(
-                    503,
-                    "Service Unavailable",
-                    "the deck did not take the track",
-                ),
-                origin,
-            );
-        }
-        thread::sleep(Duration::from_millis(1));
+        Err(reply) => cors(reply, origin),
     }
-}
-
-/// Write back what is about to be replaced on `deck`, and what the other deck
-/// holds when it is the track being loaded.
-fn write_back(gate: &Gate, deck: usize, track: i64) {
-    gate.desk.store(true);
-    let other = 1 - deck;
-    if gate.stage.track(other) == track {
-        gate.desk.keep(other);
-    }
-    gate.desk.keep(deck);
-}
-
-/// The first frame at `level` in the first [`AUTO_CUE_SECONDS`] of `audio`.
-///
-/// The worker is still decoding, so this reads what is published and waits
-/// a millisecond for more. A silent opening is a few chunks, read far faster
-/// than it plays. A newer load, the end of the file, the end of the window,
-/// or two seconds of waiting give up and leave the deck at the start.
-fn first_sound(audio: &dj_engine::Audio, ticket: &LoadTicket, level: f32) -> Option<f64> {
-    let limit = AUTO_CUE_SECONDS * u64::from(audio.sample_rate);
-    let started = Instant::now();
-    let mut from = 0;
-    loop {
-        let (found, reached) = audio.first_above(level, from, limit);
-        if let Some(frame) = found {
-            return Some(frame as f64);
-        }
-        from = reached;
-        let length = audio.duration_frames();
-        let read_all = length > 0.0 && from as f64 >= length;
-        if from >= limit || read_all || !ticket.current() {
-            return None;
-        }
-        if started.elapsed() > Duration::from_secs(2) {
-            return None;
-        }
-        thread::sleep(Duration::from_millis(1));
-    }
-}
-
-/// The grid beat nearest `frame`, when it is within `snap` seconds and not
-/// before the start of the file. Otherwise `frame` itself. A track that is
-/// not analysed yet has no grid and keeps its first sound.
-fn onto_beat(frame: f64, grid: Option<dj_engine::BeatGrid>, sample_rate: u32, snap: f64) -> f64 {
-    grid.and_then(|grid| grid.beat_within(frame, sample_rate, snap * f64::from(sample_rate)))
-        .unwrap_or(frame)
 }
 
 fn now_ms() -> i64 {
@@ -787,119 +688,6 @@ fn deck_index(path: &str) -> Option<usize> {
         "0" => Some(0),
         "1" => Some(1),
         _ => None,
-    }
-}
-
-struct LookedUp {
-    path: PathBuf,
-    grid: Option<dj_engine::BeatGrid>,
-    /// LUFS and sample peak, once the track is analysed.
-    loudness: Option<(f64, f64)>,
-    main: Option<f64>,
-    hot: [Option<Pad>; 8],
-    memory: [Option<f64>; dj_engine::MEMORY_CUES],
-    needs_analysis: bool,
-}
-
-fn lookup(library: &Mutex<Library>, track_id: i64) -> Result<LookedUp, Reply> {
-    let library = library
-        .lock()
-        .map_err(|_| Reply::text(500, "Internal Server Error", "catalogue lock"))?;
-    let path = match library.existing_path(track_id) {
-        Ok(Some(path)) => path,
-        Ok(None) => {
-            return Err(Reply::text(
-                404,
-                "Not Found",
-                "the file is not in the library",
-            ))
-        }
-        Err(LibraryError::UnknownTrack(_)) => {
-            return Err(Reply::text(404, "Not Found", "unknown track"))
-        }
-        Err(err) => return Err(Reply::text(500, "Internal Server Error", &err.to_string())),
-    };
-    let grid = library
-        .grid(track_id)
-        .map_err(|err| Reply::text(500, "Internal Server Error", &err.to_string()))?;
-    let loudness = library
-        .loudness(track_id)
-        .map_err(|err| Reply::text(500, "Internal Server Error", &err.to_string()))?;
-    let cues = library
-        .cues(track_id)
-        .map_err(|err| Reply::text(500, "Internal Server Error", &err.to_string()))?;
-    let mut main = None;
-    let mut hot = [None; 8];
-    for cue in &cues {
-        match cue.kind {
-            CueKind::Main => main = Some(cue.position_frame),
-            CueKind::Hot(slot) => {
-                if let Some(place) = hot.get_mut(slot as usize) {
-                    *place = Some(pad_of(cue));
-                }
-            }
-            // Packed below. This arm keeps a new kind from disappearing here.
-            CueKind::Memory => {}
-        }
-    }
-    let memory = memory_frames(&cues);
-    let needs_analysis = crate::analysis::needs_work(&library, track_id)
-        .map_err(|err| Reply::text(500, "Internal Server Error", &err.to_string()))?;
-    Ok(LookedUp {
-        path,
-        grid: grid.as_ref().and_then(engine_grid),
-        loudness,
-        main,
-        hot,
-        memory,
-        needs_analysis,
-    })
-}
-
-#[cfg(test)]
-fn prepare(
-    library: &Mutex<Library>,
-    track_id: i64,
-    ticket: LoadTicket,
-) -> Result<(Prepared, PathBuf), Reply> {
-    let looked = lookup(library, track_id)?;
-    let audio = stream_file(&looked.path, ticket.clone())?;
-    if !ticket.current() {
-        return Err(replaced());
-    }
-    let path = looked.path.clone();
-    Ok((
-        Prepared {
-            track_id,
-            audio: Some(audio),
-            grid: looked.grid,
-            gain: 1.0,
-            measured: true,
-            main: looked.main,
-            hot: looked.hot,
-            memory: looked.memory,
-        },
-        path,
-    ))
-}
-
-fn replaced() -> Reply {
-    Reply::text(409, "Conflict", "a newer load replaced this one")
-}
-
-#[cfg(test)]
-fn stream_file(path: &Path, ticket: LoadTicket) -> Result<dj_engine::Audio, Reply> {
-    let file =
-        File::open(path).map_err(|_| Reply::text(404, "Not Found", "the file is missing"))?;
-    stream_opened(file, &ticket)
-}
-
-fn stream_opened(file: File, ticket: &LoadTicket) -> Result<dj_engine::Audio, Reply> {
-    let asked = ticket.clone();
-    match crate::stream(file, move || asked.current()) {
-        _ if !ticket.current() => Err(replaced()),
-        Ok(audio) => Ok(audio),
-        Err(err) => Err(Reply::text(400, "Bad Request", &err.to_string())),
     }
 }
 
@@ -1592,6 +1380,7 @@ mod tests {
     use dj_library::{CueKind, Grid, Library, TrackDraft};
 
     use super::*;
+    use crate::load::{first_sound, onto_beat, prepare, stream_file};
 
     #[test]
     fn the_parts_follow_the_grid_and_need_no_store() {
@@ -2476,13 +2265,25 @@ mod tests {
             Arc::clone(&library),
             Arc::clone(&producer),
         ));
+        let loader = Loader {
+            library: Arc::clone(&library),
+            stage: Arc::clone(&stage),
+            desk: Arc::clone(&desk),
+            batch: Batch::idle(),
+            auto_cue: None,
+            cue_snap: 0.0,
+            loudness: -11.0,
+            hands: Arc::default(),
+        };
+        let autoplay = Arc::new(Autoplay::new(loader.clone(), Arc::clone(&library)));
         let publishing = {
+            let autoplay = Arc::clone(&autoplay);
             let stage = Arc::clone(&stage);
             let clients = Arc::clone(&clients);
             let stop = Arc::clone(&stop);
             let library = Arc::clone(&library);
             let desk = Arc::clone(&desk);
-            thread::spawn(move || publish_loop(stage, clients, stop, library, 30.0, desk, Batch::idle()))
+            thread::spawn(move || publish_loop(stage, clients, stop, library, 30.0, desk, Batch::idle(), &autoplay))
         };
         let listener = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0))).unwrap();
         let address = listener.local_addr().unwrap();
@@ -2491,11 +2292,9 @@ mod tests {
             let gate = Gate {
                 stage: Arc::clone(&stage),
                 clients: Arc::clone(&clients),
-                desk: Arc::clone(&desk),
                 batch: Batch::idle(),
-                auto_cue: None,
-                cue_snap: 0.0,
-                loudness: -11.0,
+                loader,
+                autoplay,
                 sticks: Arc::new(Sticks::new(None, Arc::clone(&library), Batch::idle(), |_| false)),
                 stop: None,
             };

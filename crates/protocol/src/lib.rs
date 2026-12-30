@@ -172,6 +172,23 @@ pub struct FxState {
     pub deck: Option<u8>,
 }
 
+/// What a key on the autoplay bar asks. A press that comes too late, when
+/// autoplay has ended, does nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(tag = "to", rename_all = "camelCase", deny_unknown_fields)]
+pub enum AutoplayAsk {
+    Play { on: bool },
+    Next,
+    /// The start of this track, or the track before it in the first seconds.
+    Previous,
+    /// Whether the playlist starts again at the top.
+    Repeat { on: bool },
+    /// Whether this track is the last one.
+    Stop { on: bool },
+    /// Put the bar away after the end.
+    Close,
+}
+
 /// What the screen asks of the decks: one text frame each, on the socket that
 /// carries [`LiveState`]. Values are absolute, so a message that arrives twice
 /// changes nothing. An edit names the track it was made for, and is dropped
@@ -201,6 +218,9 @@ pub enum Control {
     /// once it stops.
     AutoGain {
         on: bool,
+    },
+    Autoplay {
+        ask: AutoplayAsk,
     },
     /// Start the deck, or pause it.
     Play {
