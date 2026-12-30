@@ -2,7 +2,7 @@
 // and sorting, the next track in a set, and the footer totals. Components
 // call these. motion.test.ts runs the same way as the tests next to this.
 
-import type { AnalysisLive } from "../api";
+import type { AnalysisLive, LoadedFrom } from "../api";
 
 export type Analysis = "done" | "running" | "queued" | "failed" | "needed";
 
@@ -180,15 +180,10 @@ export function ancestorsOf(nodes: NodeView[], id: number): number[] {
   return out;
 }
 
-/** A plain playlist the DJ can drop tracks into, with its folder path. */
-export function playlistTargets(nodes: NodeView[]): { node: NodeView; path: string }[] {
-  const byId = new Map(nodes.map((node) => [node.id, node]));
-  return nodes
-    .filter((node) => node.kind === "playlist")
-    .map((node) => {
-      const names = ancestorsOf(nodes, node.id).map((id) => byId.get(id)?.name ?? "");
-      return { node, path: [...names, node.name].join(" / ") };
-    });
+/** The names of the folders a node is in, outermost first. */
+function folderNames(nodes: NodeView[], node: NodeView): string[] {
+  const byId = new Map(nodes.map((item) => [item.id, item]));
+  return ancestorsOf(nodes, node.id).map((id) => byId.get(id)?.name ?? "");
 }
 
 // --- Pinned playlists ------------------------------------------------------
@@ -212,6 +207,79 @@ export function stepPinned(pinned: NodeView[], from: number | null, step: number
   if (step === 0) return at >= 0 ? pinned[at] : null;
   const start = at >= 0 ? at : step > 0 ? -1 : count;
   return pinned[(((start + step) % count) + count) % count];
+}
+
+// --- Playlists that play -----------------------------------------------------
+
+/** A deck that plays a track it got from a playlist. */
+export type Playing = { deck: number; trackId: number } & LoadedFrom;
+
+/** The decks that play from each playlist, by its id. */
+export function playingDecks(playing: Playing[]): Map<number, number[]> {
+  const out = new Map<number, number[]>();
+  for (const { playlistId, deck } of playing) out.set(playlistId, [...(out.get(playlistId) ?? []), deck]);
+  return out;
+}
+
+/**
+ * The place right after the playing track in a playlist, as an index in
+ * `rows`. With both decks playing from it, that is after the later one, so
+ * nothing lands between two tracks that are being mixed. `null` when the
+ * playlist holds none of them any more.
+ */
+export function afterPlaying(rows: Row[], playing: Playing[], playlistId: number): number | null {
+  const places = playing
+    .filter((item) => item.playlistId === playlistId)
+    .map((item) => {
+      const entry = rows.findIndex((row) => row.entryId === item.entryId);
+      // Taken out and put back, it has a new entry.
+      return entry >= 0 ? entry : rows.findIndex((row) => row.id === item.trackId);
+    });
+  const last = Math.max(-1, ...places);
+  return last < 0 ? null : last + 1;
+}
+
+// --- Adding to a playlist ----------------------------------------------------
+
+/** Where tracks go in the playlist they are added to. */
+export type AddPlace = "start" | "playing" | "end";
+
+export type AddChoice = { node: NodeView; label: string };
+
+/**
+ * The playlists the menu offers at once: first the ones that play, then the
+ * pinned ones. A smart playlist takes no tracks. The label is the name, with
+ * its folders when another one here has the same name.
+ */
+export function addChoices(nodes: NodeView[], playing: Playing[]): { playing: AddChoice[]; pinned: AddChoice[] } {
+  const decks = playingDecks(playing);
+  const plays = nodes.filter((node) => node.kind === "playlist" && decks.has(node.id));
+  const pinned = pinnedNodes(nodes).filter((node) => node.kind === "playlist" && !decks.has(node.id));
+  const offered = [...plays, ...pinned];
+  const choice = (node: NodeView): AddChoice => {
+    const twice = offered.some((other) => other !== node && other.name === node.name);
+    return { node, label: twice ? [...folderNames(nodes, node), node.name].join(" / ") : node.name };
+  };
+  return { playing: plays.map(choice), pinned: pinned.map(choice) };
+}
+
+/** Lower case, without accents. */
+function folded(text: string): string {
+  return text.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
+}
+
+/**
+ * The playlists with every word of `text` in their name or folders, in the
+ * order of the tree. Those with all of it in the name come first.
+ */
+export function findPlaylists(nodes: NodeView[], text: string): { node: NodeView; folders: string }[] {
+  const words = folded(text).split(/\s+/).filter(Boolean);
+  const all = visibleTree(nodes, new Set(nodes.map((node) => node.id)), "")
+    .filter(({ node }) => node.kind === "playlist")
+    .map(({ node }) => ({ node, folders: folderNames(nodes, node).join(" / ") }));
+  const holds = (where: string) => words.every((word) => folded(where).includes(word));
+  const named = all.filter(({ node }) => holds(node.name));
+  return [...named, ...all.filter((item) => !named.includes(item) && holds(`${item.folders} ${item.node.name}`))];
 }
 
 // --- Columns and sorting --------------------------------------------------

@@ -255,12 +255,17 @@ export type AnalysisLive = {
   held?: boolean;
 };
 
+/** The playlist a track was loaded from. A smart playlist has no entries. */
+export type LoadedFrom = { playlistId: number; entryId: number | null };
+
 export type LiveMessage = {
   revision: number;
   /** When the decks were where the message says, and when it left, in milliseconds on the host's clock. */
   at?: number;
   sent?: number;
   decks: DeckLive[];
+  /** Per deck, the playlist its track was loaded from. Null when it came from elsewhere. */
+  from?: (LoadedFrom | null)[];
   /** Bumped by every catalogue change: an edit, a finished analysis, a play. */
   catalogue?: number;
   /** Null before the first run. */
@@ -318,11 +323,11 @@ export type LoadResult = {
 /** The load lock is on and the deck plays. */
 export class DeckPlaying extends Error {}
 
-export async function loadDeck(deck: number, trackId: number): Promise<LoadResult> {
+export async function loadDeck(deck: number, trackId: number, from: LoadedFrom | null): Promise<LoadResult> {
   const response = await fetch(`${host}/api/decks/${deck}/load`, {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ trackId }),
+    body: JSON.stringify({ trackId, from }),
   });
   if (response.status === 423) throw new DeckPlaying();
   if (!response.ok) {

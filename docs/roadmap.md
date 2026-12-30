@@ -249,6 +249,9 @@ The deck holds the memory cues. A saved loop stays stored, and loading does not 
 - [x] Loading the cursor's row moves the cursor to the next track that is not played, missing, or on a deck, so LOAD can be pressed again for the next one. It replaces the green "next in the set" mark
 - [x] Undo for list and tree edits, columns to choose and resize, and export to M3U
 - [x] Pinned playlists: a right-click pins or unpins a playlist, and the pinned ones sit in a flat list above the tree in the order they were pinned, and a drag reorders them. A press of the browse knob switches it between the open list's tracks and the pinned playlists, and a turn on the pinned side opens the next one, going round at either end
+- [x] A playlist that a deck plays from has a play mark in the tree and the pinned list. The screen names the playlist when it loads a track, and the host gives it back on the feed, because a track can be in many
+- [x] Add to playlist offers the playlists that play, then the pinned ones, and Other… searches the rest. Tracks go to the start, to the end, or after the playing track. With both decks playing from one playlist, that is after the later one
+- [x] Prepare: a right-click mounts a playlist at the right of the open list. Tracks dropped on it are copied and never leave the list they come from, and a drag inside it changes its order
 - [x] Search ignores accents and marks and takes its words in any order: `celine` finds `Céline`, `ac dc` and `acdc` find `AC/DC`. The folded words sit in their own table, kept by triggers
 - [x] A search with a playlist or the history open also shows the collection's other matches below it, under their own heading, the first 200. The cursor and the browse knob go on into them, and a drag puts one into the open playlist
 - [x] The screen's reads use their own connection to the catalogue, in write-ahead mode, so a long search never makes a LOAD wait

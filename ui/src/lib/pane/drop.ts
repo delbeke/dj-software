@@ -14,7 +14,7 @@ import {
   removeEntries,
 } from "./client";
 import type { DragHandlers, DragPayload, DropTarget } from "./drag.svelte";
-import { descendantsOf, moveKeys, sameSource, type NodeView } from "./model";
+import { descendantsOf, moveKeys, sameSource, type NodeView, type Row } from "./model";
 import { EVERYTHING, plural, type Pane } from "./pane.svelte";
 import { addTo, placed, putBack, startImport } from "./trackActions";
 
@@ -58,6 +58,10 @@ function resolveRows(
     const index = Number(deck.dataset.deck);
     return { kind: "deck", deck: index, refused: pane.host.refuses(index) };
   }
+  if (element?.closest("[data-drop='prepared']")) {
+    const { prepared } = pane;
+    return prepared.takes ? { kind: "prepared", index: indexAt(element, y, prepared.rows.length) } : null;
+  }
   const from = payload.source;
   const over = nodeFrom(pane, element);
   if (over) {
@@ -70,44 +74,74 @@ function resolveRows(
   // A row found in the collection below the list goes into the list: where it
   // is dropped while the list is in its own order, else at the end.
   if (from.kind === "collection" && pane.split && pane.canMove) {
-    const end = { kind: "list" as const, index: pane.shown.length };
-    if (!pane.canReorder) return end;
-    const line = element.closest<HTMLElement>("[data-row-index]");
-    if (!line || line.dataset.also != null) return end;
-    const box = line.getBoundingClientRect();
-    const index = Number(line.dataset.rowIndex);
-    return { kind: "list", index: y > box.top + box.height / 2 ? index + 1 : index };
+    const end = pane.shown.length;
+    return { kind: "list", index: pane.canReorder ? indexAt(element, y, end) : end };
   }
   if (!pane.canReorder) return null;
   if (from.kind !== "node" || !sameSource(from, pane.source)) return null;
+  return { kind: "list", index: indexAt(element, y, pane.shown.length) };
+}
+
+/** The place between two rows of a list, or `end` below them. */
+function indexAt(element: Element, y: number, end: number): number {
   const line = element.closest<HTMLElement>("[data-row-index]");
-  if (!line || line.dataset.also != null) return { kind: "list", index: pane.shown.length };
+  if (!line || line.dataset.also != null) return end;
   const box = line.getBoundingClientRect();
   const index = Number(line.dataset.rowIndex);
-  return { kind: "list", index: y > box.top + box.height / 2 ? index + 1 : index };
+  return y > box.top + box.height / 2 ? index + 1 : index;
+}
+
+/** Nothing leaves another playlist for the one being prepared, wherever its line is. */
+function copies(pane: Pane, payload: RowsPayload, target: DropTarget, copy: boolean): boolean {
+  if (target.kind === "prepared") return copy || !payload.mounted;
+  if (target.kind === "node") return copy || target.id === pane.prepared.id;
+  return copy;
+}
+
+/** What letting go now would do, for the label at the pointer. */
+export function dropVerb(pane: Pane, payload: DragPayload, target: DropTarget, copy: boolean): string {
+  if (target.kind === "deck") return target.refused ? `Deck ${target.deck + 1} is playing` : `Load on deck ${target.deck + 1}`;
+  if (payload.kind === "pin") return "Move";
+  if (payload.kind === "node") return copy ? "Copy" : "Move";
+  if (payload.source.kind !== "node") return "Add";
+  if (target.kind === "node" && !payload.canMove) return "Add";
+  return copies(pane, payload, target, copy) ? "Copy" : "Move";
 }
 
 async function dropRows(pane: Pane, payload: RowsPayload, target: DropTarget, copy: boolean) {
   if (target.kind === "deck") {
-    pane.load(target.deck, payload.rows[0]);
+    pane.load(target.deck, payload.rows[0], payload.source);
   } else if (target.kind === "node") {
     const to = pane.nodes.find((node) => node.id === target.id);
     if (!to) return;
     const from = payload.source;
-    if (from.kind === "node" && payload.canMove) await moveBetween(pane, payload, from.id, to, copy);
+    if (from.kind === "node" && payload.canMove) await moveBetween(pane, payload, from.id, to, copies(pane, payload, target, copy));
     else await addTo(pane, to, payload.rows);
-  } else if (target.kind === "list" && payload.source.kind === "collection") {
-    await insertFound(pane, payload.rows, target.index);
   } else if (target.kind === "list") {
-    await reorder(pane, payload, target.index, copy);
+    const list = { playlist: pane.openPlaylist, shown: pane.shown };
+    if (payload.source.kind === "collection") {
+      await insertAt(pane, list, payload.rows, target.index);
+    } else {
+      const added = await reorder(pane, list, payload.rows, target.index, copy);
+      if (added.length) pane.selected = new Set(added.map((id) => `e${id}`));
+    }
+  } else if (target.kind === "prepared") {
+    const { prepared } = pane;
+    const list = { playlist: prepared.node, shown: prepared.rows };
+    const added = payload.mounted
+      ? await reorder(pane, list, payload.rows, target.index, copy)
+      : await insertAt(pane, list, payload.rows, target.index);
+    await prepared.reveal(added);
   }
 }
 
-/** Put tracks found in the collection into the open playlist before `index`. */
-async function insertFound(pane: Pane, rows: RowsPayload["rows"], index: number) {
-  const playlist = pane.openPlaylist;
-  if (!playlist || playlist.locked) return;
-  const { shown } = pane;
+/** A playlist and its rows as they are drawn. */
+type DropList = { playlist: NodeView | null; shown: Row[] };
+
+/** Put tracks from elsewhere into a playlist before `index`. Returns the new entries. */
+async function insertAt(pane: Pane, { playlist, shown }: DropList, rows: Row[], index: number): Promise<number[]> {
+  if (!playlist || playlist.locked) return [];
+  let entries: number[] = [];
   const at = index < shown.length ? (shown[index].position ?? index) : null;
   await pane.act(async () => {
     const added = await insertEntries(
@@ -115,10 +149,12 @@ async function insertFound(pane: Pane, rows: RowsPayload["rows"], index: number)
       rows.map((row) => row.id),
       at ?? undefined,
     );
+    entries = added.entryIds;
     pane.did(`Added ${plural(rows.length, "track")} to ${playlist.name}`, () =>
       removeEntries(playlist.id, added.entryIds),
     );
   });
+  return entries;
 }
 
 async function moveBetween(pane: Pane, payload: RowsPayload, from: number, to: NodeView, copy: boolean) {
@@ -142,11 +178,17 @@ async function moveBetween(pane: Pane, payload: RowsPayload, from: number, to: N
   });
 }
 
-async function reorder(pane: Pane, payload: RowsPayload, index: number, copy: boolean) {
-  const playlist = pane.openPlaylist;
-  if (!playlist) return;
-  const { shown } = pane;
-  const entries = payload.rows.map((row) => row.entryId).filter((id): id is number => id != null);
+/** Move rows within their playlist, or copy them there. Returns the entries a copy made. */
+async function reorder(
+  pane: Pane,
+  { playlist, shown }: DropList,
+  rows: Row[],
+  index: number,
+  copy: boolean,
+): Promise<number[]> {
+  if (!playlist) return [];
+  let made: number[] = [];
+  const entries = rows.map((row) => row.entryId).filter((id): id is number => id != null);
   const at = index < shown.length ? (shown[index].position ?? index) : (shown.at(-1)?.position ?? -1) + 1;
   await pane.act(async () => {
     const full = await readRows({ kind: "node", id: playlist.id }, EVERYTHING);
@@ -154,11 +196,12 @@ async function reorder(pane: Pane, payload: RowsPayload, index: number, copy: bo
     const moved = await moveEntries(playlist.id, entries, playlist.id, at, copy);
     if (copy) {
       pane.did(`Copied ${plural(entries.length, "track")}`, () => removeEntries(playlist.id, moved.entryIds));
-      pane.selected = new Set(moved.entryIds.map((id) => `e${id}`));
+      made = moved.entryIds;
     } else {
       pane.did(`Moved ${plural(entries.length, "track")}`, () => orderEntries(playlist.id, before));
     }
   });
+  return made;
 }
 
 // --- Tree nodes -------------------------------------------------------------
@@ -234,6 +277,7 @@ async function dropPin(pane: Pane, node: NodeView, index: number) {
 export function droppedFiles(pane: Pane, paths: string[], element: Element | null) {
   const over = nodeFrom(pane, element);
   if (over && over.node.kind === "playlist" && !over.node.locked) startImport(pane, paths, over.node);
+  else if (element?.closest("[data-drop='prepared']")) startImport(pane, paths, pane.prepared.node);
   else if (element?.closest("[data-drop='list']")) startImport(pane, paths, pane.openPlaylist);
   else startImport(pane, paths, null);
 }
@@ -241,6 +285,7 @@ export function droppedFiles(pane: Pane, paths: string[], element: Element | nul
 export function hoverFiles(pane: Pane, element: Element | null) {
   const over = nodeFrom(pane, element);
   if (over && over.node.kind === "playlist" && !over.node.locked) pane.fileTarget = over.node.id;
+  else if (element?.closest("[data-drop='prepared']") && pane.prepared.takes) pane.fileTarget = pane.prepared.id;
   else if (element?.closest("[data-tree-kind='collection']")) pane.fileTarget = "collection";
   else pane.fileTarget = null;
 }

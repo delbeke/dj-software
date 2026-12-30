@@ -10,14 +10,15 @@ import {
   insertEntries,
   orderEntries,
   removeEntries,
+  readRows,
   removePlays,
   setPlayed,
   type ImportResult,
   type TrackChange,
 } from "./client";
-import { sourceKey, type NodeView, type Row } from "./model";
+import { afterPlaying, sourceKey, type AddPlace, type NodeView, type Row } from "./model";
 import { freeName } from "./nodeActions";
-import { plural, type Pane } from "./pane.svelte";
+import { EVERYTHING, plural, type Pane } from "./pane.svelte";
 import type { StickRun } from "./sticks";
 
 function uniqueTracks(list: Row[]): number[] {
@@ -39,8 +40,7 @@ export async function putBack(playlistId: number, entries: Placed[]) {
   for (const item of entries) await insertEntries(playlistId, [item.track], item.position);
 }
 
-export async function removeFromPlaylist(pane: Pane, list: Row[]) {
-  const playlist = pane.openPlaylist;
+export async function removeFromPlaylist(pane: Pane, list: Row[], playlist = pane.openPlaylist) {
   if (!playlist || playlist.locked) return;
   const entries = placed(list);
   if (!entries.length) return;
@@ -121,11 +121,23 @@ export async function saveTracks(pane: Pane, list: Row[], change: TrackChange) {
   await pane.refresh();
 }
 
-export async function addTo(pane: Pane, playlist: NodeView, list: Row[]) {
+/** The index a place means now. Nothing is the end. */
+async function indexOf(pane: Pane, playlist: NodeView, place: AddPlace): Promise<number | undefined> {
+  if (place === "end") return undefined;
+  if (place === "start") return 0;
+  const rows = await readRows({ kind: "node", id: playlist.id }, EVERYTHING);
+  const at = afterPlaying(rows, pane.host.playing(), playlist.id);
+  if (at == null) throw new Error(`Nothing plays from ${playlist.name} any more, so nothing was added.`);
+  return at;
+}
+
+const PLACED: Record<AddPlace, string> = { start: " at the start", playing: " after the playing track", end: "" };
+
+export async function addTo(pane: Pane, playlist: NodeView, list: Row[], place: AddPlace = "end") {
   const tracks = list.map((row) => row.id);
   await pane.act(async () => {
-    const added = await insertEntries(playlist.id, tracks);
-    pane.did(`Added ${plural(tracks.length, "track")} to ${playlist.name}`, () =>
+    const added = await insertEntries(playlist.id, tracks, await indexOf(pane, playlist, place));
+    pane.did(`Added ${plural(tracks.length, "track")} to ${playlist.name}${PLACED[place]}`, () =>
       removeEntries(playlist.id, added.entryIds),
     );
   });

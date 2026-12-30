@@ -5,7 +5,7 @@ import { drag } from "./drag.svelte";
 import { remove } from "./nodeActions";
 import type { Pane } from "./pane.svelte";
 import { removeFromHistory, removeFromPlaylist } from "./trackActions";
-import { openTrackMenu } from "./trackMenu";
+import { openPreparedMenu, openTrackMenu } from "./trackMenu";
 import type { TreeTarget } from "./Tree.svelte";
 
 export function treeKey(pane: Pane, key: "delete" | "rename" | "focus-list", target: TreeTarget) {
@@ -29,14 +29,37 @@ export function tableKey(pane: Pane, event: KeyboardEvent) {
   } else if (event.key === "ArrowLeft" && !ctrl) {
     document.querySelector<HTMLElement>(".tree")?.focus();
   } else if (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) {
-    const line = document.querySelector(".trow.cursor") ?? document.querySelector(".table-scroll");
-    const box = line?.getBoundingClientRect();
-    if (box) {
-      const at = new MouseEvent("contextmenu", { clientX: box.left + 40, clientY: box.bottom });
-      void openTrackMenu(pane, at, pane.cursorRow());
-    }
+    void openTrackMenu(pane, underCursor(event), pane.cursorRow());
   } else return;
   event.preventDefault();
+}
+
+/** Where a menu opened by a key belongs: under the cursor's row of that table. */
+function underCursor(event: KeyboardEvent): MouseEvent {
+  const table = event.currentTarget as Element;
+  const box = (table.querySelector(".trow.cursor") ?? table).getBoundingClientRect();
+  return new MouseEvent("contextmenu", { clientX: box.left + 40, clientY: box.bottom });
+}
+
+/** The keys of the playlist mounted at the right. What it does not take goes on to the window. */
+export function preparedKey(pane: Pane, event: KeyboardEvent) {
+  const { prepared } = pane;
+  const list = prepared.selection();
+  const ctrl = event.ctrlKey || event.metaKey;
+  const row = prepared.cursorRow();
+  if (event.key === "Delete" || event.key === "Backspace") {
+    void removeFromPlaylist(pane, list, prepared.node);
+  } else if ((ctrl && event.key.toLowerCase() === "e") || event.key === "F2") {
+    if (list.length) pane.trackDialog = list;
+  } else if (event.key === "ArrowLeft" && !ctrl) {
+    pane.table?.focus();
+  } else if (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) {
+    void openPreparedMenu(pane, underCursor(event), row);
+  } else if ((event.key === "1" || event.key === "2") && row) {
+    pane.load(event.key === "1" ? 0 : 1, row, prepared.source);
+  } else return;
+  event.preventDefault();
+  event.stopPropagation();
 }
 
 function typing(target: EventTarget | null): boolean {
@@ -51,7 +74,7 @@ function typing(target: EventTarget | null): boolean {
 const SEARCH_STEPS: Record<string, number> = { ArrowDown: 1, ArrowUp: -1, PageDown: 10, PageUp: -10 };
 
 export function windowKey(pane: Pane, event: KeyboardEvent) {
-  if (pane.trackDialog || pane.nodeDialog || pane.importDialog || pane.stickDialog || pane.stickExport || pane.confirm || pane.menu || drag.active) return;
+  if (pane.trackDialog || pane.addDialog || pane.nodeDialog || pane.importDialog || pane.stickDialog || pane.stickExport || pane.confirm || pane.menu || drag.active) return;
   const ctrl = event.ctrlKey || event.metaKey;
   const inSearch = event.target === pane.listSearch;
   if (ctrl && !event.shiftKey && event.key.toLowerCase() === "z" && !typing(event.target)) {

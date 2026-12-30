@@ -1,10 +1,13 @@
 import {
+  addChoices,
+  afterPlaying,
   alsoFound,
   alsoLimit,
   analyseChoices,
   analysisLine,
   camelotOrder,
   draggedRows,
+  findPlaylists,
   folderHolds,
   moveKeys,
   nextSort,
@@ -185,5 +188,37 @@ const dragList = [row(1), row(2), row(3)];
 const dragIds = (from: Row, ...keys: string[]) => draggedRows(dragList, from, new Set(keys)).map((item) => item.id);
 same(dragIds(dragList[0], "t2"), [1], "a row outside the selection goes alone");
 same(dragIds(dragList[2], "t1", "t3"), [1, 3], "a selected row takes the selection");
+
+const plays = (deck: number, trackId: number, playlistId: number, entryId: number | null) => ({ deck, trackId, playlistId, entryId });
+const listed = [row(1, { entryId: 11 }), row(2, { entryId: 12 }), row(1, { entryId: 13 }), row(3, { entryId: 14 })];
+same(afterPlaying(listed, [plays(0, 1, 5, 13)], 5), 3, "the entry that was loaded, not the first of that track");
+same(afterPlaying(listed, [plays(0, 1, 5, 13), plays(1, 1, 5, 11)], 5), 3, "both decks: after the later one");
+same(afterPlaying(listed, [plays(0, 2, 5, 99)], 5), 2, "an entry that was put back is found by its track");
+same(afterPlaying(listed, [plays(0, 9, 5, 99)], 5), null, "taken out of the playlist");
+same(afterPlaying(listed, [plays(0, 1, 6, 11)], 5), null, "another playlist plays");
+
+const many: NodeView[] = [
+  node(1, null, "Weddings", "folder"),
+  { ...node(2, 1, "Dinner"), pinned: 1 },
+  { ...node(3, 1, "Dance"), pinned: 0 },
+  node(4, null, "Été à la plage"),
+  { ...node(5, null, "Unplayed", "smart"), pinned: 2 },
+  { ...node(6, null, "Dance"), pinned: 3 },
+  node(7, null, "Dance weddings"),
+];
+const labels = (...playing: Parameters<typeof addChoices>[1]) => {
+  const choices = addChoices(many, playing);
+  return [choices.playing.map((item) => item.label), choices.pinned.map((item) => item.label)];
+};
+same(labels(), [[], ["Weddings / Dance", "Dinner", "Dance"]], "pinned in their order, without the smart one");
+same(labels(plays(0, 1, 2, 1), plays(1, 1, 4, 1)), [["Dinner", "Été à la plage"], ["Weddings / Dance", "Dance"]], "a playlist that plays is not repeated");
+same(labels(plays(0, 1, 2, 1), plays(1, 2, 2, 2))[0], ["Dinner"], "both decks from one playlist");
+same(labels(plays(0, 1, 5, null))[0], [], "a smart playlist takes no tracks");
+
+const hits = (text: string) => findPlaylists(many, text).map((item) => item.node.id);
+same(hits(""), [2, 3, 4, 6, 7], "every playlist, no folder and no smart one");
+same(hits("ete plage"), [4], "without accents, any word");
+same(hits("wedd dan"), [7, 3], "the name first, then the folder");
+same(hits("nothing"), []);
 
 console.log("model ok");

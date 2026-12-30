@@ -10,6 +10,8 @@
         checked?: boolean;
         swatch?: string | null;
         indent?: number;
+        /** A playlist that plays. */
+        plays?: boolean;
         action?: () => void;
         items?: MenuItem[];
       };
@@ -18,6 +20,7 @@
 <script lang="ts">
   import { onMount, tick } from "svelte";
   import Self from "./ContextMenu.svelte";
+  import PlayMark from "./PlayMark.svelte";
 
   let {
     items,
@@ -171,9 +174,9 @@
         <span class="mark">
           {#if item.swatch !== undefined}
             <span class="swatch" style:background={item.swatch ?? "transparent"} class:none={item.swatch == null}></span>
-          {:else if item.checked}✓{/if}
+          {:else if item.plays}<PlayMark />{:else if item.checked}✓{/if}
         </span>
-        <span class="label">{item.label}</span>
+        <span class="label" title={item.label.length > 40 ? item.label : undefined}>{item.label}</span>
         {#if item.items}
           <span class="hint">›</span>
         {:else if item.hint}

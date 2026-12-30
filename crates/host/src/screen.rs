@@ -30,7 +30,7 @@ use crate::sticks::Sticks;
 use crate::booth::{Output as DeckOutput, Prepared, Stage};
 use crate::handover::LoadTicket;
 use crate::config::{config_path, Config};
-use crate::desk::{Desk, OnDeck};
+use crate::desk::{Desk, LoadedFrom, OnDeck};
 use crate::gain::noise_level;
 use crate::snapshot::DeckCues;
 use crate::library::{database_path, engine_grid, memory_frames, pad_of};
@@ -482,6 +482,10 @@ fn publish_loop(
                 "analysis".into(),
                 serde_json::to_value(analysis.progress()).unwrap_or_default(),
             );
+            object.insert(
+                "from".into(),
+                serde_json::to_value(desk.sources()).unwrap_or_default(),
+            );
         }
         let body = live.to_string();
         if let Ok(mut clients) = clients.lock() {
@@ -500,6 +504,7 @@ fn publish_loop(
 #[serde(rename_all = "camelCase")]
 struct LoadRequest {
     track_id: i64,
+    from: Option<LoadedFrom>,
 }
 
 /// A playlist edit does not need the decks. Loading a track still does.
@@ -644,6 +649,7 @@ fn load_deck(library: &Mutex<Library>, gate: &Gate, request: &str, body: &[u8]) 
             if let Ok(mut loaded) = gate.desk.loaded.lock() {
                 loaded[deck] = Some(OnDeck {
                     track: asked.track_id,
+                    from: asked.from,
                     path,
                     auto_cue,
                 });
@@ -1756,6 +1762,7 @@ mod tests {
             let loaded = Mutex::new([
                 Some(OnDeck {
                     track: id,
+                    from: None,
                     path: file.clone(),
                     auto_cue: Some(12.0),
                 }),
@@ -2540,6 +2547,15 @@ mod tests {
         }
         assert!(saw_track, "the feed did not name the loaded track");
 
+        // The playlist it came from is on the feed as soon as the load is answered.
+        let named = Instant::now() + Duration::from_secs(2);
+        let mut saw_playlist = false;
+        while !saw_playlist && Instant::now() < named {
+            let frame = String::from_utf8(read_frame(&mut live)).unwrap();
+            saw_playlist = frame.contains(r#""from":[{"entryId":9,"playlistId":5},null]"#);
+        }
+        assert!(saw_playlist, "the feed did not name the playlist");
+
         // The screen answers on the same socket.
         let edits = [
             format!(r#"{{"do":"grid","deck":0,"trackId":{id},"grid":{{"bpm":121.5,"origin":480}}}}"#),
@@ -2698,7 +2714,7 @@ mod tests {
     }
 
     fn post(address: SocketAddr, id: i64, origin: &str) -> String {
-        let body = format!(r#"{{"trackId":{id}}}"#);
+        let body = format!(r#"{{"trackId":{id},"from":{{"playlistId":5,"entryId":9}}}}"#);
         let mut stream = TcpStream::connect(address).unwrap();
         stream
             .set_read_timeout(Some(Duration::from_secs(3)))

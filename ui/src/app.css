@@ -768,6 +768,28 @@ button.status-box.open,
   flex: 0 0 5.5rem;
 }
 
+/* Beside a prepared playlist the open list can get narrow. Then the key and the
+   tempo go under the search, so a filter is never out of sight. */
+.list-pane {
+  grid-template-columns: minmax(0, 1fr);
+  container-type: inline-size;
+}
+
+@container (max-width: 520px) {
+  .list-pane:not(.prepared) header {
+    flex-wrap: wrap;
+  }
+
+  .library .list-pane header .pane-search {
+    flex-basis: 60%;
+  }
+
+  .library .list-pane header input.key,
+  .library .list-pane header input.tempo {
+    flex: 1 1 30%;
+  }
+}
+
 .dot {
   display: inline-block;
   flex: 0 0 auto;
@@ -918,6 +940,14 @@ button.status-box.open,
   text-overflow: ellipsis;
 }
 
+/* A playlist that a deck plays from. A state would be a box; this only says where the music comes from. */
+.play-mark {
+  width: 10px;
+  height: 10px;
+  fill: var(--idle-text);
+  vertical-align: -1px;
+}
+
 .tree .name mark {
   background: #5b4a1a;
   color: inherit;
@@ -993,6 +1023,10 @@ button.status-box.open,
 
 .head.sorted {
   color: #e7e8ec;
+}
+
+.head.fixed {
+  cursor: default;
 }
 
 .head .arrow {
@@ -1241,6 +1275,47 @@ button.status-box.open,
   border-radius: 4px;
   background: #1c2433;
   padding: 1px 8px;
+}
+
+/* The playlist being prepared, at the right */
+
+.prepared header {
+  justify-content: space-between;
+}
+
+.prepared .list-title {
+  max-width: none;
+  /* The height of the search fields beside it, so the lines under both are level. */
+  line-height: 27px;
+}
+
+.prepared .close {
+  flex: 0 0 auto;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--text-quiet);
+}
+
+.prepared .close:hover {
+  background: var(--key-hover);
+  color: var(--text);
+}
+
+/* A layer of its own: an outline on the panel lies under the table and its head. */
+.prepared {
+  position: relative;
+}
+
+.prepared.target::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  border: 2px solid #5b8def;
+  pointer-events: none;
 }
 
 /* Drag, menus and dialogs */
@@ -1513,6 +1588,116 @@ body.dragging * {
 
 .fields label.check span {
   color: inherit;
+}
+
+.found,
+.places {
+  font-size: 13px;
+}
+
+.found {
+  height: 286px;
+  overflow: auto;
+  border: 1px solid #2f333c;
+  border-radius: 4px;
+  background: #0e0f12;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.found .choice {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  padding: 0 8px;
+  white-space: nowrap;
+  cursor: default;
+}
+
+.found .choice:hover {
+  background: #181b22;
+}
+
+.found .choice[aria-selected="true"] {
+  background: #24406b;
+}
+
+.found .choice[aria-disabled="true"] {
+  color: #5c616b;
+}
+
+.found .mark {
+  flex: 0 0 12px;
+}
+
+.found .name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.found .folders {
+  flex: 1 1 0;
+  min-width: 60px;
+  overflow: hidden;
+  color: #8b909a;
+  font-size: 12px;
+  text-align: right;
+  text-overflow: ellipsis;
+}
+
+.places {
+  display: grid;
+  gap: 4px;
+  /* Clear of Cancel and Add, which are another kind of button. */
+  margin-bottom: 12px;
+}
+
+.places .row {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 2px;
+}
+
+/* A row of keys, of which one is on. The radio button itself is not drawn, but
+   it still takes the focus and the arrow keys. */
+.places label {
+  position: relative;
+  display: grid;
+  place-items: center;
+  height: 32px;
+  background: var(--key);
+  white-space: nowrap;
+  cursor: pointer;
+  user-select: none;
+}
+
+.places label:hover {
+  background: var(--key-hover);
+}
+
+.places label.on {
+  background: var(--key-on);
+  box-shadow: inset 0 -3px 0 var(--text);
+}
+
+.places label.off {
+  background: none;
+  color: var(--key-off-text);
+  cursor: default;
+}
+
+.places label:has(:focus-visible) {
+  outline: 2px solid var(--text);
+  outline-offset: -2px;
+}
+
+.places input {
+  position: absolute;
+  inset: 0;
+  margin: 0;
+  opacity: 0;
+  cursor: inherit;
 }
 
 .swatches {

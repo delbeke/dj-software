@@ -1,13 +1,13 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { type AnalysisLive, DeckPlaying, HOST_DOWN, loadDeck, loadTrack, readTrackView, watchDecks, type Control, type DeckLive, type DeskState, type LiveMessage, type LoadedTrack } from "./lib/api";
+  import { type AnalysisLive, DeckPlaying, HOST_DOWN, loadDeck, loadTrack, readTrackView, watchDecks, type Control, type DeckLive, type DeskState, type LiveMessage, type LoadedFrom, type LoadedTrack } from "./lib/api";
   import { Timeline } from "./lib/align";
   import Deck from "./lib/Deck.svelte";
   import EffectList from "./lib/EffectList.svelte";
   import Joint from "./lib/Joint.svelte";
   import { deckItems } from "./lib/deckMenu";
   import ContextMenu, { type MenuItem } from "./lib/pane/ContextMenu.svelte";
-  import type { Row } from "./lib/pane/model";
+  import type { Playing, Row } from "./lib/pane/model";
   import LibraryPane from "./lib/pane/LibraryPane.svelte";
   import { HostClock } from "./lib/motion";
   import { askBeforeClosing, inWindow } from "./lib/pane/native";
@@ -29,6 +29,8 @@
   const shown: (number | null)[] = [null, null];
   /** `at` is when the deck was at its position, on this page's clock. */
   let live = $state.raw<(DeckLive & { at: number })[]>([blank(), blank()]);
+  /** The playlist each deck's track was loaded from. */
+  let from = $state.raw<(LoadedFrom | null)[]>([]);
   const clock = new HostClock();
   let pane = $state<ReturnType<typeof LibraryPane> | null>(null);
   // The controller's browse, press, and load counts as last seen. They are
@@ -112,6 +114,16 @@
   }
 
   const onDecks = $derived(live.map((item) => item.trackId));
+  // Through text, so the library only hears of a change and not of every message.
+  const playingText = $derived(
+    JSON.stringify(
+      live.flatMap((item, deck): Playing[] => {
+        const source = from[deck];
+        return item.playing && item.trackId != null && source ? [{ deck, trackId: item.trackId, ...source }] : [];
+      }),
+    ),
+  );
+  const playing = $derived(JSON.parse(playingText) as Playing[]);
 
   function running(index: number): Running | null {
     const view = decks[index]?.view;
@@ -159,10 +171,10 @@
     if (notice === UNREAD) notice = "";
   }
 
-  async function assign(deck: number, row: Row) {
+  async function assign(deck: number, row: Row, source: LoadedFrom | null) {
     shown[deck] = row.id;
     try {
-      const result = await loadDeck(deck, row.id);
+      const result = await loadDeck(deck, row.id, source);
       revision = Math.max(revision, result.revision);
       if (shown[deck] !== row.id) return;
       notice = "";
@@ -228,6 +240,7 @@
         const next = message.decks.slice(0, 2).map((deck) => ({ ...deck, at }));
         while (next.length < 2) next.push(blank());
         live = next;
+        from = message.from ?? [];
         desk = { tempoRange: message.tempoRange, quantize: message.quantize, master: message.master, sync: message.sync, colorFx: message.colorFx, fx: message.fx, crossfader: message.crossfader, loadLock: message.loadLock, autoGain: message.autoGain, limitDb: message.limitDb, late: message.late, load: message.load };
         strip.settle(now);
       },
@@ -266,10 +279,11 @@
   <LibraryPane
     bind:this={pane}
     {onDecks}
+    {playing}
     {catalogue}
     {analysis}
     refuses={(deck) => (desk.loadLock ?? false) && live[deck].playing}
-    onload={(deck, row) => void assign(deck, row)}
+    onload={(deck, row, source) => void assign(deck, row, source)}
     onconnection={(up) => (hostDown = !up)}
   />
   <EffectList knobs={desk.colorFx} />

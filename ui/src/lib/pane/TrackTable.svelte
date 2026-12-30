@@ -26,6 +26,7 @@
     onDecks,
     source,
     canMove,
+    mounted = false,
     status,
     handlers,
     onselect,
@@ -52,12 +53,15 @@
     onDecks: (number | null)[];
     source: Source;
     canMove: boolean;
+    /** This is the playlist at the right, not the open list. */
+    mounted?: boolean;
     status: string;
     handlers: DragHandlers;
     onselect: (keys: Set<string>, cursor: string | null) => void;
-    onsort: (column: ColumnId) => void;
+    /** Without it the list keeps its own order. */
+    onsort?: (column: ColumnId) => void;
     onresize: (column: ColumnId, width: number) => void;
-    onheadermenu: (event: MouseEvent) => void;
+    onheadermenu?: (event: MouseEvent) => void;
     oncontext: (event: MouseEvent, row: Row | null) => void;
     onload: (row: Row) => void;
     onrate: (row: Row, rating: number) => void;
@@ -119,7 +123,7 @@
     if (!split || index < rows.length) return index;
     return index + 1 + (rows.length === 0 ? 1 : 0);
   }
-  const dropIndex = $derived(drag.active && drag.target?.kind === "list" ? drag.target.index : null);
+  const dropIndex = $derived(drag.active && drag.target?.kind === (mounted ? "prepared" : "list") ? drag.target.index : null);
 
   function select(row: Row, event: MouseEvent | KeyboardEvent | PointerEvent) {
     const key = rowKey(row);
@@ -161,7 +165,7 @@
     const dragged = draggedRows(fromAlso ? also : rows, row, chosen);
     const payload = fromAlso
       ? { kind: "rows" as const, source: collection, rows: dragged, canMove: false }
-      : { kind: "rows" as const, source, rows: dragged, canMove };
+      : { kind: "rows" as const, source, rows: dragged, canMove, mounted };
     beginDrag(event, payload, handlers);
   }
 
@@ -264,10 +268,10 @@
   <div class="table-scroll" bind:this={scroller} bind:clientHeight={height} onscroll={() => (scrollTop = scroller?.scrollTop ?? 0)}
     tabindex="0"
     role="grid"
-    aria-label="Tracks"
+    aria-label={mounted ? "Tracks being prepared" : "Tracks"}
     aria-rowcount={all.length}
     aria-multiselectable="true"
-    data-drop="list"
+    data-drop={mounted ? undefined : "list"}
     onkeydown={onKey}
     oncontextmenu={(event) => {
       if (!(event.target instanceof Element) || !event.target.closest("[data-row-index]")) {
@@ -285,7 +289,7 @@
       oncontextmenu={(event) => {
         event.preventDefault();
         event.stopPropagation();
-        onheadermenu(event);
+        onheadermenu?.(event);
       }}
     >
       {#each shownColumns as column (column.id)}
@@ -294,11 +298,12 @@
           role="columnheader"
           class="head"
           class:numeric={column.numeric}
+          class:fixed={!onsort}
           class:sorted={sort?.column === column.id || (column.id === "order" && sort == null)}
           aria-sort={sort?.column === column.id ? (sort.descending ? "descending" : "ascending") : undefined}
           tabindex="-1"
-          title={column.id === "order" ? "Your order" : `Sort by ${column.label.toLowerCase()}`}
-          onclick={() => onsort(column.id)}
+          title={!onsort ? undefined : column.id === "order" ? "Your order" : `Sort by ${column.label.toLowerCase()}`}
+          onclick={() => onsort?.(column.id)}
         >
           <span>{column.label}</span>
           {#if sort?.column === column.id}<span class="arrow">{sort.descending ? "▼" : "▲"}</span>{/if}

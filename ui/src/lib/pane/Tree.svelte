@@ -9,6 +9,7 @@
 
 <script lang="ts">
   import { tick } from "svelte";
+  import PlayMark from "./PlayMark.svelte";
   import { beginDrag, drag, draggedJustNow, type DragHandlers } from "./drag.svelte";
   import {
     clock,
@@ -24,6 +25,7 @@
     nodes,
     pinned,
     knobOnPinned,
+    playing,
     sessions,
     source,
     expanded,
@@ -45,6 +47,8 @@
     pinned: NodeView[];
     /** The controller's browse knob steps through the pinned list. */
     knobOnPinned: boolean;
+    /** The decks that play from each playlist. */
+    playing: Map<number, number[]>;
     sessions: SessionView[];
     source: Source;
     expanded: Set<number>;
@@ -203,6 +207,17 @@
   }
 </script>
 
+<!-- What kind of node it is, or that a deck plays from it. -->
+{#snippet icon(node: NodeView, open: boolean)}
+  {#if playing.has(node.id)}
+    <span class="icon"><PlayMark decks={playing.get(node.id)} /></span>
+  {:else}
+    <span class="icon" class:smart={node.kind === "smart"}>
+      {node.kind === "folder" ? (open ? "▭" : "▬") : node.kind === "smart" ? "✦" : "≡"}
+    </span>
+  {/if}
+{/snippet}
+
 <div class="tree-pane">
   {#if pinned.length > 0}
     <div class="pinned" role="listbox" aria-label="Pinned playlists">
@@ -239,7 +254,7 @@
           }}
           onpointerdown={(event) => beginDrag(event, { kind: "pin", node }, handlers)}
         >
-          <span class="icon" class:smart={node.kind === "smart"}>{node.kind === "smart" ? "✦" : "≡"}</span>
+          {@render icon(node, false)}
           {#if node.colour}<span class="dot" style:background={node.colour}></span>{/if}
           <span class="name" title={node.notes || node.name}>{node.name}</span>
           {#if node.locked}<span class="lock" title="Locked">🔒︎</span>{/if}
@@ -343,9 +358,7 @@
           <span class="count">{line.session.plays}</span>
         {:else}
           {@const node = line.node}
-          <span class="icon" class:smart={node.kind === "smart"}>
-            {node.kind === "folder" ? (line.open ? "▭" : "▬") : node.kind === "smart" ? "✦" : "≡"}
-          </span>
+          {@render icon(node, line.open)}
           {#if node.colour}<span class="dot" style:background={node.colour}></span>{/if}
           {#if renaming === node.id}
             <input
