@@ -1,0 +1,259 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Autoplay bar</title>
+<!-- A design draft, not app code. Open it from disk: no server, no network. Rules: docs/style.md -->
+<style>
+:root{color-scheme:dark;--ground:#0e0f12;--wave:#12141a;--divider:#2a2d34;--text:#e7e8ec;--quiet:#8b909a;
+  --idle:#143540;--idle-t:#c3f1f0;--warn:#ff9d1c;--warn-t:#1c0f00;--none-t:#2d6270;
+  --key:#1c1f26;--key-hover:#2f333d;--key-on:#414651}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--ground);color:var(--text);font:15px/1.5 "Segoe UI",system-ui,sans-serif}
+button,select{font:inherit;color:inherit}
+:focus-visible{outline:2px solid #fff;outline-offset:-2px}
+.cut{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.caps{font:600 11px/1.15 Bahnschrift,"Arial Narrow",sans-serif;font-variation-settings:"wdth" 85;letter-spacing:.02em;text-transform:uppercase;white-space:nowrap}
+.num{height:var(--h,20px)}
+.num svg{display:block;height:100%}
+.num path{fill:none;stroke:currentColor;stroke-width:.72;stroke-linecap:square}
+
+/* ---------- the bar ---------- */
+.auto{display:grid;grid-template-columns:200px auto minmax(0,1fr) 260px auto;height:60px;background:var(--idle);color:var(--idle-t)}
+.tag{display:flex;flex-direction:column;justify-content:center;gap:3px;padding:0 8px 0 14px;background:var(--idle-t);color:var(--idle)}
+.tag b{font:600 21px/1 Bahnschrift,"Arial Narrow",sans-serif;font-variation-settings:"wdth" 85;letter-spacing:.02em;text-transform:uppercase}
+.tag span{font-size:13px;line-height:1.2}
+.keys{display:flex;gap:2px;padding:8px}
+.key{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;min-width:44px;padding:0 6px;border:0;background:var(--key);color:var(--text);cursor:pointer;
+  font:600 13px/1.1 Bahnschrift,"Arial Narrow",sans-serif;font-variation-settings:"wdth" 85;white-space:nowrap;user-select:none;touch-action:manipulation}
+.key.main{min-width:56px}
+.key svg{width:18px;height:18px;fill:currentColor}
+.key small{font-size:10.5px;letter-spacing:.02em;text-transform:uppercase;opacity:.75}
+.key:hover{background:var(--key-hover)}
+.key[aria-pressed=true]{background:var(--key-on);color:#fff;box-shadow:inset 0 -3px 0 var(--text)}
+.key[aria-pressed=true] small{opacity:1}
+.key:disabled{background:none;color:#5b7f88;cursor:default}
+.now{display:grid;grid-template-columns:auto minmax(0,1fr) auto;column-gap:12px;align-items:center;align-content:center;row-gap:7px;padding:0 12px 0 8px}
+.deckno{grid-row:1/3;width:42px;height:44px;padding:4px 6px 5px;background:#0b222a;display:flex;flex-direction:column;justify-content:space-between}
+.deckno .num,.next .num{--h:18px}
+.song{font-size:15px;line-height:1.2}
+.song span{font-size:13px;opacity:.72;margin-left:8px}
+.left{grid-row:1/3;grid-column:3;text-align:right}
+.left .num{--h:24px;width:62px}
+.left .num svg{margin-left:auto}
+.track{height:6px;background:#0b222a}
+.track i{display:block;height:100%;background:var(--idle-t)}
+.next{display:grid;grid-template-columns:minmax(0,1fr);align-content:center;gap:4px;margin:8px 0;padding:0 10px;background:#0b222a}
+.next .top{display:flex;justify-content:space-between;gap:8px}
+.next .cut{font-size:13px;line-height:1.25}
+.next[data-s=warn]{background:var(--warn);color:var(--warn-t)}
+.next[data-s=none]{background:repeating-linear-gradient(135deg,#0b222a 0 2px,transparent 2px 7px);color:#7fb0b5}
+/* Over: grey, so it no longer asks for the eye, and the list below stays where it is. */
+.auto[data-over]{grid-template-columns:200px minmax(0,1fr) auto;background:var(--key);color:var(--quiet)}
+.auto[data-over] .tag{background:var(--key-on);color:var(--text)}
+.auto[data-over] p{align-self:center;margin:0;padding:0 16px;font-size:13px;color:var(--text);max-width:none}
+.auto[data-over] .key{background:var(--key-hover)}
+@container app (max-width:1180px){.auto{grid-template-columns:200px auto minmax(0,1fr) 200px auto}.key{min-width:38px}.key.main{min-width:46px}.keys{padding:8px 6px}}
+@container app (max-width:1060px){.auto{grid-template-columns:160px auto minmax(0,1fr) 184px auto}.tag b{font-size:18px}.now{column-gap:8px;padding:0 8px 0 2px}.song span{display:none}}
+/* The other looks in the menu. The first is the proposal. */
+[data-look=bar] .auto:not([data-over]){background:var(--idle-t);color:var(--idle)}
+[data-look=bar] .tag{background:none}
+[data-look=bar] .auto:not([data-over]) :is(.deckno,.track){background:#93c9ca}
+[data-look=bar] .auto:not([data-over]) .track i{background:var(--idle)}
+[data-look=bar] .auto:not([data-over]) .next:not([data-s=warn]){background:#93c9ca;color:var(--idle)}
+[data-look=bar] .auto:not([data-over]) .key:disabled{color:#7ba9ac}
+[data-look=quiet] .auto:not([data-over]) .tag{background:none;color:inherit}
+
+/* ---------- around it, so the bar is judged in its place ---------- */
+.app{container:app/inline-size;border-bottom:1px solid var(--divider);margin:auto}
+.deck{display:grid;grid-template-columns:200px minmax(0,1fr);height:168px;border-bottom:1px solid var(--divider)}
+.facts{display:flex;flex-direction:column;gap:6px;padding:8px 8px 8px 14px;border-right:1px solid var(--divider)}
+.facts .cut{font-size:15px;line-height:1.25}.facts .cut+.cut{font-size:13px;color:var(--quiet)}
+.fact{flex:1;display:flex;flex-direction:column;justify-content:space-between;padding:4px 6px 5px;background:var(--idle);color:var(--idle-t)}
+.fact .num{--h:34px}
+.waves{display:grid;grid-template-columns:1fr 1fr;gap:12px;padding:0 16px}
+.waves canvas{width:100%;height:167px;display:block;background:var(--wave)}
+.strip{display:flex;gap:28px;height:92px;padding:20px 16px 28px 14px}
+.strip>span{width:186px;align-self:center;font-size:15px}
+.strip .fact{flex:none;width:100px}.strip .fact .num{--h:20px}
+.lib{display:grid;grid-template-columns:260px 4px minmax(0,1fr);font-size:13px;height:250px;overflow:hidden}
+.tree{background:#101217;padding-top:6px}.split{background:#1a1d24}
+.tree div,.list div{display:flex;align-items:center;gap:8px;height:26px;padding:0 10px}
+.tree svg{width:10px;height:10px;fill:var(--idle-t)}.tree i{width:10px;color:var(--quiet);font-style:normal}
+.tree .on{background:#1c2433}.tree small{margin-left:auto;color:#6b707a}
+.list div{display:grid;grid-template-columns:28px minmax(0,2fr) minmax(0,1.4fr) 52px}
+.list span{color:var(--quiet)}.list b{font-weight:400}.list .on{background:#1c2433}
+
+/* ---------- the bench ---------- */
+main{max-width:1240px;margin:auto;padding:28px 16px 56px}
+h1{font-size:30px;line-height:1.1;font-weight:600;margin:0 0 6px}
+main p,li{max-width:70ch;color:#b4b8c1}main p{margin:0 0 20px}ul{margin:0;padding-left:18px;font-size:14px}
+.row{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:20px}
+.act{border:1px solid #3a3f4a;background:#1a1d24;padding:7px 14px;min-height:38px;cursor:pointer}
+.act:hover{background:#262a33}.act[aria-pressed=true]{background:var(--text);color:var(--ground)}
+label{display:flex;align-items:center;gap:10px;font-size:14px}
+select{background:#1a1d24;border:1px solid #3a3f4a;padding:5px 8px;min-height:38px}
+</style>
+</head>
+<body>
+<div class="app" id="app" aria-label="The app at real size">
+  <div id="decks"></div>
+  <div class="strip"><span>General</span><div class="fact"><span class="caps">Quantize</span><div class="num" data-digits="1"></div></div><div class="fact"><span class="caps">Range %</span><div class="num" data-digits="±8"></div></div></div>
+  <div id="bar"></div>
+  <div class="lib"><div class="tree" id="tree"></div><div class="split"></div><div class="list" id="list"></div></div>
+</div>
+<main>
+  <h1>Autoplay bar</h1>
+  <p>The bar stands above the playlists while autoplay is on. Its keys work here, and the decks above follow it. Pick a situation, or jump to the end of a track to see the change to the other deck.</p>
+  <div class="row" id="situations"></div>
+  <div class="row">
+    <button class="act" id="skip">Jump to 5 seconds before the end</button>
+    <label>Look <select id="look"><option value="block">Light block at the left (proposed)</option><option value="bar">The whole bar light</option><option value="quiet">Teal only</option></select></label>
+    <label>Window <select id="width"><option value="">As wide as this one</option><option value="1280">1280 px</option><option value="960">960 px, the smallest</option></select></label>
+  </div>
+  <ul>
+    <li>Previous starts the track again. In its first three seconds it goes to the track before.</li>
+    <li>Stop lets the track play out. Press it again to go on.</li>
+    <li>When autoplay is over the bar goes grey and stays, so the playlists do not move under the mouse. Close takes it away.</li>
+  </ul>
+</main>
+<script>
+{
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/[&<>"]/g, c => `&#${c.charCodeAt(0)};`);
+const GLYPH = {0:"10 30 41 45 36 16 05 01 10",1:"11 20 26|06 46",2:"01 10 30 41 42 06 46",3:"00 40 22 32 43 45 36 16 05",4:"36 30 04 44",5:"40 00 02 32 43 45 36 06",
+  6:"30 10 01 05 16 36 45 44 33 03",7:"00 40 26",8:"13 02 01 10 30 41 42 33 13 04 05 16 36 45 44 33",9:"43 13 02 01 10 30 41 45 36 16","±":"02 42|20 24|06 46","—":"03 43",":":"02 02|05 05"};
+function digits(text) {
+  let x = 0, d = "";
+  for (const c of text) {
+    for (const line of (GLYPH[c] ?? "").split("|")) if (line) line.split(" ").forEach((p, i) => d += `${i ? "L" : "M"}${(x + p[0] * .62).toFixed(2)} ${p[1]}`);
+    x += c === ":" ? 1.5 : 3.98;
+  }
+  return `<svg viewBox="-.6 -.6 ${(x - .3).toFixed(2)} 7.2" aria-hidden="true"><path d="${d}"/></svg>`;
+}
+const clock = s => { const t = Math.floor(Math.max(0, s) + 1e-6); return `${Math.floor(t / 60)}:${String(t % 60).padStart(2, "0")}`; };
+/* Flat, square, on an 18 px grid, like the drawn numerals. */
+const ICON = {prev:"M2 2h3v14H2zM16 2v14L6 9z", next:"M13 2h3v14h-3zM2 2l10 7L2 16z", play:"M4 1l12 8-12 8z", pause:"M3 2h4v14H3zM11 2h4v14h-4z"};
+const icon = name => `<svg viewBox="0 0 18 18" aria-hidden="true"><path d="${ICON[name]}"/></svg>`;
+
+const TRACKS = [["Low Tide","Nell Okada",231],["Paper Lanterns","Tessel",264],["Harbour Light","Morrow & Pike",208],["Second Orbit","Parallel Yard",254],["Slow Morning","Nell Okada",247],
+  ["A Very Long Title That Does Not Fit Anywhere (Extended Sunset Mix)","Parallel Yard featuring The Glass Harbour Orchestra",402],["Cold Relay","Tessel",221],["Last Ferry","Morrow & Pike",290]];
+const OWN = ["Night Freight","Tessel",422];
+const PLACES = {tree:["Warm-up","House","Closing","Requests"], counts:[8,142,31,17]};
+
+let s;
+function start(extra = {}) { s = {i:3, deck:0, pos:112, playing:true, repeat:true, stopping:false, over:"", closed:false, fader:[true,true], own:false, ownPlays:false, ...extra}; render(); }
+const SITUATIONS = {
+  "Playing":{}, "Paused":{playing:false}, "Next deck cannot be heard":{fader:[true,false]}, "You loaded your own track":{own:true},
+  "Last track, no repeat":{i:7, repeat:false}, "Stops after this track":{stopping:true}, "Long names":{i:5}, "You took over":{own:true, ownPlays:true, playing:false, over:"Deck 2 took over", pos:254},
+};
+let situation = "Playing";
+
+const upcoming = () => s.stopping ? null : s.i + 1 < TRACKS.length ? s.i + 1 : s.repeat ? 0 : null;
+function advance() {
+  if (s.stopping) return finish("Stopped after the last track");
+  if (s.ownPlays) return finish(`Deck ${2 - s.deck} took over`);
+  const n = upcoming();
+  if (n == null) return finish("The playlist is over");
+  if (!s.own && s.fader[1 - s.deck]) s.deck = 1 - s.deck;
+  s.i = n; s.pos = 0; render();
+}
+function finish(why) { s.over = why; s.playing = false; render(); }
+
+const ACTS = {
+  prev() { if (s.pos < 3 && s.i > 0) s.i--; s.pos = 0; render(); },
+  toggle() { s.playing = !s.playing; render(); },
+  next() { advance(); },
+  repeat() { s.repeat = !s.repeat; render(); },
+  stop() { s.stopping = !s.stopping; render(); },
+  close() { s.closed = true; render(); },
+};
+const key = (act, body, name, {on = null, off = false, cls = "", title = ""} = {}) =>
+  `<button class="key ${cls}" data-a="${act}" ${name ? `aria-label="${name}"` : ""} ${on == null ? "" : `aria-pressed="${on}"`} ${off ? "disabled" : ""} title="${esc(title || name)}">${body}</button>`;
+
+function nextBox() {
+  const n = upcoming(), other = 2 - s.deck;
+  if (n == null) return `<div class="next" data-s="none"><div class="top caps"><span>Next</span></div><div class="cut">${s.stopping ? "Stops after this track" : "This is the last track"}</div></div>`;
+  const heard = s.fader[1 - s.deck], warn = !s.own && !heard;
+  const label = s.own ? `Next on deck ${s.deck + 1}` : `Next on deck ${other}`;
+  const note = s.own ? `Deck ${other} is yours` : warn ? "Fader down" : "";
+  const tip = warn ? `Open the fader of deck ${other}, or the next track plays on deck ${s.deck + 1}` : TRACKS[n][0];
+  return `<div class="next" data-s="${warn ? "warn" : "idle"}" title="${esc(tip)}"><div class="top caps"><span>${label}</span><span>${note}</span></div><div class="cut">${esc(TRACKS[n][0])}</div></div>`;
+}
+function bar() {
+  if (s.closed) return "";
+  if (s.over) return `<section class="auto" data-over aria-label="Autoplay"><div class="tag"><b>Autoplay</b><span class="cut">Warm-up · Ended</span></div><p class="cut">${esc(s.over)}</p><div class="keys">${key("close", "<span>Close</span>", "")}</div></section>`;
+  const [title, artist, long] = TRACKS[s.i];
+  return `<section class="auto" aria-label="Autoplay">
+    <div class="tag"><b>${s.playing ? "Autoplay" : "Paused"}</b><span class="cut">Warm-up · ${s.i + 1} of ${TRACKS.length}</span></div>
+    <div class="keys">${key("prev", icon("prev"), "Previous")}${key("toggle", icon(s.playing ? "pause" : "play"), s.playing ? "Pause" : "Play", {cls:"main"})}${key("next", icon("next"), "Next", {off:upcoming() == null})}</div>
+    <div class="now"><div class="deckno" title="Plays on deck ${s.deck + 1}"><span class="caps">Deck</span><div class="num">${digits(String(s.deck + 1))}</div></div>
+      <div class="song cut" title="${esc(`${title} · ${artist}`)}">${esc(title)}<span>${esc(artist)}</span></div>
+      <div class="left" title="Time left"><div class="num" id="left"></div></div>
+      <div class="track"><i id="gone"></i></div></div>
+    ${nextBox()}
+    <div class="keys">${key("repeat", "<span>Repeat</span><small>List</small>", "", {on:s.repeat, title:"Start again at the top after the last track"})}${key("stop", "<span>Stop</span><small>After this</small>", "", {on:s.stopping, title:"Let this track play out, and then stop"})}</div>
+  </section>`;
+}
+
+/* What is on a deck: the track that plays, the one that waits, your own, or the one played before. */
+function onDeck(d) {
+  if (d === s.deck) return {t:TRACKS[s.i], pos:s.pos};
+  if (s.own) return {t:OWN, pos:s.ownPlays ? 64 : 0};
+  const n = upcoming();
+  return {t:TRACKS[n ?? Math.max(0, s.i - 1)], pos:0};
+}
+function wave(canvas, seed, at, zoomed) {
+  const w = canvas.clientWidth, h = canvas.clientHeight, g = canvas.getContext("2d");
+  canvas.width = w; canvas.height = h;
+  const noise = x => { const v = Math.sin(x * 127.1 + seed * 311.7) * 43758.5453; return v - Math.floor(v); };
+  const head = zoomed ? w * .3 : w * at;
+  for (let x = 0; x < w; x++) {
+    const p = zoomed ? x / 46 + at * 400 : x / 7, part = .45 + .55 * noise(Math.floor(p / 14) + 9), n = noise(Math.floor(zoomed ? p * 12 : p * 7));
+    const kick = zoomed ? Math.exp(-(p % 1) * 7) : .6 + .4 * n;
+    [["#d13d33", kick * part * .46],["#f5bd75", (.12 + .2 * n) * part],["#9ee0ff", (.04 + .12 * noise(p * 3 | 0)) * part]].forEach(([c, a]) => { g.globalAlpha = !zoomed && x < head ? .4 : 1; g.fillStyle = c; g.fillRect(x, h / 2 - a * h, 1, a * h * 2); });
+  }
+  g.globalAlpha = 1; g.fillStyle = "rgb(255 107 46)"; g.fillRect(Math.round(head), 0, 2, h);
+}
+function drawDecks() {
+  for (const d of [0, 1]) {
+    const {t, pos} = onDeck(d), [over, zoom] = $("decks").children[d].querySelectorAll("canvas");
+    wave(over, t[2], pos / t[2], false); wave(zoom, t[2], pos / t[2], true);
+    $("decks").children[d].querySelector(".num").innerHTML = digits(clock(t[2] - pos));
+  }
+}
+/* The clock only touches these, so a key keeps its focus and its press. */
+function tick() {
+  drawDecks();
+  if (s.over || s.closed) return;
+  const long = TRACKS[s.i][2];
+  $("left").innerHTML = digits(clock(long - s.pos));
+  $("gone").style.width = `${Math.min(100, s.pos / long * 100).toFixed(2)}%`;
+}
+function render() {
+  const held = document.activeElement?.dataset?.a;
+  $("decks").innerHTML = [0, 1].map(d => { const [title, artist] = onDeck(d).t; return `<section class="deck"><div class="facts"><div class="cut">${esc(title)}</div><div class="cut">${esc(artist)}</div><div class="fact"><span class="caps">Time left</span><div class="num"></div></div></div><div class="waves"><canvas></canvas><canvas></canvas></div></section>`; }).join("");
+  $("bar").innerHTML = bar();
+  $("tree").innerHTML = PLACES.tree.map((name, n) => `<div class="${n ? "" : "on"}">${n || !s.playing ? "<i>≡</i>" : '<svg viewBox="0 0 10 10"><path d="M1.5 0.5 9 5 1.5 9.5z"/></svg>'}${name}<small>${PLACES.counts[n]}</small></div>`).join("");
+  $("list").innerHTML = TRACKS.map(([title, artist, long], n) => `<div class="${n === s.i ? "on" : ""}"><span>${n + 1}</span><b class="cut">${esc(title)}</b><span class="cut">${esc(artist)}</span><span>${clock(long)}</span></div>`).join("");
+  $("situations").innerHTML = Object.keys(SITUATIONS).map(name => `<button class="act" data-s="${esc(name)}" aria-pressed="${name === situation}">${esc(name)}</button>`).join("");
+  $("skip").disabled = !!s.over;
+  tick();
+  if (held) document.querySelector(`[data-a="${held}"]`)?.focus();
+}
+
+document.querySelectorAll("[data-digits]").forEach(e => e.innerHTML = digits(e.dataset.digits));
+$("bar").onclick = e => { const a = e.target.closest("[data-a]")?.dataset.a; if (a) ACTS[a](); };
+$("situations").onclick = e => { const name = e.target.closest("[data-s]")?.dataset.s; if (name) { situation = name; start(SITUATIONS[name]); } };
+$("skip").onclick = () => { s.pos = TRACKS[s.i][2] - 5; s.playing = true; render(); };
+$("look").onchange = e => { $("app").dataset.look = e.target.value; };
+$("width").onchange = e => { $("app").style.width = e.target.value ? `${e.target.value}px` : ""; tick(); };
+addEventListener("resize", tick);
+let last = performance.now();
+setInterval(() => { const now = performance.now(), by = (now - last) / 1000; last = now; if (!s.playing || s.over) return; s.pos += by; if (s.pos >= TRACKS[s.i][2]) advance(); else tick(); }, 100);
+start();
+}
+</script>
+</body>
+</html>
