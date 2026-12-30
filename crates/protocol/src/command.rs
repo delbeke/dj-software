@@ -287,6 +287,17 @@ pub enum Command {
     ArmStartOnNextCue,
     /// Drop that arm. The master stays where it is.
     ClearStartOnNextCue,
+    /// Start this deck, where it stands, on the sample where the track of the
+    /// other deck ends. It turns sync off and waits for no beat. A pause or a
+    /// loop on the other deck makes it wait longer. Starting this deck by hand,
+    /// or another track on either deck, drops it.
+    QueueAtEnd,
+    /// Drop that wait. The deck index is ignored.
+    ClearQueue,
+    /// Fade this deck out over this many seconds, and pause it there. A deck
+    /// queued behind it ([`Command::QueueAtEnd`]) starts at once, also when
+    /// this one is paused already.
+    FadeOut(f64),
     /// Headphone master-cue button. On gates the master sum into the cue mix.
     /// Off leaves that side silent. The deck index is ignored.
     SetMasterCue(bool),

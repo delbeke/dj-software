@@ -12,6 +12,7 @@ mod grid;
 mod keylock;
 mod limiter;
 mod noise;
+mod queue;
 mod sinc;
 mod sweep;
 mod sync;

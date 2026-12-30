@@ -208,6 +208,10 @@ pub struct Deck {
     /// The auto gain of the track. It comes before the EQ, so it does not reach
     /// the noise.
     track_gain: GainGlide,
+    /// Set while the deck fades out. It pauses when this arrives at 0.
+    leaving: Option<GainGlide>,
+    /// Whether a pad's auto loop turns on when the playhead reaches it.
+    auto_loops: bool,
 }
 
 impl Deck {
@@ -247,6 +251,8 @@ impl Deck {
             scheduled: None,
             tone: Tone::new(),
             track_gain: GainGlide::at(1.0),
+            leaving: None,
+            auto_loops: true,
         }
     }
 
@@ -257,6 +263,8 @@ impl Deck {
         self.position = 0.0;
         self.platter = Platter::default();
         self.playing = false;
+        self.leaving = None;
+        self.auto_loops = true;
         self.loop_region = None;
         self.join = None;
         self.loop_in = None;
@@ -364,6 +372,9 @@ impl Deck {
             | Command::SetMaster
             | Command::ArmStartOnNextCue
             | Command::ClearStartOnNextCue
+            | Command::QueueAtEnd
+            | Command::ClearQueue
+            | Command::FadeOut(_)
             | Command::SetCrossfader(_)
             | Command::SetCrossfaderOn(_)
             | Command::SetMasterCue(_)
@@ -433,6 +444,22 @@ impl Deck {
     pub fn pause(&mut self) {
         self.playing = false;
         self.scheduled = None;
+        self.leaving = None;
+    }
+
+    /// Fade to silence over `frames` output frames, and pause there.
+    pub(crate) fn fade_out(&mut self, frames: u32) {
+        if self.playing && self.leaving.is_none() {
+            let mut leaving = GainGlide::at(1.0);
+            leaving.aim(0.0, frames);
+            self.leaving = Some(leaving);
+        }
+    }
+
+    /// Whether the auto loops of the pads turn on. The pads keep them either
+    /// way, and another track has them on again.
+    pub fn set_auto_loops(&mut self, on: bool) {
+        self.auto_loops = on;
     }
 
     pub fn is_playing(&self) -> bool {
@@ -802,7 +829,7 @@ impl Deck {
     /// Turn on an auto loop whose in point the playhead just passed, coming
     /// from `before`. The playhead is already inside and does not move.
     fn catch_auto_loop(&mut self, before: f64) {
-        if self.loop_region.is_some() || !self.playing || self.held {
+        if !self.auto_loops || self.loop_region.is_some() || !self.playing || self.held {
             return;
         }
         let mut caught: Option<(f64, f64)> = None;
@@ -864,6 +891,25 @@ impl Deck {
     /// Frame where playback stops, when the length is known.
     fn track_end(&self) -> Option<f64> {
         self.audio.as_ref().and_then(Audio::track_end)
+    }
+
+    /// The deck stands still at the end of its file. False while the length is
+    /// not known yet.
+    pub(crate) fn at_end(&self) -> bool {
+        !self.playing && self.track_end().is_some_and(|end| self.position >= end)
+    }
+
+    /// Output frames until the file ends, at least 1 and at most `room`. `room`
+    /// when the deck is not on its way there.
+    pub(crate) fn frames_until_end(&self, room: usize, output_rate: u32) -> usize {
+        let step = self.playback_step(output_rate);
+        let Some(end) = self.track_end() else {
+            return room;
+        };
+        if !self.playing || self.loop_region.is_some() || step <= 1e-12 {
+            return room;
+        }
+        (((end - self.position) / step).ceil() as usize).clamp(1, room)
     }
 
     /// Fill `output` with the next chunk of stereo audio at `output_rate`.
@@ -938,6 +984,16 @@ impl Deck {
         if self.track_gain.now != 1.0 || self.track_gain.target != 1.0 {
             for frame in output.iter_mut() {
                 *frame = scale(*frame, self.track_gain.next());
+            }
+        }
+        if let Some(mut leaving) = self.leaving {
+            for frame in output.iter_mut() {
+                *frame = scale(*frame, leaving.next());
+            }
+            self.leaving = Some(leaving);
+            // Also when the file ended first.
+            if leaving.left() == 0 || !self.playing {
+                self.pause();
             }
         }
         self.decay_gestures(output.len(), output_rate);
