@@ -158,7 +158,7 @@ What it does is in [direction.md](direction.md#autoplay). [design/autoplay-bar.h
 - 60 px high, over the full width, between the settings strip and the library, on the ground of a box. The block at the left has the two teals swapped, `#c3f1f0` under `#143540` text, with `AUTOPLAY` at 21 px. That light block is what a DJ sees from the other side of the booth. Nothing else on the screen uses it.
 - Paused, the block reads `PAUSED`. It does not blink, because nothing has to be done.
 - The keys are keys: grey, with flat shapes on an 18 px grid for previous, play, pause, and next. The shape in the middle is what a press does.
-- Wells in the bar are `#0b222a`: the deck number, the line of the track, and the next track. The line is 6 px high and not a control.
+- Wells in the bar are `#0b222a`: the deck number, the line of the playlist, and the next track. The line is 6 px high and not a control. It shows how much of the playlist is gone, and the time beside it is what the playlist still takes, with hours when there are any. The time left of the track is on its deck.
 - The next track is `warn` with `Fader down` when it cannot be heard where it waits, and names the deck to open. `Deck 2 is yours` is a fact and stays `idle`. Without a next track the well is hatched and says why.
 - Over, the bar is grey, says why, and has one key: Close.
 - Below 1180 px the next track and the keys are narrower. Below 1060 px the artist goes.

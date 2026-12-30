@@ -1,5 +1,5 @@
 import type { AutoplayLive } from "./api.ts";
-import { follows, isPaused, leaves, nextBox, overText, placeText, progress, waitsForAutoplay } from "./autoplay.ts";
+import { follows, isPaused, leaves, leftText, nextBox, overText, placeText, progress, waitsForAutoplay } from "./autoplay.ts";
 
 function check(name: string, ok: boolean) {
   if (!ok) throw new Error(name);
@@ -7,7 +7,7 @@ function check(name: string, ok: boolean) {
 
 const next = { title: "Second Orbit", artist: "Ada", deck: 1, faderDown: false };
 const auto = (extra: Partial<AutoplayLive> = {}): AutoplayLive => ({
-  playlistId: 1, name: "Warm-up", index: 3, total: 8, deck: 0, trackId: 7, title: "Low Tide", artist: "Nell",
+  playlistId: 1, name: "Warm-up", index: 3, total: 8, before: 50, length: 40, after: 110, deck: 0, trackId: 7, title: "Low Tide", artist: "Nell",
   next, theirs: false, repeat: true, stopping: false, over: null, ...extra,
 });
 const finished = auto({ over: { why: "finished" } });
@@ -36,9 +36,12 @@ check("autoplay plays, and fades one out", leaves(auto(), [true, true]));
 check("both play", !leaves(auto({ theirs: true }), [true, true]) && leaves(auto({ theirs: true }), [true, false]));
 
 const live = { trackId: 7, position: 480_000, duration: 1_920_000, sampleRate: 48_000, playing: true };
-check("the time left", progress(auto(), live).left === 30 && progress(auto(), live).gone === 0.25);
-check("another track is on the deck", progress(auto(), { ...live, trackId: 8 }).left === null);
-check("a length that is not known", progress(auto(), { ...live, duration: 0 }).left === null);
+check("the time left in the playlist", progress(auto(), live).left === 140 && progress(auto(), live).gone === 0.3);
+check("the deck knows the length best", progress(auto({ length: 0 }), live).left === 140);
+const other = progress(auto(), { ...live, trackId: 8 });
+check("another track is on the deck", other.left === 150 && other.gone === 0.25);
+check("no length is known", progress(auto({ before: 0, length: 0, after: 0 }), { ...live, duration: 0 }).left === null);
+check("the time", leftText(139.9) === "2:19" && leftText(11_560) === "3:12:40" && leftText(null) === "—");
 check("paused", isPaused({ ...live, playing: false }) && !isPaused(live));
 check("the end is not a pause", !isPaused({ ...live, playing: false, position: 1_920_000 }));
 

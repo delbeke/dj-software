@@ -40,8 +40,7 @@ button,select{font:inherit;color:inherit}
 .song{font-size:15px;line-height:1.2}
 .song span{font-size:13px;opacity:.72;margin-left:8px}
 .left{grid-row:1/3;grid-column:3;text-align:right}
-.left .num{--h:24px;width:62px}
-.left .num svg{margin-left:auto}
+.left .num{--h:24px}
 .track{height:6px;background:#0b222a}
 .track i{display:block;height:100%;background:var(--idle-t)}
 .next{display:grid;grid-template-columns:minmax(0,1fr);align-content:center;gap:4px;margin:8px 0;padding:0 10px;background:#0b222a}
@@ -132,6 +131,8 @@ function digits(text) {
   }
   return `<svg viewBox="-.6 -.6 ${(x - .3).toFixed(2)} 7.2" aria-hidden="true"><path d="${d}"/></svg>`;
 }
+/* Of the whole playlist, so with hours. */
+const longClock = s => { const t = Math.floor(Math.max(0, s) + 1e-6), h = Math.floor(t / 3600); return h ? `${h}:${String(Math.floor(t % 3600 / 60)).padStart(2, "0")}:${String(t % 60).padStart(2, "0")}` : clock(t); };
 const clock = s => { const t = Math.floor(Math.max(0, s) + 1e-6); return `${Math.floor(t / 60)}:${String(t % 60).padStart(2, "0")}`; };
 /* Flat, square, on an 18 px grid, like the drawn numerals. */
 const ICON = {prev:"M2 2h3v14H2zM16 2v14L6 9z", next:"M13 2h3v14h-3zM2 2l10 7L2 16z", play:"M4 1l12 8-12 8z", pause:"M3 2h4v14H3zM11 2h4v14h-4z"};
@@ -190,7 +191,7 @@ function bar() {
     <div class="keys">${key("prev", icon("prev"), "Previous")}${key("toggle", icon(s.playing ? "pause" : "play"), s.playing ? "Pause" : "Play", {cls:"main"})}${key("next", icon("next"), "Next", {off:upcoming() == null})}</div>
     <div class="now"><div class="deckno" title="Plays on deck ${s.deck + 1}"><span class="caps">Deck</span><div class="num">${digits(String(s.deck + 1))}</div></div>
       <div class="song cut" title="${esc(`${title} · ${artist}`)}">${esc(title)}<span>${esc(artist)}</span></div>
-      <div class="left" title="Time left"><div class="num" id="left"></div></div>
+      <div class="left" title="Time left in the playlist"><div class="num" id="left"></div></div>
       <div class="track"><i id="gone"></i></div></div>
     ${nextBox()}
     <div class="keys">${key("repeat", "<span>Repeat</span><small>List</small>", "", {on:s.repeat, title:"Start again at the top after the last track"})}${key("stop", "<span>Stop</span><small>After this</small>", "", {on:s.stopping, title:"Let this track play out, and then stop"})}</div>
@@ -227,9 +228,9 @@ function drawDecks() {
 function tick() {
   drawDecks();
   if (s.over || s.closed) return;
-  const long = TRACKS[s.i][2];
-  $("left").innerHTML = digits(clock(long - s.pos));
-  $("gone").style.width = `${Math.min(100, s.pos / long * 100).toFixed(2)}%`;
+  const sum = tracks => tracks.reduce((all, t) => all + t[2], 0), whole = sum(TRACKS), gone = sum(TRACKS.slice(0, s.i)) + s.pos;
+  $("left").innerHTML = digits(longClock(whole - gone));
+  $("gone").style.width = `${Math.min(100, gone / whole * 100).toFixed(2)}%`;
 }
 function render() {
   const held = document.activeElement?.dataset?.a;

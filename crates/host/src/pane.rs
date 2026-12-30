@@ -177,7 +177,7 @@ fn analysed(hit: &BrowseHit) -> bool {
         && stored.loudness
 }
 
-fn seconds(frames: Option<i64>, rate: Option<u32>) -> Option<f64> {
+pub(crate) fn seconds(frames: Option<i64>, rate: Option<u32>) -> Option<f64> {
     let (frames, rate) = (frames?, rate?);
     (rate > 0).then(|| frames as f64 / f64::from(rate))
 }

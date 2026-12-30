@@ -25,7 +25,7 @@ use serde::{Deserialize, Serialize};
 use crate::booth::Go;
 use crate::desk::LoadedFrom;
 use crate::load::{Autoplay as How, Landed, Loader};
-use crate::pane::catalogue_revision;
+use crate::pane::{catalogue_revision, seconds};
 use crate::screen::Reply;
 use crate::snapshot::DeckShot;
 
@@ -38,6 +38,11 @@ const FADE: f64 = 0.5;
 /// Previous goes to the track before this one in the first seconds, and to
 /// the start of this one later.
 const FIRST: f64 = 3.0;
+
+/// Next and Previous only move through the list until nobody has pressed them
+/// for this long. A press is faster than a load, and each load would be for a
+/// track that is already passed.
+const SETTLE: Duration = Duration::from_secs(1);
 
 /// This close to the end, the track that waits stays, whatever the list says.
 /// Replacing it could cut it as it starts.
@@ -59,18 +64,20 @@ pub(crate) struct StartRequest {
     track_id: Option<i64>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 struct Row {
     /// A smart playlist has no entries, only tracks.
     entry: Option<i64>,
     track: i64,
     title: String,
     artist: String,
+    /// 0 when the catalogue does not know it.
+    seconds: f64,
     measured: bool,
 }
 
 /// A row, and where it stood when it was last seen.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 struct Place {
     row: Row,
     index: usize,
@@ -105,6 +112,19 @@ fn before(rows: &[Row], at: &Place, broken: &HashSet<i64>) -> Option<Place> {
         .map(|index| Place { row: rows[index].clone(), index })
 }
 
+/// The seconds of the list before `at`, and after it.
+fn around(rows: &[Row], at: &Place, broken: &HashSet<i64>) -> (f64, f64) {
+    let (here, next) = match find(rows, &at.row) {
+        Some(index) => (index, index + 1),
+        None => (at.index.min(rows.len()), at.index.min(rows.len())),
+    };
+    let sum = |rows: &[Row]| {
+        let played = rows.iter().filter(|row| !broken.contains(&row.track));
+        played.map(|row| row.seconds).sum::<f64>()
+    };
+    (sum(&rows[..here]), sum(&rows[next..]))
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(tag = "why", rename_all = "camelCase")]
 enum Over {
@@ -127,6 +147,16 @@ struct Waiting {
     moved: bool,
 }
 
+/// Where Next and Previous have moved to, before anything is loaded.
+#[derive(Debug, Clone)]
+struct Pick {
+    place: Place,
+    /// The last press, or when the fade to it was sent.
+    since: Instant,
+    /// The deck that waits has it, and starts with the fade.
+    sent: bool,
+}
+
 struct Run {
     playlist: i64,
     name: String,
@@ -134,6 +164,10 @@ struct Run {
     /// The catalogue `rows` came from, and when.
     read: (u64, Instant),
     at: Place,
+    /// The seconds that were played and are no longer in the list.
+    left_list: f64,
+    /// Goes before `at` for the bar, and for the next press.
+    pick: Option<Pick>,
     deck: usize,
     landed: Landed,
     waiting: Option<Waiting>,
@@ -159,10 +193,33 @@ impl Run {
         if self.stopping {
             return None;
         }
-        follow(&self.rows, &self.at, self.repeat, &self.broken)
+        follow(&self.rows, self.shown(), self.repeat, &self.broken)
+    }
+
+    /// The track the bar is at: the one that plays, or the one picked.
+    fn shown(&self) -> &Place {
+        self.pick.as_ref().map_or(&self.at, |pick| &pick.place)
+    }
+
+    fn is_at(&self, place: &Place) -> bool {
+        match (place.row.entry, self.at.row.entry) {
+            (Some(entry), Some(here)) => entry == here,
+            _ => place.row.track == self.at.row.track,
+        }
+    }
+
+    fn pick(&mut self, place: Place) {
+        self.pick = Some(Pick { place, since: Instant::now(), sent: false });
     }
 
     fn begin(&mut self, deck: usize, place: Place, landed: Landed) {
+        if place.index < self.at.index {
+            self.left_list = 0.0;
+        } else if find(&self.rows, &self.at.row).is_none() {
+            self.left_list += self.at.row.seconds;
+        }
+        // A press after the fade was sent counts from here.
+        self.pick = self.pick.take().filter(|pick| !pick.sent);
         self.deck = deck;
         self.at = place;
         self.landed = landed;
@@ -183,6 +240,10 @@ pub(crate) struct View {
     /// Absent once the track is no longer in the list.
     index: Option<usize>,
     total: usize,
+    /// The seconds of the playlist before this track, of this track, and after it.
+    before: f64,
+    length: f64,
+    after: f64,
     deck: usize,
     track_id: i64,
     title: String,
@@ -276,6 +337,8 @@ impl Autoplay {
             rows,
             read,
             at: at.clone(),
+            left_list: 0.0,
+            pick: None,
             deck: if stage.heard(0) || !stage.heard(1) { 0 } else { 1 },
             landed: nowhere,
             waiting: None,
@@ -331,28 +394,38 @@ impl Autoplay {
     fn obey(&self, run: &mut Run, ask: AutoplayAsk) {
         match ask {
             AutoplayAsk::Play { on } => {
+                if let Some(pick) = run.pick.take_if(|pick| !pick.sent) {
+                    if on && !run.is_at(&pick.place) {
+                        return self.go_to(run, pick.place);
+                    }
+                }
                 self.send(run.deck, if on { Command::Play } else { Command::Pause });
             }
             AutoplayAsk::Next => {
                 let Some(next) = run.next() else {
                     return;
                 };
-                let ready = run.waiting.as_ref().map(|waiting| waiting.place.row.track);
-                if run.queued && ready == Some(next.row.track) {
-                    // The deck that waits starts with the fade.
-                    self.send(run.deck, Command::FadeOut(FADE));
-                } else {
-                    self.go_to(run, next);
+                if run.pick.is_none() && next.index == run.at.index {
+                    // Nothing else can be played.
+                    return self.send(run.deck, Command::SeekFrames(run.landed.start));
                 }
+                run.pick(next);
             }
             AutoplayAsk::Previous => {
                 let into = self.deck(run.deck).map_or(0.0, |deck| {
                     let rate = deck.sample_rate.map_or(f64::INFINITY, f64::from);
                     (deck.position - run.landed.start) / rate
                 });
-                match before(&run.rows, &run.at, &run.broken) {
-                    Some(place) if into < FIRST => self.go_to(run, place),
-                    _ => self.send(run.deck, Command::SeekFrames(run.landed.start)),
+                match before(&run.rows, run.shown(), &run.broken) {
+                    Some(place) if run.pick.is_some() || into < FIRST => run.pick(place),
+                    // The top of the list.
+                    None if run.pick.is_some() => run.pick(run.shown().clone()),
+                    _ => {
+                        self.send(run.deck, Command::SeekFrames(run.landed.start));
+                        // The next press goes back from here, also when it
+                        // comes before the deck has moved.
+                        run.pick(run.at.clone());
+                    }
                 }
             }
             AutoplayAsk::Repeat { on } => run.repeat = on,
@@ -390,6 +463,13 @@ impl Autoplay {
         }
 
         self.read_again(run);
+        if let Some(pick) = run.pick.clone() {
+            // Until then nothing is loaded.
+            if pick.since.elapsed() >= SETTLE {
+                self.settle(run, pick);
+            }
+            return;
+        }
         let next = run.next();
         if let Some(next) = &next {
             if self.load_ahead(run, next, &deck, &across, heard) {
@@ -490,6 +570,27 @@ impl Autoplay {
         true
     }
 
+    /// Go to the track that was picked.
+    fn settle(&self, run: &mut Run, pick: Pick) {
+        run.pick = None;
+        if run.is_at(&pick.place) {
+            // Back where it was, or the music got there by itself.
+            return;
+        }
+        let ready = run
+            .waiting
+            .as_mut()
+            .filter(|waiting| waiting.place.row.track == pick.place.row.track);
+        match ready {
+            Some(waiting) if run.queued && !pick.sent => {
+                waiting.place = pick.place.clone();
+                run.pick = Some(Pick { since: Instant::now(), sent: true, ..pick });
+                self.send(run.deck, Command::FadeOut(FADE));
+            }
+            _ => self.go_to(run, pick.place),
+        }
+    }
+
     fn go_to(&self, run: &mut Run, place: Place) {
         if let Err(reply) = self.change(run, place) {
             self.failed(run, &reply);
@@ -578,6 +679,7 @@ impl Autoplay {
         }
         run.queued = false;
         run.waiting = None;
+        run.pick = None;
         run.over = Some(over);
     }
 
@@ -611,6 +713,7 @@ impl Autoplay {
                 track: entry.hit.id,
                 title: entry.hit.title,
                 artist: entry.hit.artist,
+                seconds: seconds(entry.hit.duration_frames, entry.hit.sample_rate).unwrap_or(0.0),
                 measured: entry.hit.stored.loudness,
             })
             .collect();
@@ -636,19 +739,25 @@ impl Autoplay {
     fn show(&self, run: &Run) -> View {
         let other = 1 - run.deck;
         let closed = !self.loader.stage.heard(other);
+        let shown = run.shown();
+        let (before, after) = around(&run.rows, shown, &run.broken);
         View {
             playlist_id: run.playlist,
             name: run.name.clone(),
-            index: find(&run.rows, &run.at.row),
+            index: find(&run.rows, &shown.row),
             total: run.rows.len(),
+            before: run.left_list + before,
+            length: shown.row.seconds,
+            after,
             deck: run.deck,
-            track_id: run.at.row.track,
-            title: run.at.row.title.clone(),
-            artist: run.at.row.artist.clone(),
+            track_id: shown.row.track,
+            title: shown.row.title.clone(),
+            artist: shown.row.artist.clone(),
             next: run.next().map(|next| NextView {
                 title: next.row.title,
                 artist: next.row.artist,
-                deck: if run.theirs || closed { run.deck } else { other },
+                // A pick takes the other deck, so what follows it comes back here.
+                deck: if run.theirs || closed || run.pick.is_some() { run.deck } else { other },
                 fader_down: closed && !run.theirs,
             }),
             theirs: run.theirs,
@@ -684,7 +793,7 @@ mod tests {
     use crate::output::Directed;
 
     fn row(entry: Option<i64>, track: i64) -> Row {
-        Row { entry, track, title: String::new(), artist: String::new(), measured: true }
+        Row { entry, track, title: String::new(), artist: String::new(), seconds: track as f64, measured: true }
     }
 
     fn rows(entries: &[(i64, i64)]) -> Vec<Row> {
@@ -744,6 +853,18 @@ mod tests {
         let played = [row(None, 10), row(None, 30)];
         let next = follow(&played, &here, false, &none).unwrap();
         assert_eq!((next.row.track, next.index), (30, 1));
+    }
+
+    #[test]
+    fn the_time_of_the_list_is_before_and_after_the_track() {
+        let none = HashSet::new();
+        let list = rows(&[(1, 10), (2, 20), (3, 30), (4, 40)]);
+        let here = at(&list, 1);
+        assert_eq!(around(&list, &here, &none), (10.0, 70.0));
+        assert_eq!(around(&list, &here, &HashSet::from([30])), (10.0, 40.0), "one is skipped");
+        let gone = rows(&[(1, 10), (3, 30), (4, 40)]);
+        assert_eq!(around(&gone, &here, &none), (10.0, 70.0));
+        assert_eq!(around(&[], &here, &none), (0.0, 0.0));
     }
 
     const RATE: usize = 48_000;
@@ -966,6 +1087,7 @@ mod tests {
         let view = booth.autoplay.view().unwrap();
         assert!(view.next.is_none());
         assert_eq!((view.index, view.total, view.title.as_str()), (Some(2), 3, "Track 2"));
+        assert_eq!((view.before, view.length, view.after), (40.0, 20.0, 0.0));
         booth.near_end(0);
         booth.wait("end", || booth.over() == Some(Over::Finished));
         booth.ask(r#"{"to":"close"}"#);
@@ -1074,6 +1196,67 @@ mod tests {
     }
 
     #[test]
+    fn fast_presses_only_load_the_track_they_end_on() {
+        let booth = Booth::open("fast", &[20; 8]);
+        booth.begin(0);
+        booth.wait("track 1 ahead", || booth.queued());
+        let loads = || booth.stage.installs(0) + booth.stage.installs(1);
+        let shown = || booth.autoplay.view().unwrap().index;
+        let before = loads();
+        for press in 1..=6 {
+            booth.ask(r#"{"to":"next"}"#);
+            assert_eq!(shown(), Some(press), "the bar follows at once");
+        }
+        booth.ask(r#"{"to":"previous"}"#);
+        assert_eq!(shown(), Some(5));
+        assert!(booth.plays(0, 0), "the music goes on");
+        assert_eq!(loads(), before);
+        booth.turn(1, 5);
+        assert_eq!(loads(), before + 1);
+        booth.wait("track 6 ahead", || booth.holds(0, 6) && booth.queued());
+        assert_eq!(loads(), before + 2);
+
+        // There and back again is no change.
+        booth.ask(r#"{"to":"next"}"#);
+        booth.ask(r#"{"to":"previous"}"#);
+        booth.wait("a decision", || held(&booth.autoplay.run).as_ref().unwrap().pick.is_none());
+        assert!(booth.plays(1, 5));
+        assert_eq!(loads(), before + 2);
+
+        // Before the top there is nothing.
+        for _ in 0..9 {
+            booth.ask(r#"{"to":"previous"}"#);
+        }
+        assert_eq!(shown(), Some(0));
+        booth.turn(0, 0);
+
+        // A pause takes the pick back, and play does not wait for it.
+        booth.wait("track 1 ahead", || booth.queued());
+        booth.ask(r#"{"to":"next"}"#);
+        booth.ask(r#"{"to":"play","on":false}"#);
+        assert_eq!(shown(), Some(0));
+        booth.wait("a pause", || !booth.shot(0).playing);
+        booth.ask(r#"{"to":"next"}"#);
+        booth.ask(r#"{"to":"next"}"#);
+        booth.ask(r#"{"to":"play","on":true}"#);
+        assert!(booth.plays(1, 2));
+    }
+
+    #[test]
+    fn a_track_that_ends_during_the_presses_does_not_change_the_pick() {
+        let booth = Booth::open("ends", &[20; 6]);
+        booth.begin(0);
+        booth.wait("track 1 ahead", || booth.queued());
+        booth.near_end(0);
+        for _ in 0..3 {
+            booth.ask(r#"{"to":"next"}"#);
+        }
+        booth.turn(1, 1);
+        assert_eq!(booth.autoplay.view().unwrap().index, Some(3));
+        booth.turn(0, 3);
+    }
+
+    #[test]
     fn a_missing_file_is_skipped_and_a_list_of_them_ends() {
         let booth = Booth::open("missing", &[20, 20, 20]);
         std::fs::remove_file(booth.dir.join("1.wav")).unwrap();
@@ -1106,6 +1289,28 @@ mod tests {
         booth.wait("track 2 ahead", || booth.holds(1, 2) && booth.queued());
         booth.near_end(0);
         booth.turn(1, 2);
+    }
+
+    #[test]
+    fn a_track_that_leaves_the_list_as_it_plays_still_counts_as_played() {
+        let booth = Booth::open("leaves", &[20, 30, 40]);
+        booth.begin(0);
+        {
+            let mut library = booth.library.lock().unwrap();
+            let entries = library.entries(booth.list, &Query::default()).unwrap();
+            library.remove_entries(booth.list, &[entries[0].entry_id.unwrap()]).unwrap();
+        }
+        crate::pane::catalogue_changed();
+        let times = || {
+            let view = booth.autoplay.view().unwrap();
+            (view.before, view.length, view.after)
+        };
+        booth.wait("the shorter list", || booth.autoplay.view().unwrap().index.is_none());
+        assert_eq!(times(), (0.0, 20.0, 70.0));
+        booth.wait("track 1 ahead", || booth.holds(1, 1) && booth.queued());
+        booth.near_end(0);
+        booth.turn(1, 1);
+        assert_eq!(times(), (20.0, 30.0, 40.0));
     }
 
     #[test]

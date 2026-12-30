@@ -326,11 +326,12 @@ The bar above the library shows that it is on, and has the keys of a media playe
 
 - Previous goes to the start of the track, and in its first three seconds to the track before.
 - Pause and play. A pause is only a pause.
-- Next fades the track out in half a second and starts the next one at once.
+- Next goes to the next track. The one that plays fades out in half a second.
+- Next and Previous first only move through the list. The bar shows where they are, and the music goes on. The track is loaded once neither has been pressed for a second, so fast presses load one track and not all of them. Play goes there at once, and Pause takes it back.
 - Repeat starts the list again at the top. It is on at first.
 - Stop lets the track play out and ends there. A second press takes that back.
 
-The line of the track is to look at, not to click. When autoplay ends by itself the bar says why and stays until it is closed, so the playlists do not move under the pointer.
+The line and the time in the bar are those of the whole playlist: how much of it is gone, and how long it still takes. With repeat on they start again at the top. The line is to look at, not to click. When autoplay ends by itself the bar says why and stays until it is closed, so the playlists do not move under the pointer.
 
 ## Align track mode
 

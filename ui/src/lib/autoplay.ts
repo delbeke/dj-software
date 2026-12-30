@@ -2,6 +2,7 @@
 // draws it. What autoplay does is in docs/direction.md, and the host does it.
 
 import type { AutoplayLive } from "./api";
+import { clock } from "./pane/model.ts";
 import type { State } from "./status";
 
 /** Autoplay goes on after the track on this deck, so nobody has to act on its end. */
@@ -56,11 +57,19 @@ export function nextBox(auto: AutoplayLive): NextBox {
   return { state: "idle", label: `Next on deck ${next.deck + 1}`, note: auto.theirs ? `Deck ${other} is yours` : "", text: next.title, tip };
 }
 
-/** How long the track still takes, and how much of it is gone, 0 to 1. The length is not known until the file is read. */
+/** How long the playlist still takes, and how much of it is gone, 0 to 1. The deck knows the length of its track best. */
 export function progress(auto: AutoplayLive, live: { trackId: number | null; position: number; duration: number; sampleRate: number }): { left: number | null; gone: number } {
-  if (live.trackId !== auto.trackId || !(live.duration > 0) || !(live.sampleRate > 0)) return { left: null, gone: 0 };
-  const position = Math.min(live.duration, Math.max(0, live.position));
-  return { left: (live.duration - position) / live.sampleRate, gone: position / live.duration };
+  const known = live.trackId === auto.trackId && live.duration > 0 && live.sampleRate > 0;
+  const length = known ? live.duration / live.sampleRate : auto.length;
+  const into = known ? Math.min(length, Math.max(0, live.position / live.sampleRate)) : 0;
+  const whole = auto.before + length + auto.after;
+  if (!(whole > 0)) return { left: null, gone: 0 };
+  return { left: length - into + auto.after, gone: (auto.before + into) / whole };
+}
+
+/** `47:05`, or `3:12:40` with hours. Rounds down, like the time left on a deck. */
+export function leftText(left: number | null): string {
+  return left == null ? "—" : clock(Math.floor(left + 1e-6));
 }
 
 /** Paused by hand. Between two tracks a deck stands still too, at its end. */

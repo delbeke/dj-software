@@ -268,6 +268,10 @@ export type AutoplayLive = {
   /** Null once the track is no longer in the playlist. */
   index: number | null;
   total: number;
+  /** The seconds of the playlist before this track, of this track, and after it. */
+  before: number;
+  length: number;
+  after: number;
   deck: number;
   trackId: number;
   title: string;

@@ -2,10 +2,9 @@
   // The bar above the library while autoplay is on. The words are in
   // autoplay.ts, and the working example is design/autoplay-bar.html.
   import type { AutoplayAsk, AutoplayLive, DeckLive } from "./api";
-  import { isPaused, nextBox, overText, placeText, progress } from "./autoplay";
+  import { isPaused, leftText, nextBox, overText, placeText, progress } from "./autoplay";
   import { strokes } from "./glyphs";
   import Key from "./Key.svelte";
-  import { clock } from "./status";
 
   let {
     auto,
@@ -60,7 +59,7 @@
           {@render drawn(String(auto.deck + 1), "xMinYMid")}
         </div>
         <div class="song cut" title={auto.artist ? `${auto.title} · ${auto.artist}` : auto.title}>{auto.title}<span>{auto.artist}</span></div>
-        <div class="left" title="Time left">{@render drawn(clock(now.left), "xMaxYMid")}</div>
+        <div class="left" title="Time left in the playlist">{@render drawn(leftText(now.left), "xMaxYMid")}</div>
         <div class="gone"><i style:width="{(now.gone * 100).toFixed(2)}%"></i></div>
       </div>
       <div class="next" data-state={next.state} title={next.tip}>
