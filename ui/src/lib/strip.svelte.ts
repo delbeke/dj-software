@@ -4,8 +4,9 @@
 
 import type { Control, CueMark, DeckLive, Effect, DeskState, LoadedTrack, Snap } from "./api";
 import {
-  beatFrames, GLIDE_BARS, LIMIT_DB, limiterBox, LOAD_HIGH, MAX_BPM, MIN_BPM, moved, outOfLine, sameMark, settled, soundBox, tappedBpm, type Grid, type LimiterBox, type MarkId, type SoundBox,
+  GLIDE_BARS, LIMIT_DB, limiterBox, LOAD_HIGH, MAX_BPM, MIN_BPM, moved, outOfLine, sameMark, settled, soundBox, tappedBpm, type Grid, type LimiterBox, type MarkId, type SoundBox,
 } from "./strip.ts";
+import { beatAt, frameOf, lineAt, stretchOf, type Stretch } from "./tempos.ts";
 
 export type Subject =
   | { kind: "general" }
@@ -29,8 +30,13 @@ export type StripDeck = {
   keyLock: boolean;
   /** Where the hardware fader points, -1 to 1. Null until it has moved. */
   fader: number | null;
+  /** The grid at the playhead. */
   grid: Grid | null;
-  /** Beat markers, which the strip leaves alone. */
+  /** The parts that keep one tempo, on a track where it changes. The strip
+   * does not edit those. Otherwise empty. */
+  tempos: Stretch[];
+  /** The one tempo that stands for them all, with the first beat. */
+  usual: Grid | null;
   flexible: boolean;
   cues: CueMark[];
 };
@@ -40,6 +46,7 @@ type Sent =
   | { kind: "grid"; deck: number; track: number; value: Grid | null; at: number }
   | { kind: "mark"; deck: number; track: number; mark: MarkId; value: CueMark | null; at: number };
 type Before =
+  | { kind: "tempos"; deck: number; track: number }
   | { kind: "grid"; deck: number; track: number; value: Grid | null }
   | { kind: "mark"; deck: number; track: number; mark: MarkId; value: CueMark | null };
 
@@ -91,12 +98,16 @@ export class Strip {
     const view = this.tracks()[index]?.view;
     const live = this.live()[index];
     if (!view || !live || live.trackId !== view.id) return null;
-    let grid = live.grid ?? (view.bpm != null ? { bpm: view.bpm, origin: view.originFrame ?? 0 } : null);
+    const usual = view.bpm != null ? { bpm: view.bpm, origin: view.originFrame ?? 0 } : null;
+    let grid = live.grid ?? usual;
+    let flexible = live.flexible ?? view.grid === "flexible";
     let cues = live.cues ?? view.cues;
     for (const sent of this.sent) {
       if (sent.deck !== index || sent.track !== view.id) continue;
-      if (sent.kind === "grid") grid = sent.value;
-      else {
+      if (sent.kind === "grid") {
+        grid = sent.value;
+        flexible = false;
+      } else {
         cues = cues.filter((cue) => !sameMark(cue, sent.mark));
         if (sent.value) cues = [...cues, sent.value];
       }
@@ -115,7 +126,9 @@ export class Strip {
       keyLock: live.keyLock ?? false,
       fader: live.fader ?? null,
       grid,
-      flexible: view.grid === "flexible",
+      tempos: flexible ? view.tempos : [],
+      usual,
+      flexible,
       cues,
     };
   }
@@ -172,7 +185,7 @@ export class Strip {
 
   /** The grid before the first edit, to say how far it moved. */
   get firstGrid(): Grid | null {
-    const first = this.undoable[0];
+    const first = this.undoable.find((before) => before.kind === "grid");
     return first?.kind === "grid" ? first.value : null;
   }
 
@@ -262,7 +275,10 @@ export class Strip {
     const last = this.undoable.at(-1);
     if (!last) return;
     this.undoable = this.undoable.slice(0, -1);
-    if (last.kind === "grid") this.putGrid(last.deck, last.track, last.value);
+    if (last.kind === "tempos") {
+      this.sent = this.sent.filter((sent) => sent.kind !== "grid" || sent.deck !== last.deck);
+      this.send({ do: "followTempos", deck: last.deck, trackId: last.track });
+    } else if (last.kind === "grid") this.putGrid(last.deck, last.track, last.value);
     else this.putMark(last.deck, last.track, last.mark, last.value);
   }
 
@@ -299,6 +315,29 @@ export class Strip {
   moveGrid(index: number, frames: number, again = false) {
     const grid = this.deck(index)?.grid;
     if (grid) this.setGrid(index, { ...grid, origin: grid.origin + frames }, again);
+  }
+
+  /** One tempo for a track that has more, for when they are wrong. From then
+   * on it is a grid like any other, and Undo brings them back. */
+  oneTempo(index: number) {
+    const deck = this.deck(index);
+    if (!deck?.flexible || !deck.usual) return;
+    this.undoable = [...this.undoable, { kind: "tempos", deck: index, track: deck.track }];
+    this.putGrid(index, deck.track, settled(deck.usual, deck.rate));
+  }
+
+  /** The grid at `frame`, which can have another tempo than the playhead. */
+  gridAt(index: number, frame: number): Grid | null {
+    const deck = this.deck(index);
+    return deck?.tempos.length ? lineAt(deck.tempos, deck.rate, frame) : (deck?.grid ?? null);
+  }
+
+  /** The frame `beats` after `frame`. Null without a grid. */
+  beatsFrom(index: number, frame: number, beats: number): number | null {
+    const deck = this.deck(index);
+    if (!deck?.grid) return null;
+    const tempos = deck.tempos.length ? deck.tempos : [stretchOf(deck.grid, deck.rate)];
+    return frameOf(tempos, beatAt(tempos, frame) + beats);
   }
 
   /** Without a grid, the playhead becomes beat 1. */
@@ -338,9 +377,9 @@ export class Strip {
     if (!mark || !deck) return;
     if (beats == null) {
       this.setMark(index, id, { kind: mark.kind, slot: mark.slot, frame: mark.frame });
-    } else if (deck.grid) {
-      const endFrame = mark.frame + beats * beatFrames(deck.grid, deck.rate);
-      if (endFrame <= deck.length) this.setMark(index, id, { ...mark, endFrame });
+    } else {
+      const endFrame = this.beatsFrom(index, mark.frame, beats);
+      if (endFrame != null && endFrame <= deck.length) this.setMark(index, id, { ...mark, endFrame });
     }
   }
 

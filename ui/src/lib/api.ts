@@ -1,3 +1,5 @@
+import type { Stretch } from "./tempos.ts";
+
 export type TrackRow = {
   id: number;
   title: string;
@@ -62,6 +64,8 @@ export type TrackView = {
   bpm: number | null;
   originFrame: number | null;
   grid: "fixed" | "flexible" | null;
+  /** The parts that keep one tempo. Empty unless the grid is flexible, and `bpm` is then the usual tempo. */
+  tempos: Stretch[];
   durationFrames: number | null;
   sampleRate: number | null;
   waveformBytes: number;
@@ -191,6 +195,8 @@ export type DeckLive = {
   cues?: CueMark[];
   /** The grid the deck plays on. An edit moves it before the catalogue has it. */
   grid?: { bpm: number; origin: number } | null;
+  /** The tempo changes along the track, and `grid` is the part under the playhead. */
+  flexible?: boolean;
   keyLock?: boolean;
   /** The tempo is on its way to another. */
   gliding?: boolean;
@@ -240,6 +246,7 @@ export type Control =
   | { do: "glide"; deck: number; tempo: number; beats: number }
   | { do: "stopGlide"; deck: number }
   | { do: "grid"; deck: number; trackId: number; grid: { bpm: number; origin: number } | null }
+  | { do: "followTempos"; deck: number; trackId: number }
   | { do: "mark"; deck: number; trackId: number; mark: MarkSlot; frame: number; endFrame: number | null; auto: boolean }
   | { do: "clearMark"; deck: number; trackId: number; mark: MarkSlot };
 
