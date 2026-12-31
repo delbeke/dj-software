@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use dj_library::{Grid, Library};
 use serde::{Deserialize, Serialize};
-use dj_protocol::{BeatGrid, Command, Control};
+use dj_protocol::{AutoplayAsk, BeatGrid, Command, Control};
 
 use crate::booth::Stage;
 use crate::output::Directed;
@@ -33,9 +33,9 @@ const LOOP_BEATS: std::ops::RangeInclusive<f64> = 0.0625..=64.0;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct LoadedFrom {
-    playlist_id: i64,
+    pub(crate) playlist_id: i64,
     /// The place in it. A smart playlist has none.
-    entry_id: Option<i64>,
+    pub(crate) entry_id: Option<i64>,
 }
 
 /// The file on a deck, for the write-back.
@@ -71,6 +71,8 @@ pub(crate) struct Desk {
     waiting: Mutex<(Option<Instant>, Vec<Waiting>)>,
     /// The cues each deck held at the last look, without its loop.
     seen: Mutex<[Option<(i64, DeckCues)>; 2]>,
+    /// What the screen asked of autoplay, until its thread takes it.
+    asks: Mutex<Vec<AutoplayAsk>>,
 }
 
 impl Desk {
@@ -86,7 +88,16 @@ impl Desk {
             loaded: Mutex::new([None, None]),
             waiting: Mutex::new((None, Vec::new())),
             seen: Mutex::new([None, None]),
+            asks: Mutex::new(Vec::new()),
         }
+    }
+
+    /// What the screen asked of autoplay since the last time.
+    pub(crate) fn take_asks(&self) -> Vec<AutoplayAsk> {
+        self.asks
+            .lock()
+            .map(|mut asks| std::mem::take(&mut *asks))
+            .unwrap_or_default()
     }
 
     /// Where the track on each deck was loaded from.
@@ -120,6 +131,11 @@ impl Desk {
             }
             Control::Crossfader { on } => self.send(0, Command::SetCrossfaderOn(on)),
             Control::AutoGain { on } => self.send(0, Command::SetAutoGainOn(on)),
+            Control::Autoplay { ask } => {
+                if let Ok(mut asks) = self.asks.lock() {
+                    asks.push(ask);
+                }
+            }
             Control::LoadLock { on } => self.stage.set_load_lock(on),
             Control::Play { deck, track_id, on } => {
                 let command = if on { Command::Play } else { Command::Pause };
@@ -334,7 +350,7 @@ impl Desk {
         }
     }
 
-    fn send(&self, deck: u8, command: Command) {
+    pub(crate) fn send(&self, deck: u8, command: Command) {
         if let Ok(mut producer) = self.producer.lock() {
             let _ = producer.push(Directed { deck, command });
         }

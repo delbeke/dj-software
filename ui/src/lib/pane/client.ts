@@ -25,6 +25,11 @@ async function send<T>(method: string, path: string, body?: unknown): Promise<T>
   return (await response.json()) as T;
 }
 
+/** Play a playlist from this row, or from the top. */
+export function startAutoplay(playlistId: number, from: Row | null): Promise<unknown> {
+  return send("POST", "/api/autoplay", { playlistId, entryId: from?.entryId ?? null, trackId: from?.id ?? null });
+}
+
 export type Tree = { nodes: NodeView[]; sessions: SessionView[] };
 
 export function readTree(): Promise<Tree> {

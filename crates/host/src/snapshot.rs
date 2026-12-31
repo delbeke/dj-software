@@ -46,6 +46,8 @@ pub struct Snapshot {
 pub struct DeckShot {
     /// The catalogue's track on this deck.
     pub track: Option<i64>,
+    /// How often this deck was given a track.
+    pub installs: u64,
     /// Whether the auto gain comes from the track, not from a guess.
     pub measured: bool,
     /// Absent until a file is on the deck. Its first decoded chunk is enough,
@@ -150,6 +152,7 @@ impl DeckShot {
         let sample_rate = deck.sample_rate();
         Some(Self {
             track: None,
+            installs: 0,
             measured: false,
             sample_rate,
             position: deck.position_frames(),

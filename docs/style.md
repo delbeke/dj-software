@@ -35,7 +35,7 @@ Names and prose are not boxed: titles, artists, menus, dialogs, messages. They s
 
 ## Blinking
 
-Blinking is for something that needs a hand within seconds. Today that is two things: the time left on a playing deck, below 5 seconds, and the pitch of a loaded track that is stretched too far and has not started, while another can still be chosen. A deck in a loop is not running out, so its time does not blink. Adding a third one is a decision for Pieter.
+Blinking is for something that needs a hand within seconds. Today that is two things: the time left on a playing deck, below 5 seconds, and the pitch of a loaded track that is stretched too far and has not started, while another can still be chosen. A deck in a loop is not running out, so its time does not blink. Nor does that of a track that autoplay follows with another. Adding a third one is a decision for Pieter.
 
 - A hard swap every 250 ms, two blinks per second, no fade. Never faster than three per second.
 - The second half is `#ff3a26` text on `#2b0703`, so the value is readable in both halves.
@@ -126,7 +126,7 @@ The wave is three bands, split where the deck EQ splits them, so a colour is the
 |---|---|---|---|
 | BPM | Within 0.05 of the other deck, half and double time included | Off, within reach of the tempo fader | Out of reach of the fader at the range it is set to, ±8% at first |
 | Key | Same key, one step on the wheel, or relative major or minor | Two steps, or one step and a change of mode | Anything further |
-| Time left | — | Below 30 s | Below 10 s, blinking below 5 s while playing |
+| Time left, except when [autoplay](#the-autoplay-bar) goes on by itself | — | Below 30 s | Below 10 s, blinking below 5 s while playing |
 | Pitch | — | — | Further from the recorded speed than the fader reaches, blinking until the deck plays |
 
 In the 200 px column, BPM and time left are the wide boxes, and key and pitch are the narrow ones beside them.
@@ -150,6 +150,19 @@ The key is shown as the catalogue stores it, a note name such as `C#m`. The rule
 - A bar is for work somebody waits for with a USB stick in their hand: an import and an export. It is 8 px high and square, the box ink on the box ground, so it is as quiet as a box in `idle`. It never turns green, orange, or red. A problem is told in words when the work is done.
 - Under it, `Track 14 of 38` is at the left and `about 4 min left` at the right, and the title of the track is below in the quiet text. The time appears after three seconds. In the last minute it counts in tens of seconds.
 - The bar follows the bytes, not the number of tracks, because one file can be twenty times another.
+
+## The autoplay bar
+
+What it does is in [direction.md](direction.md#autoplay). [design/autoplay-bar.html](../design/autoplay-bar.html) is the working example. The words are worked out in `ui/src/lib/autoplay.ts`, and `ui/src/lib/AutoplayBar.svelte` draws them.
+
+- 60 px high, over the full width, between the settings strip and the library, on the ground of a box. The block at the left has the two teals swapped, `#c3f1f0` under `#143540` text, with `AUTOPLAY` at 21 px. That light block is what a DJ sees from the other side of the booth. Nothing else on the screen uses it.
+- Paused, the block reads `PAUSED`. It does not blink, because nothing has to be done.
+- The keys are keys: grey, with flat shapes on an 18 px grid for previous, play, pause, and next. The shape in the middle is what a press does.
+- Wells in the bar are `#0b222a`: the deck number, the line of the playlist, and the next track. The line is 6 px high and not a control. It shows how much of the playlist is gone, and the time beside it is what the playlist still takes, with hours when there are any. The time left of the track is on its deck.
+- The next track is `warn` with `Fader down` when it cannot be heard where it waits, and names the deck to open. `Deck 2 is yours` is a fact and stays `idle`. Without a next track the well is hatched and says why.
+- Over, the bar is grey, says why, and has one key: Close.
+- Below 1180 px the next track and the keys are narrower. Below 1060 px the artist goes.
+- While autoplay has a next track, the time left on its deck stays `idle` to the end, because the end needs no hand. On the last track the usual warnings are back. The BPM and the key of the track that waits are not compared, because it is not mixed in.
 
 ## In the code
 

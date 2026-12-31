@@ -4,6 +4,7 @@
   let {
     text,
     small = "",
+    icon = "",
     on = undefined,
     off = false,
     title = undefined,
@@ -12,6 +13,8 @@
   }: {
     text: string;
     small?: string;
+    /** A flat shape on an 18 px grid in the place of the text, which then names it. */
+    icon?: string;
     /** A key that stays pressed. Leave it out for one that does a thing once. */
     on?: boolean;
     off?: boolean;
@@ -55,13 +58,18 @@
 <button
   type="button"
   class="key"
-  class:word={/^[A-Za-z]/.test(text)}
+  class:word={!icon && /^[A-Za-z]/.test(text)}
+  aria-label={icon ? text : undefined}
   aria-pressed={on}
   disabled={off}
-  {title}
+  title={title ?? (icon ? text : undefined)}
   onpointerdown={down}
   onclick={(event) => event.detail === 0 && press(event.shiftKey, false)}
 >
-  <span>{text}</span>
+  {#if icon}
+    <svg viewBox="0 0 18 18" aria-hidden="true"><path d={icon} /></svg>
+  {:else}
+    <span>{text}</span>
+  {/if}
   {#if small}<small>{small}</small>{/if}
 </button>

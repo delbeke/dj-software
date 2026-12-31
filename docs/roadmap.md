@@ -25,6 +25,7 @@ Built, with a check or a small addition left:
 - [ ] 24: rekordbox USB sticks
 - [ ] 25: Ready for a live set
 - [ ] 26: A download for everybody
+- [ ] 27: Autoplay
 
 Finished:
 
@@ -439,6 +440,17 @@ Someone who does not write software can install the app.
 - [x] The README starts with a picture and a download
 - [ ] Publish the first version
 - [ ] Install it on a computer that never had the build tools, and mix on it
+
+## 27. Autoplay
+
+Background music before a party. How it behaves is in [direction.md](direction.md#autoplay).
+
+- [x] The working example of the bar, with every state
+- [x] A deck waits for the end of the other one and starts on that sample, and a skipped track fades out
+- [x] The host picks the tracks, loads ahead on the free deck, skips what cannot be played, and gives way to the DJ
+- [x] Autoplay in the menu of a playlist and a smart playlist, and the bar above the library
+- [ ] Try it on the FLX4: a closed fader, the crossfader to one side, a load on the free deck, and taking over
+- [ ] Pieter leaves it on for an evening, with a playlist that repeats
 
 ## Later
 

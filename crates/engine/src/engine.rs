@@ -8,6 +8,7 @@ use crate::deck::Deck;
 use crate::echo::Echo;
 use crate::eq::Glide;
 use crate::limiter::Limiter;
+use crate::queue::Queued;
 use crate::sync::Sync;
 
 /// Most frames rendered between two sync updates. The per-deck buffers are this long.
@@ -87,6 +88,8 @@ pub struct Engine {
     armed: Option<usize>,
     /// The master cue that will launch `armed`. Empty while none is ahead.
     armed_at: Option<f64>,
+    /// Deck waiting for the end of the other one. See `queue.rs`.
+    pub(crate) queued: Option<Queued>,
     /// Per deck, the output frames left until a play press that came before
     /// the beat starts it. Counted on the output, so a loop or a pause on the
     /// other deck cannot hold it up. One slot per deck, so a press never
@@ -133,6 +136,7 @@ impl Engine {
             master: None,
             armed: None,
             armed_at: None,
+            queued: None,
             pending_plays: vec![None; count],
         }
     }
@@ -465,8 +469,11 @@ impl Engine {
                 let _ = self.arm_start_on_next_cue(deck);
             }
             Command::ClearStartOnNextCue => self.clear_start_on_next_cue(),
+            Command::ClearQueue => self.queued = None,
             // Everything below is for a deck that exists.
             _ if deck >= self.decks.len() => {}
+            Command::QueueAtEnd => self.queue_at_end(deck),
+            Command::FadeOut(seconds) => self.fade_out(deck, seconds),
             Command::Sync => self.press_sync(deck),
             Command::SetTempo(_) | Command::GlideTempo { .. } => self.change_tempo(deck, command),
             Command::StopGlide => {
@@ -558,6 +565,7 @@ impl Engine {
         let mut offset = 0;
         let len = master.len().min(cue.len());
         while offset < len {
+            self.follow_queued();
             self.elect_master();
             self.refresh_armed_cue();
             self.fire_events();
@@ -808,7 +816,9 @@ impl Engine {
     }
 
     fn frames_until_event(&self, room: usize) -> usize {
-        let mut take = room.min(self.frames_until_armed_cue(room));
+        let mut take = self
+            .frames_until_armed_cue(room)
+            .min(self.frames_until_queued(room));
         for &left in self.pending_plays.iter().flatten() {
             take = take.min(left.ceil().max(0.0) as usize);
         }

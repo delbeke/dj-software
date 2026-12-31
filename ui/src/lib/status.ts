@@ -89,9 +89,13 @@ export function pitchStatus(tempo: number | null, playing: boolean, reach = 0.08
   return { state: "alarm", label: "Far %", blink: !playing };
 }
 
-/** `looping` holds the blink: a deck in a loop is not running out. */
-export function timeStatus(left: number | null, playing: boolean, looping: boolean): { state: State; blink: boolean } {
+/**
+ * `looping` holds the blink: a deck in a loop is not running out. `followed`
+ * is autoplay with a next track, where nobody has to act on the end.
+ */
+export function timeStatus(left: number | null, playing: boolean, looping: boolean, followed = false): { state: State; blink: boolean } {
   if (left == null || !Number.isFinite(left)) return { state: "none", blink: false };
+  if (followed) return { state: "idle", blink: false };
   const state = left < ALARM_S ? "alarm" : left < WARN_S ? "warn" : "idle";
   return { state, blink: playing && !looping && left > 0 && left < BLINK_S };
 }

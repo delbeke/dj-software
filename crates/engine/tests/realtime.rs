@@ -152,6 +152,15 @@ fn commands_and_rendering_do_not_allocate() {
             engine.process(&mut buffer);
         }
         engine.apply(1, Command::StopGlide);
+        engine.apply(1, Command::Pause);
+        engine.apply(1, Command::QueueAtEnd);
+        engine.process(&mut buffer);
+        engine.apply(1, Command::ClearQueue);
+        engine.apply(1, Command::QueueAtEnd);
+        engine.apply(0, Command::FadeOut(0.02));
+        for _ in 0..5 {
+            engine.process(&mut buffer);
+        }
     });
     assert_eq!(
         allocations, 0,

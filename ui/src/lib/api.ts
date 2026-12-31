@@ -228,6 +228,7 @@ export type Control =
   | { do: "crossfader"; on: boolean }
   | { do: "loadLock"; on: boolean }
   | { do: "autoGain"; on: boolean }
+  | { do: "autoplay"; ask: AutoplayAsk }
   | { do: "play"; deck: number; trackId: number; on: boolean }
   | { do: "returnToCue"; deck: number; trackId: number }
   | { do: "jumpCue"; deck: number; trackId: number; mark: MarkSlot }
@@ -255,6 +256,35 @@ export type AnalysisLive = {
   held?: boolean;
 };
 
+/** A key on the autoplay bar. */
+export type AutoplayAsk =
+  | { to: "play" | "repeat" | "stop"; on: boolean }
+  | { to: "next" | "previous" | "close" };
+
+/** Autoplay, from its start until its bar is closed. */
+export type AutoplayLive = {
+  playlistId: number;
+  name: string;
+  /** Null once the track is no longer in the playlist. */
+  index: number | null;
+  total: number;
+  /** The seconds of the playlist before this track, of this track, and after it. */
+  before: number;
+  length: number;
+  after: number;
+  deck: number;
+  trackId: number;
+  title: string;
+  artist: string;
+  /** Null when autoplay ends after this track. `deck` is where it plays with the faders as they are. */
+  next: { title: string; artist: string; deck: number; faderDown: boolean } | null;
+  /** The DJ loaded the other deck, so autoplay leaves it alone. */
+  theirs: boolean;
+  repeat: boolean;
+  stopping: boolean;
+  over: { why: "finished" | "stopped" | "nothing" } | { why: "taken"; deck: number } | null;
+};
+
 /** The playlist a track was loaded from. A smart playlist has no entries. */
 export type LoadedFrom = { playlistId: number; entryId: number | null };
 
@@ -270,6 +300,8 @@ export type LiveMessage = {
   catalogue?: number;
   /** Null before the first run. */
   analysis?: AnalysisLive | null;
+  /** Null while autoplay is off. */
+  autoplay?: AutoplayLive | null;
   /** Every browse-knob click since the host started, clockwise positive. */
   browse?: number;
   /** Every browse-knob press since the host started. */

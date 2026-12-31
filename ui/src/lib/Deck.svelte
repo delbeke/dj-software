@@ -21,6 +21,7 @@
     track,
     live,
     against,
+    followed,
     strip,
     timeline,
     zoom,
@@ -32,6 +33,8 @@
     live: Stamp | null;
     /** What this deck is mixed into. Null on the deck that leads. */
     against: { bpm: number | null; key: string | null } | null;
+    /** Autoplay goes on after this track, so its end is not a warning. */
+    followed: boolean;
     strip: Strip;
     /** Places the overviews of both decks on one time. */
     timeline: Timeline;
@@ -86,7 +89,7 @@
   const bpmIs = $derived(bpmStatus(grid?.bpm ?? null, bpm, against?.bpm ?? null, strip.range));
   const keyIs = $derived(keyStatus(view?.musicalKey ?? null, against?.key ?? null));
   const pitchIs = $derived(pitchStatus(view ? tempo : null, live?.playing ?? false, strip.range));
-  const timeIs = $derived(timeStatus(left, live?.playing ?? false, live?.loopEnd != null));
+  const timeIs = $derived(timeStatus(left, live?.playing ?? false, live?.loopEnd != null, followed));
   let head: Glide | null = null;
   let ghostHead: Glide | null = null;
 

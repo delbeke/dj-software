@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 
 use cpal::traits::{DeviceTrait, StreamTrait};
 use cpal::StreamConfig;
-use dj_engine::{Audio, BeatGrid, CueSlot, Engine, Pad, HOT_CUES, MEMORY_CUES};
+use dj_engine::{Audio, BeatGrid, Command, CueSlot, Engine, Pad, HOT_CUES, MEMORY_CUES};
 use dj_protocol::{ColorFxState, CuePoint, DeckState, GainState, LiveState};
 use rtrb::Consumer;
 
@@ -25,6 +25,7 @@ use crate::handover::{Handover, LoadTicket};
 use crate::heard::{Meter, Sent, Verdict, Watch};
 use crate::output::{render_engine, Directed};
 use crate::panel::Panel;
+use crate::played::crossfader_gain;
 use crate::priority::Raised;
 use crate::snapshot::{DeckCues, DeckShot, Snapshot, DECKS};
 use crate::strain::{Pace, Strain};
@@ -32,6 +33,25 @@ use crate::{f32_config, find_device, HostError};
 use dj_controllers::State;
 
 const RETIRED: usize = 8;
+
+/// What a deck does with a track that autoplay put on it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Go {
+    Now,
+    /// When the other deck reaches its end.
+    AtEnd,
+    Wait,
+}
+
+/// A load by autoplay. It follows no beat and starts at the first sound.
+#[derive(Debug, Clone, Copy)]
+pub struct Auto {
+    /// Where it starts, in source frames. The main cue stays where it is.
+    pub start: f64,
+    pub go: Go,
+    /// Go back to the recorded speed.
+    pub recorded: bool,
+}
 
 /// A file ready for one deck. Built off the audio thread.
 pub struct Prepared {
@@ -47,6 +67,8 @@ pub struct Prepared {
     pub main: Option<f64>,
     pub hot: [Option<Pad>; HOT_CUES],
     pub memory: [Option<f64>; MEMORY_CUES],
+    /// Nothing for a load by hand.
+    pub auto: Option<Auto>,
 }
 
 /// Shared with the callback. Every field is an atomic or a pointer the
@@ -61,6 +83,8 @@ pub struct Stage {
     /// a track comes with its own cues and position.
     installed: [AtomicI64; DECKS],
     measured: [AtomicBool; DECKS],
+    /// How often each deck was given a track.
+    given: [AtomicU64; DECKS],
     installs: AtomicU64,
     /// A deck that plays refuses another track.
     load_lock: AtomicBool,
@@ -80,6 +104,7 @@ impl Stage {
             retired_at: AtomicU64::new(0),
             installed: std::array::from_fn(|_| AtomicI64::new(-1)),
             measured: std::array::from_fn(|_| AtomicBool::new(false)),
+            given: std::array::from_fn(|_| AtomicU64::new(0)),
             installs: AtomicU64::new(0),
             load_lock: AtomicBool::new(true),
             panel: Arc::new(Panel::new(&Engine::new(48_000))),
@@ -109,10 +134,31 @@ impl Stage {
             .unwrap_or(-1)
     }
 
-    /// The count of loads, once `track` is on `deck`.
-    pub fn landed(&self, deck: usize, track: i64) -> Option<u64> {
+    /// How often `deck` was given a track.
+    pub fn installs(&self, deck: usize) -> u64 {
         self.panel
-            .look(|shot| (shot.deck(deck)?.track == Some(track)).then_some(shot.revision))
+            .look(|shot| shot.deck(deck).map(|deck| deck.installs))
+            .unwrap_or(0)
+    }
+
+    /// The count of loads, and of loads on this deck, once `track` is on it
+    /// and came after the first `before` of them.
+    pub fn landed(&self, deck: usize, track: i64, before: u64) -> Option<(u64, u64)> {
+        self.panel.look(|shot| {
+            let there = shot.deck(deck)?;
+            (there.track == Some(track) && there.installs > before)
+                .then_some((shot.revision, there.installs))
+        })
+    }
+
+    /// The decks as the callback last left them.
+    pub fn look<R>(&self, look: impl FnOnce(&Snapshot) -> R) -> R {
+        self.panel.look(look)
+    }
+
+    /// The deck is on the main output: its fader and the crossfader are open.
+    pub fn heard(&self, deck: usize) -> bool {
+        self.gain(deck as u8) * crossfader_gain(deck, self.crossfader()) > FADER_DOWN
     }
 
     /// Put a file that waits on its deck. Called at the start of the buffer.
@@ -152,7 +198,16 @@ impl Stage {
             }
             engine.set_auto_gain(index, load.gain);
             self.measured[index].store(load.measured, Ordering::Relaxed);
+            if let Some(auto) = load.auto {
+                deck_for_autoplay(engine, index, auto);
+            }
             engine.loaded(index);
+            match load.auto.map(|auto| auto.go) {
+                Some(Go::Now) => engine.start_alone(index),
+                Some(Go::AtEnd) => engine.apply(index, Command::QueueAtEnd),
+                Some(Go::Wait) | None => {}
+            }
+            self.given[index].fetch_add(1, Ordering::Relaxed);
             self.installed[index].store(load.track_id, Ordering::Relaxed);
             self.installs.fetch_add(1, Ordering::Relaxed);
             self.retire(load);
@@ -168,6 +223,7 @@ impl Stage {
             if let Some(deck) = deck {
                 let track = self.installed[index].load(Ordering::Relaxed);
                 deck.track = (track >= 0).then_some(track);
+                deck.installs = self.given[index].load(Ordering::Relaxed);
                 deck.measured = self.measured[index].load(Ordering::Relaxed);
             }
         }
@@ -297,6 +353,21 @@ impl Stage {
 impl Drop for Stage {
     fn drop(&mut self) {
         self.drain();
+    }
+}
+
+/// Sync goes off before the engine hears of the load, or the deck would take
+/// the tempo of the other one.
+fn deck_for_autoplay(engine: &mut Engine, index: usize, auto: Auto) {
+    engine.turn_sync_off();
+    if auto.recorded {
+        // Not the fader: the screen then shows that the fader is elsewhere.
+        engine.apply(index, Command::GlideTempo { to: 1.0, beats: 0.0 });
+    }
+    if let Some(deck) = engine.deck_mut(index) {
+        // A loop on a pad would keep the playlist on one track.
+        deck.set_auto_loops(false);
+        deck.seek_frames(auto.start);
     }
 }
 
@@ -711,7 +782,7 @@ fn open_device(query: Option<&str>) -> Result<Opened, HostError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dj_engine::{Command, SyncMode};
+    use dj_engine::SyncMode;
     use rtrb::RingBuffer;
 
     /// The whole of a load that nothing else gets in the way of.
@@ -912,6 +983,7 @@ mod tests {
                 main: Some(50.0),
                 hot,
                 memory,
+                auto: None,
             },
         );
         let mut data = vec![0.0f32; 64];
@@ -919,8 +991,9 @@ mod tests {
         service(&mut engine, &stage, &mut consumer, &mut data, 2);
         let deck = engine.deck(0).unwrap();
         assert_eq!(stage.track(0), 7);
-        assert_eq!(stage.landed(0, 7), Some(1));
-        assert_eq!(stage.landed(0, 8), None);
+        assert_eq!(stage.landed(0, 7, 0), Some((1, 1)));
+        assert_eq!(stage.landed(0, 7, 1), None, "that load was there before");
+        assert_eq!(stage.landed(0, 8, 0), None);
         let (track, cues) = stage.held(0).expect("cues to write back");
         assert_eq!((track, cues.main), (7, Some(50.0)));
         assert!(stage.held(1).is_none(), "a deck without a track");
@@ -963,6 +1036,7 @@ mod tests {
                 main: None,
                 hot: [None; 8],
                 memory: [None; MEMORY_CUES],
+                auto: None,
             },
         );
         service(&mut engine, &stage, &mut consumer, &mut data, 2);
@@ -1024,6 +1098,7 @@ mod tests {
                 main: None,
                 hot: [None; 8],
                 memory: [None; MEMORY_CUES],
+                auto: None,
             },
         );
         let mut install = vec![0.0f32; 64];
@@ -1081,6 +1156,7 @@ mod tests {
                 main: None,
                 hot: [None; 8],
                 memory: [None; MEMORY_CUES],
+                auto: None,
             },
         );
         let mut data = vec![0.0f32; 64];
@@ -1128,6 +1204,7 @@ mod tests {
                 main: Some(10_000.0),
                 hot,
                 memory: [None; MEMORY_CUES],
+                auto: None,
             },
         );
         put(
@@ -1145,6 +1222,7 @@ mod tests {
                 main: Some(100.0),
                 hot: [None; 8],
                 memory: [None; MEMORY_CUES],
+                auto: None,
             },
         );
         let mut data = vec![0.0f32; 64];
@@ -1346,6 +1424,12 @@ mod tests {
             assert_eq!(serve(&stage), 0, "track {track}");
             assert_eq!(stage.track(0), track);
         }
+        for (deck, go) in [(0, Go::Now), (1, Go::AtEnd), (1, Go::Wait)] {
+            let auto = Some(Auto { start: 5.0, go, recorded: true });
+            put(&stage, deck, Prepared { auto, ..silent(3) });
+            assert_eq!(serve(&stage), 0, "an autoplay load, {go:?}");
+            assert_eq!(stage.track(deck), 3);
+        }
         let left = |stage: &Stage| {
             let held = |slot: &&AtomicPtr<Prepared>| !slot.load(Ordering::Acquire).is_null();
             stage.retired.iter().filter(held).count()
@@ -1365,6 +1449,7 @@ mod tests {
             main: None,
             hot: [None; 8],
             memory: [None; MEMORY_CUES],
+            auto: None,
         }
     }
 }

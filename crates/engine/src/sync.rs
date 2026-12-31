@@ -80,6 +80,7 @@ impl Engine {
         if self.master == Some(deck) {
             self.sync.passed_over = None;
         }
+        self.drop_queued(deck);
         if self.sync.anchor == Some(deck) {
             self.sync.anchor = None;
         }
@@ -95,7 +96,7 @@ impl Engine {
 
     /// The deck `deck` is compared with: one that plays before one that does
     /// not, and then the anchor. Nothing when no other deck has a file.
-    fn other(&self, deck: usize) -> Option<usize> {
+    pub(crate) fn other(&self, deck: usize) -> Option<usize> {
         (0..self.decks.len())
             .filter(|index| *index != deck && self.decks[*index].sample_rate().is_some())
             .max_by_key(|index| {
@@ -154,7 +155,7 @@ impl Engine {
     /// The beat sync button.
     pub(crate) fn press_sync(&mut self, deck: usize) {
         if self.sync.mode != SyncMode::Off {
-            self.sync_off();
+            self.turn_sync_off();
             return;
         }
         self.sync.mode = SyncMode::On;
@@ -166,8 +167,8 @@ impl Engine {
         }
     }
 
-    /// Both tempos stay as they are.
-    fn sync_off(&mut self) {
+    /// Sync off for both decks. Both tempos stay as they are.
+    pub fn turn_sync_off(&mut self) {
         self.sync.mode = SyncMode::Off;
         self.sync.offsets.fill(0.0);
         for deck in &mut self.decks {
@@ -410,12 +411,12 @@ impl Engine {
                 self.engage(deck, other);
                 self.sync.mode = SyncMode::Semi;
             } else {
-                self.sync_off();
+                self.turn_sync_off();
             }
             return;
         }
         if before != Some(grid.bpm) && !self.rematch(deck, other) {
-            self.sync_off();
+            self.turn_sync_off();
             return;
         }
         if let (Some(old), Some(new)) = (old, self.grid_error(deck, position, other)) {

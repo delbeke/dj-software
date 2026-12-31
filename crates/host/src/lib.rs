@@ -3,6 +3,7 @@
 //! callback reads chunks that are already published.
 
 mod analysis;
+mod autoplay;
 mod awake;
 mod backup;
 mod booth;
@@ -23,6 +24,7 @@ mod heap;
 mod solo;
 mod latest;
 mod library;
+mod load;
 mod midi;
 mod mix;
 mod output;
