@@ -74,7 +74,12 @@ pub struct DeckShot {
     /// Low, mid, high.
     pub eq: [f64; 3],
     pub filter: f64,
+    /// The grid under the playhead.
     pub grid: Option<BeatGrid>,
+    /// The tempo of the track changes, and `grid` with it.
+    pub flexible: bool,
+    /// Length of the active loop in beats. Absent without a loop or a grid.
+    pub loop_beats: Option<f64>,
     pub loop_region: Option<(f64, f64)>,
     pub loop_in: Option<f64>,
     pub slip: Option<f64>,
@@ -176,6 +181,8 @@ impl DeckShot {
             eq: [EqBand::Low, EqBand::Mid, EqBand::High].map(|band| deck.eq(band).into()),
             filter: deck.filter().into(),
             grid: deck.grid(),
+            flexible: deck.is_flexible(),
+            loop_beats: deck.loop_beats(),
             loop_region: deck.loop_region(),
             loop_in: deck.pending_loop_in(),
             slip: deck.slip_position(),
@@ -185,13 +192,6 @@ impl DeckShot {
                 .map(|(_, frame)| frame),
             cues: DeckCues::of(deck),
         })
-    }
-
-    /// Length of the active loop in beats. Absent without a loop or a grid.
-    pub fn loop_beats(&self) -> Option<f64> {
-        let (start, end) = self.loop_region?;
-        let beat = self.grid?.beat_frames(self.sample_rate?);
-        (beat > 0.0 && beat < f64::MAX).then(|| (end - start) / beat)
     }
 
     /// The deck has reached the end of its file and stopped there.

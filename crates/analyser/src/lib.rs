@@ -25,7 +25,7 @@ mod waveform;
 
 pub use key::{estimate_key, Key};
 pub use loudness::{measure_loudness, Loudness};
-pub use parts::{find_parts, Part, PartKind};
+pub use parts::{find_parts, find_parts_along, Part, PartKind};
 pub use waveform::{
     decode_waveform, encode_waveform, measure_waveform, Waveform, SLICES_PER_SECOND, WAVEFORM_MAGIC,
 };

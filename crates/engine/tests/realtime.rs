@@ -190,7 +190,7 @@ fn following_a_tempo_that_changes_does_not_allocate() {
     let mut buffer = [[0.0f32; 2]; 512];
     let mut old = None;
     let allocations = counted(|| {
-        old = engine.deck_mut(1).unwrap().set_tempos(map.take());
+        assert!(engine.deck_mut(1).unwrap().set_tempos(map.take()).is_none());
         engine.loaded(1);
         engine.apply(0, Command::Play);
         engine.apply(1, Command::Play);

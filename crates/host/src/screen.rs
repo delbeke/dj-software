@@ -20,6 +20,7 @@ use std::time::{Duration, Instant};
 
 use dj_engine::Command;
 use dj_library::{CueKind, Error as LibraryError, Grid, Library, Query};
+use dj_protocol::{BeatGrid, Stretch, TempoMap};
 use rtrb::RingBuffer;
 use serde::{Deserialize, Serialize};
 
@@ -1026,11 +1027,12 @@ fn track_view(library: &Library, id: i64) -> Result<TrackView, Reply> {
     let grid = library
         .grid(id)
         .map_err(|err| Reply::text(500, "Internal Server Error", &err.to_string()))?;
-    let (bpm, origin_frame, mode) = match grid {
-        Some(Grid::Fixed { bpm, origin_frame }) => (Some(bpm), Some(origin_frame), Some("fixed")),
-        Some(Grid::Flexible { bpm, beats }) => (bpm, beats.first().copied(), Some("flexible")),
-        None => (None, None, None),
-    };
+    let line = grid.as_ref().and_then(crate::library::engine_grid);
+    let tempos = grid.as_ref().and_then(crate::library::engine_tempos);
+    let mode = grid.map(|grid| match grid {
+        Grid::Fixed { .. } => "fixed",
+        Grid::Flexible { .. } => "flexible",
+    });
     let cues = library
         .cues(id)
         .map_err(|err| Reply::text(500, "Internal Server Error", &err.to_string()))?;
@@ -1043,7 +1045,7 @@ fn track_view(library: &Library, id: i64) -> Result<TrackView, Reply> {
     let colour = library
         .colour(id)
         .map_err(|err| Reply::text(500, "Internal Server Error", &err.to_string()))?;
-    let parts = track_parts(&track.waveform, track.sample_rate, bpm, origin_frame, mode);
+    let parts = track_parts(&track.waveform, track.sample_rate, line, tempos.as_deref());
     Ok(TrackView {
         id: track.id,
         title: track.title,
@@ -1051,9 +1053,10 @@ fn track_view(library: &Library, id: i64) -> Result<TrackView, Reply> {
         album: track.album,
         colour,
         musical_key: track.musical_key,
-        bpm,
-        origin_frame,
+        bpm: line.map(|line| line.bpm),
+        origin_frame: line.map(|line| line.origin),
         grid: mode,
+        tempos: tempos.map_or_else(Vec::new, |tempos| tempos.stretches().to_vec()),
         duration_frames: track.duration_frames,
         sample_rate: track.sample_rate,
         waveform_bytes: track.waveform.len(),
@@ -1094,16 +1097,18 @@ fn track_view(library: &Library, id: i64) -> Result<TrackView, Reply> {
 }
 
 /// Our own names for the parts of a track. They are worked out each time from
-/// the stored picture and the grid, so they are never older than either. A
-/// flexible grid has no tempo to count bars with.
-fn track_parts(peaks: &[u8], rate: Option<u32>, bpm: Option<f64>, origin: Option<f64>, mode: Option<&str>) -> Vec<PartView> {
-    let (Some(rate), Some(bpm), Some(origin), Some("fixed")) = (rate, bpm, origin, mode) else {
+/// the stored picture and the grid, so they are never older than either.
+fn track_parts(peaks: &[u8], rate: Option<u32>, line: Option<BeatGrid>, tempos: Option<&TempoMap>) -> Vec<PartView> {
+    let (Some(rate), Some(line)) = (rate, line) else {
         return Vec::new();
     };
     let Some(wave) = dj_analyser::decode_waveform(peaks) else {
         return Vec::new();
     };
-    dj_analyser::find_parts(&wave, rate, bpm, origin)
+    match tempos {
+        Some(tempos) => dj_analyser::find_parts_along(&wave, rate, tempos),
+        None => dj_analyser::find_parts(&wave, rate, line.bpm, line.origin),
+    }
         .into_iter()
         .map(|part| PartView {
             kind: part.kind.name(),
@@ -1317,6 +1322,8 @@ struct TrackView {
     bpm: Option<f64>,
     origin_frame: Option<f64>,
     grid: Option<&'static str>,
+    /// The parts that keep one tempo, on a track where it changes.
+    tempos: Vec<Stretch>,
     duration_frames: Option<i64>,
     sample_rate: Option<u32>,
     waveform_bytes: usize,
@@ -1377,7 +1384,7 @@ mod tests {
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
-    use dj_library::{CueKind, Grid, Library, TrackDraft};
+    use dj_library::{Beat, CueKind, Grid, Library, TrackDraft};
 
     use super::*;
     use crate::load::{first_sound, onto_beat, prepare, stream_file};
@@ -1428,8 +1435,9 @@ mod tests {
         assert_eq!(parts(Some(fixed(0.0))), there);
         let moved = parts(Some(fixed(96.0)));
         assert_eq!(moved[1].1, 16.001, "0.001 of a bar later, with the grid");
-        let flexible = Grid::Flexible { bpm: Some(120.0), beats: vec![0.0, 24_000.0, 48_000.0] };
-        assert!(parts(Some(flexible)).is_empty(), "there is no one tempo");
+        let beats = (0..192).map(|number| Beat { number, frame: number as f64 * 24_000.0 }).collect();
+        let flexible = Grid::Flexible { bpm: Some(120.0), beats };
+        assert_eq!(parts(Some(flexible)), there, "bars are counted from beat to beat");
     }
 
     #[test]
@@ -1505,17 +1513,17 @@ mod tests {
             bpm: 120.0,
             origin: 1_255.0,
         });
-        assert_eq!(onto_beat(1_105.0, grid, 48_000, 0.05), 1_255.0, "just before the beat");
-        assert_eq!(onto_beat(26_000.0, grid, 48_000, 0.05), 25_255.0, "just after a later beat");
-        assert_eq!(onto_beat(13_000.0, grid, 48_000, 0.05), 13_000.0, "between beats");
-        assert_eq!(onto_beat(5_000.0, grid, 48_000, 0.05), 5_000.0, "too far from any beat");
-        assert_eq!(onto_beat(1_105.0, None, 48_000, 0.05), 1_105.0, "no grid yet");
+        assert_eq!(onto_beat(1_105.0, grid, None, 48_000, 0.05), 1_255.0, "just before the beat");
+        assert_eq!(onto_beat(26_000.0, grid, None, 48_000, 0.05), 25_255.0, "just after a later beat");
+        assert_eq!(onto_beat(13_000.0, grid, None, 48_000, 0.05), 13_000.0, "between beats");
+        assert_eq!(onto_beat(5_000.0, grid, None, 48_000, 0.05), 5_000.0, "too far from any beat");
+        assert_eq!(onto_beat(1_105.0, None, None, 48_000, 0.05), 1_105.0, "no grid yet");
         let early = Some(BeatGrid {
             bpm: 120.0,
             origin: -1_000.0,
         });
-        assert_eq!(onto_beat(200.0, early, 48_000, 0.05), 200.0, "a beat before the file");
-        assert_eq!(onto_beat(1_105.0, grid, 48_000, 0.0), 1_105.0, "a snap of 0 is off");
+        assert_eq!(onto_beat(200.0, early, None, 48_000, 0.05), 200.0, "a beat before the file");
+        assert_eq!(onto_beat(1_105.0, grid, None, 48_000, 0.0), 1_105.0, "a snap of 0 is off");
     }
 
     #[test]
@@ -2213,6 +2221,12 @@ mod tests {
         let file = dir.join("tone.wav");
         std::fs::write(&file, wav(&vec![0i16; 48_000])).unwrap();
         let db = dir.join("library.sqlite");
+        // Two tempos: 120 BPM, and 150 from beat 2 on.
+        let beats = [0.0, 24_000.0, 48_000.0, 67_200.0, 86_400.0];
+        let tempos = Grid::Flexible {
+            bpm: Some(120.0),
+            beats: beats.iter().zip(0..).map(|(frame, number)| Beat { number, frame: *frame }).collect(),
+        };
         let id = {
             let mut library = Library::open(&db).unwrap();
             let root = library.add_root(&dir).unwrap();
@@ -2232,10 +2246,7 @@ mod tests {
             library
                 .set_grid(
                     id,
-                    &Grid::Fixed {
-                        bpm: 120.0,
-                        origin_frame: 0.0,
-                    },
+                    &tempos,
                 )
                 .unwrap();
             library.set_cue(id, CueKind::Main, 24.0).unwrap();
@@ -2402,6 +2413,21 @@ mod tests {
             );
             assert_eq!(library.grid_analyser(id).unwrap(), None);
         }
+        assert_eq!(seen["decks"][0]["flexible"], false, "one tempo by hand");
+
+        // Undo brings the tempos back, on the deck and in the catalogue.
+        let undo = format!(r#"{{"do":"followTempos","deck":0,"trackId":{id}}}"#);
+        live.write_all(&masked(&undo)).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let stored = || library.lock().unwrap().grid(id).unwrap();
+        while Instant::now() < deadline
+            && (seen["decks"][0]["flexible"] != true || stored() != Some(tempos.clone()))
+        {
+            seen = serde_json::from_slice(&read_frame(&mut live)).unwrap();
+        }
+        assert_eq!(seen["decks"][0]["flexible"], true, "{seen}");
+        assert_eq!(seen["decks"][0]["grid"]["bpm"], 120.0, "{seen}");
+        assert_eq!(stored(), Some(tempos));
 
         // A cue set on the controller is kept when the deck takes a new file.
         producer

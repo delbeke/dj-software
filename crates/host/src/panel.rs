@@ -238,7 +238,7 @@ impl dj_controllers::State for Panel {
     }
 
     fn loop_beats(&self, deck: u8) -> Option<f64> {
-        self.deck(deck, None, DeckShot::loop_beats)
+        self.deck(deck, None, |shot| shot.loop_beats)
     }
 
     fn at_main_cue(&self, deck: u8) -> bool {

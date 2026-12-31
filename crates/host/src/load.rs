@@ -11,14 +11,14 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use dj_engine::Pad;
+use dj_engine::{Pad, TempoMap};
 use dj_library::{CueKind, Error as LibraryError, Library};
 
 use crate::analysis::Batch;
 use crate::booth::{Auto, Go, Prepared, Stage};
 use crate::desk::{Desk, LoadedFrom, OnDeck};
 use crate::handover::LoadTicket;
-use crate::library::{engine_grid, memory_frames, pad_of};
+use crate::library::{engine_grid, engine_tempos, memory_frames, pad_of};
 use crate::screen::Reply;
 
 /// How far into a track auto cue looks for the first sound. A quieter intro
@@ -118,7 +118,10 @@ impl Loader {
         };
         let auto_cue = sound
             .filter(|_| looked.main.is_none())
-            .map(|frame| onto_beat(frame, looked.grid, audio.sample_rate, self.cue_snap));
+            .map(|frame| {
+                let tempos = looked.tempos.as_deref();
+                onto_beat(frame, looked.grid, tempos, audio.sample_rate, self.cue_snap)
+            });
         if !ticket.current() {
             return Err(replaced());
         }
@@ -133,6 +136,7 @@ impl Loader {
                 track_id: track,
                 audio: Some(audio),
                 grid: looked.grid,
+                tempos: looked.tempos,
                 gain: crate::gain::auto_gain(looked.loudness, self.loudness),
                 measured,
                 main: looked.main.or(auto_cue),
@@ -223,14 +227,25 @@ pub(crate) fn first_sound(audio: &dj_engine::Audio, ticket: &LoadTicket, level: 
 /// The grid beat nearest `frame`, when it is within `snap` seconds and not
 /// before the start of the file. Otherwise `frame` itself. A track that is
 /// not analysed yet has no grid and keeps its first sound.
-pub(crate) fn onto_beat(frame: f64, grid: Option<dj_engine::BeatGrid>, sample_rate: u32, snap: f64) -> f64 {
-    grid.and_then(|grid| grid.beat_within(frame, sample_rate, snap * f64::from(sample_rate)))
-        .unwrap_or(frame)
+pub(crate) fn onto_beat(
+    frame: f64,
+    grid: Option<dj_engine::BeatGrid>,
+    tempos: Option<&TempoMap>,
+    sample_rate: u32,
+    snap: f64,
+) -> f64 {
+    let reach = snap * f64::from(sample_rate);
+    match tempos {
+        Some(tempos) => tempos.beat_within(frame, reach),
+        None => grid.and_then(|grid| grid.beat_within(frame, sample_rate, reach)),
+    }
+    .unwrap_or(frame)
 }
 
 pub(crate) struct LookedUp {
     path: PathBuf,
     grid: Option<dj_engine::BeatGrid>,
+    tempos: Option<Box<TempoMap>>,
     /// LUFS and sample peak, once the track is analysed.
     loudness: Option<(f64, f64)>,
     main: Option<f64>,
@@ -286,6 +301,7 @@ pub(crate) fn lookup(library: &Mutex<Library>, track_id: i64) -> Result<LookedUp
     Ok(LookedUp {
         path,
         grid: grid.as_ref().and_then(engine_grid),
+        tempos: grid.as_ref().and_then(engine_tempos),
         loudness,
         main,
         hot,
@@ -311,6 +327,7 @@ pub(crate) fn prepare(
             track_id,
             audio: Some(audio),
             grid: looked.grid,
+            tempos: looked.tempos,
             gain: 1.0,
             measured: true,
             main: looked.main,

@@ -6,7 +6,7 @@
 
 use std::path::{Path, PathBuf};
 
-use dj_engine::{BeatGrid, CueSlot, Deck, Pad, MEMORY_CUES};
+use dj_engine::{BeatGrid, CueSlot, Deck, Pad, TempoMap, MEMORY_CUES};
 use dj_library::{Cue, CueKind, Grid, Library, Query};
 
 pub use crate::analysis::analyse;
@@ -102,9 +102,10 @@ pub fn recall(deck: &mut Deck, db: &Path, file: &Path) -> bool {
         return false;
     };
     if let Ok(Some(grid)) = library.grid(id) {
-        if let Some(grid) = engine_grid(&grid) {
-            deck.set_grid(Some(grid));
+        if let Some(line) = engine_grid(&grid) {
+            deck.set_grid(Some(line));
         }
+        deck.set_tempos(engine_tempos(&grid));
     }
     let Ok(cues) = library.cues(id) else {
         return true;
@@ -146,6 +147,8 @@ pub(crate) fn memory_frames(cues: &[Cue]) -> [Option<f64>; MEMORY_CUES] {
     memory
 }
 
+/// The one tempo of a grid. On a flexible one it is the usual tempo, for a deck
+/// that has no use for every beat.
 pub(crate) fn engine_grid(grid: &Grid) -> Option<BeatGrid> {
     match grid {
         Grid::Fixed { bpm, origin_frame } => Some(BeatGrid {
@@ -153,9 +156,18 @@ pub(crate) fn engine_grid(grid: &Grid) -> Option<BeatGrid> {
             origin: *origin_frame,
         }),
         Grid::Flexible { bpm, beats } => bpm
-            .zip(beats.first().copied())
-            .map(|(bpm, origin)| BeatGrid { bpm, origin }),
+            .zip(beats.first())
+            .map(|(bpm, first)| BeatGrid { bpm, origin: first.frame }),
     }
+}
+
+/// Every tempo of a flexible grid. Nothing for a grid with one tempo.
+pub(crate) fn engine_tempos(grid: &Grid) -> Option<Box<TempoMap>> {
+    let Grid::Flexible { beats, .. } = grid else {
+        return None;
+    };
+    let beats: Vec<(i64, f64)> = beats.iter().map(|beat| (beat.number, beat.frame)).collect();
+    TempoMap::through(&beats).map(Box::new)
 }
 
 /// What a pad holds for a stored cue.
@@ -171,7 +183,7 @@ pub(crate) fn pad_of(cue: &Cue) -> Pad {
 /// runs forward. A missing database, a file that is not in the catalogue, or
 /// a busy database leaves the catalogue as it was. An empty loop, a roll that
 /// started clear, or a range that does not run forward leaves saved loops in
-/// place. The grid stays too: the deck does not hold a flexible grid.
+/// place. The grid stays too: only an edit of it is written, by the desk.
 pub fn remember(cues: &DeckCues, db: &Path, file: &Path) -> bool {
     if !db.is_file() {
         return false;
