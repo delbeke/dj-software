@@ -24,11 +24,11 @@ use std::thread::JoinHandle;
 use std::time::Instant;
 
 use dj_analyser::{
-    encode_waveform, estimate_grid, estimate_key, measure_loudness, measure_waveform,
-    EstimatedGrid, Key, Loudness, GRID_VERSION, WAVEFORM_MAGIC,
+    encode_waveform, estimate_beats, estimate_key, measure_loudness, measure_waveform,
+    EstimatedBeats, Key, Loudness, GRID_VERSION, WAVEFORM_MAGIC,
 };
 use dj_engine::decode;
-use dj_library::{Grid, Library};
+use dj_library::{Beat, Grid, Library};
 
 use crate::HostError;
 
@@ -636,7 +636,10 @@ fn verbose_line(ready: &Ready, measured: &Measured) -> Option<String> {
     let mut parts = Vec::new();
     if !ready.stored.grid {
         parts.push(match grid {
-            Some(grid) => format!("{:.2}", grid.bpm),
+            Some(found) if found.changes.is_some() => {
+                format!("about {:.2}, and it changes", found.grid.bpm)
+            }
+            Some(found) => format!("{:.2}", found.grid.bpm),
             None => "no tempo".into(),
         });
     }
@@ -650,6 +653,26 @@ fn verbose_line(ready: &Ready, measured: &Measured) -> Option<String> {
         parts.push("wave".into());
     }
     Some(parts.join(" "))
+}
+
+/// The grid the catalogue keeps. Beats that change their tempo are numbered
+/// from the first, which is the first of a bar, and the tempo of the fixed
+/// grid stands for them all.
+fn stored_grid(found: EstimatedBeats) -> Grid {
+    let EstimatedBeats { grid, changes } = found;
+    match changes {
+        Some(beats) => Grid::Flexible {
+            bpm: Some(grid.bpm),
+            beats: (0..)
+                .zip(beats)
+                .map(|(number, frame)| Beat { number, frame })
+                .collect(),
+        },
+        None => Grid::Fixed {
+            bpm: grid.bpm,
+            origin_frame: grid.origin_frame,
+        },
+    }
 }
 
 enum Outcome {
@@ -677,7 +700,7 @@ enum Measured {
     Failed(String),
     Audio {
         waveform: Option<Vec<u8>>,
-        grid: Option<EstimatedGrid>,
+        grid: Option<EstimatedBeats>,
         key: Option<Key>,
         loudness: Option<Loudness>,
     },
@@ -722,7 +745,7 @@ fn measure(ready: &Ready) -> Result<Measured, HostError> {
     let grid = if stored.grid {
         None
     } else {
-        estimate_grid(mono, audio.sample_rate)
+        estimate_beats(mono, audio.sample_rate)
     };
     let key = if stored.key {
         None
@@ -781,16 +804,9 @@ fn write_job(
         return Ok(Outcome::Updated);
     }
     match grid {
-        Some(grid) => {
+        Some(found) => {
             library
-                .set_analysed_grid(
-                    id,
-                    &Grid::Fixed {
-                        bpm: grid.bpm,
-                        origin_frame: grid.origin_frame,
-                    },
-                    GRID_VERSION,
-                )
+                .set_analysed_grid(id, &stored_grid(found), GRID_VERSION)
                 .map_err(library_error)?;
             Ok(Outcome::Grid)
         }
@@ -935,6 +951,38 @@ mod tests {
         assert!(matches!(&measured, Measured::Audio { grid: Some(_), .. }));
         write_job(&mut library, id, &ready, measured).unwrap();
         assert_eq!(library.grid(id).unwrap(), Some(mine));
+        drop(library);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_track_that_changes_its_tempo_keeps_every_beat() {
+        let grid = dj_analyser::EstimatedGrid {
+            bpm: 120.0,
+            origin_frame: 7.0,
+        };
+        let one = EstimatedBeats { grid, changes: None };
+        assert!(matches!(stored_grid(one), Grid::Fixed { bpm, .. } if bpm == 120.0));
+        let changes = Some((0..40).map(|n| 100.0 + f64::from(n * n)).collect());
+
+        let (dir, mut library) = catalogue();
+        let id = import_clicks(&dir, &mut library, "a.wav", 6);
+        let Job::Ready(ready) = read_job(&library, id, true).unwrap() else {
+            unreachable!()
+        };
+        let measured = Measured::Audio {
+            waveform: None,
+            grid: Some(EstimatedBeats { grid, changes }),
+            key: None,
+            loudness: None,
+        };
+        write_job(&mut library, id, &ready, measured).unwrap();
+        let Some(Grid::Flexible { bpm, beats }) = library.grid(id).unwrap() else {
+            panic!("one tempo was stored");
+        };
+        assert_eq!((bpm, beats.len()), (Some(120.0), 40));
+        assert_eq!((beats[3].number, beats[3].frame), (3, 109.0));
+        assert_eq!(library.grid_analyser(id).unwrap(), Some(GRID_VERSION));
         drop(library);
         let _ = std::fs::remove_dir_all(&dir);
     }

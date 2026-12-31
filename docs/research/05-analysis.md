@@ -147,3 +147,30 @@ Workers run at below-normal priority. Deck-load analysis is *not* this queue; it
 - Persist analysis next to the library, not only in a cache that a copied database would lose. Mixxx putting beats and cues in SQLite is what makes controller export and library backup work. A file cache is fine as an extra.
 - Decide the yield policy explicitly. "Pause all analysis during playback" wastes time between tracks. "Never yield" causes waveform stutter. openDJ's three-way setting is the design to copy; Mixxx's "loaded track jumps the queue" is the other half (interactive analysis outranks batch).
 - Do not run the detector on the callback. Both projects already get this right.
+
+## When the tempo changes
+
+What we built is in `crates/analyser/src/changes.rs`. Every track first gets its fixed grid. A quick check then asks whether the beat is on that grid in at least 80% of the track, and most tracks end there.
+
+For the rest, dynamic programming finds the run of beats that fits best when a beat may be a little longer or shorter than the last one, after Ellis 2007 and the bar pointer model. How well a beat fits at a place is the same learned pattern that places a fixed grid. The run is then judged in windows of 16 beats, and it replaces the fixed grid only when all of this holds:
+
+- There is a clear beat in at least ten windows and 60% of the track.
+- The fixed grid is more than 35 ms off in a quarter of them, and the followed beats fit much better there.
+- The tempo itself varies, by 0.6% or more, and the best single tempo would be 35 ms out. A cut at the same tempo, or a fixed tempo that is a little wrong, is not a change.
+- No more than 70% of the windows keep one tempo, or a part of the track keeps a clearly different one.
+- A part at a far tempo keeps it for at least 16 bars, and is not at 3/4, 4/5, or 2/3 of the other, because a rhythm is easily read that way.
+
+Measured in December 2026 on one collection:
+
+| Test | Result |
+|---|---|
+| 1,415 tracks that played no part in setting the limits | 63 flexible. By title and tempo curve nearly all are live bands from the sixties to the nineties or tracks that do go to another tempo. One looks wrong |
+| 25 steady tracks, tempo swaying by 1% | 17 found |
+| The same, rising 3% from start to end | 20 found |
+| The same, 6% faster from 45% on | 19 found |
+| The same, 18% faster from 45% on | 17 found |
+| The same, swaying by 0.3% | None, and the fixed grid is within 35 ms for nearly all beats |
+
+On what was found, half the beats are within 4 ms of the right place and about 95% within 35 ms. The larger errors are in breaks without a beat. The collection has no grids of changing tracks made by hand, so the titles were judged from the tempo curve and not by listening to each one.
+
+It misses a change of exactly 4:3, 5:4, or 3:2, a second tempo shorter than 16 bars, and a track with long parts that have no beat.

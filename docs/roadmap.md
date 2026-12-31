@@ -65,7 +65,7 @@ Tempo and pitch are different numbers. Key lock is on by default and is switched
 
 ## 3. Beat grid
 
-One tempo and a first beat. Quantize, loop snap, and sync read this grid. A flexible grid is block 16. The deck keeps one tempo and a first beat either way.
+One tempo and a first beat. Quantize, loop snap, and sync read this grid. A flexible grid is block 16.
 
 - [x] A fixed grid: one tempo and the frame of the first beat
 - [x] `library analyse` stores that grid
@@ -278,10 +278,12 @@ Decode on a worker. The callback reads published chunks. Analysis stays off that
 - [x] Musical key
 - [x] Loudness (EBU R128) and peak, stored for replay gain
 - [ ] A partial waveform while a track is still being read
-- [ ] The analyser can store a flexible grid
-- [ ] A recording whose tempo changes, such as a live-drummed track, gets a flexible grid that follows it. `experiments/bench.py rekordbox` scores it against the grid sections prepared in rekordbox
+- [x] The analyser can store a flexible grid
+- [x] A recording whose tempo changes, such as a live-drummed track, gets a flexible grid that follows it, and every other track keeps one tempo. The rekordbox export has no grid that changes tempo, so it is scored on steady tracks that were warped by a known amount
+- [x] The deck follows a flexible grid: quantize, loops, and sync read the beat under the playhead, and sync holds two decks together through a change
+- [ ] A track with a tempo that changes, tried on the FLX4 and by ear in a mix
 - [ ] The tempo is the beat and not a harmonic of the bar: a pop or hip-hop pattern is not read at 3/4, 5/4, or 3/2 of its tempo
-- [x] A grid edit writes back. The deck still holds one tempo and a first beat, so a flexible grid is not edited
+- [x] A grid edit writes back. A flexible grid is not edited beat by beat: One tempo replaces it, and Undo brings it back
 - [x] A list of rows no longer loads every waveform picture: the picture has its own table with its first bytes beside it, and the migration compacts the file
 - [ ] A collection of more than 10,000 tracks keeps up. Build a synthetic catalogue of that size, measure the start and any upgrade, the tree, the collection list, a search with and without an open playlist, a load, and the analysis queue, and speed up what makes the screen or a LOAD wait
 
@@ -466,4 +468,4 @@ Background music before a party. How it behaves is in [direction.md](direction.m
 - The app says that there is a newer version
 - If a 96 kHz card is ever used, scale the grain lengths with the card's rate. The pitch is already right there, but the grains last half as long and the band splits land twice as high (`NOMINAL_RATE` in `keylock.rs`)
 - Bar 1 from the music. The first beat with a run of attacks is bar 1, which is right on 108 of 141 playlist tracks whose beats are right. Chord changes alone get 100, the first sound 101, kick and loudness about 55, and chord changes overruling the first beat fix as many as they break. Many misses are radio edits that start mid-bar. It needs a downbeat model trained on labelled tracks. The settings strip already moves the grid by a beat and puts beat 1 at the playhead
-- The deck follows a flexible grid: quantize, loops, and sync read the beat under the playhead, not one tempo and a first beat
+- A key that has the analyser follow the tempo of one track, for a drifting track that it was not sure about
