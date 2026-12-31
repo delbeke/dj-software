@@ -26,7 +26,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::Instant;
 
-use dj_library::{audio_hash, read_tags, CueKind, Grid, Library, NodeKind, Phrase, Query, TrackEdit};
+use dj_library::{audio_hash, read_tags, Beat, CueKind, Grid, Library, NodeKind, Phrase, Query, TrackEdit};
 use dj_pioneer::{Analysis, Colour, Mark, Stick};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -664,7 +664,10 @@ fn fill(library: &mut Library, id: i64, analysis: &Analysis) -> Result<(), dj_li
                 },
                 dj_pioneer::Grid::Beats { bpm, beats } => Grid::Flexible {
                     bpm: Some(*bpm),
-                    beats: beats.iter().map(|beat| beat * rate).collect(),
+                    beats: beats
+                        .iter()
+                        .map(|(number, time)| Beat { number: *number, frame: time * rate })
+                        .collect(),
                 },
             },
         )?;

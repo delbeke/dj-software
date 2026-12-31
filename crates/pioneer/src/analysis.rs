@@ -2,7 +2,8 @@
 //!
 //! rekordbox stores a time as whole milliseconds, and a grid as one time per
 //! beat. A grid with one tempo is fitted through all of its beats, which gives
-//! back the fraction the rounding took.
+//! back the fraction the rounding took. A grid that changes tempo keeps every
+//! beat as it is, with its place in the bar.
 
 use std::io::Cursor;
 use std::path::Path;
@@ -29,8 +30,10 @@ pub struct Analysis {
 pub enum Grid {
     /// One tempo. `first` is a first beat of a bar.
     Fixed { bpm: f64, first: f64 },
-    /// Every beat, from a first beat of a bar on.
-    Beats { bpm: f64, beats: Vec<f64> },
+    /// Every beat, from a first beat of a bar on, as its number and its time.
+    /// The first is 0, and a number that divides by 4 starts a bar. Numbers
+    /// are left out where a bar starts early. `bpm` is the usual tempo.
+    Beats { bpm: f64, beats: Vec<(i64, f64)> },
 }
 
 /// A cue, or a loop when it has an end.
@@ -183,10 +186,7 @@ fn fit(beats: &[Beat], late: f64) -> Option<Grid> {
             .enumerate()
             .all(|(index, time)| (time - line(index)).abs() <= STRAIGHT);
     if !straight {
-        return Some(Grid::Beats {
-            bpm: if stated > 0.0 { stated } else { 60.0 / period },
-            beats: times[bar..].to_vec(),
-        });
+        return numbered(&beats[bar..], &times[bar..]);
     }
     // The tempo rekordbox shows, when it runs through the whole track within
     // a millisecond of the fit. Otherwise its two decimals hide the rest.
@@ -200,6 +200,29 @@ fn fit(beats: &[Beat], late: f64) -> Option<Grid> {
         bpm,
         first: line(bar).max(0.0),
     })
+}
+
+/// The beats of a grid that changes tempo. A beat that does not come after the
+/// one before it is left out.
+fn numbered(beats: &[Beat], times: &[f64]) -> Option<Grid> {
+    let mut out: Vec<(i64, f64)> = Vec::with_capacity(beats.len());
+    for (beat, time) in beats.iter().zip(times) {
+        let in_bar = i64::from(beat.beat_number.clamp(1, 4)) - 1;
+        let number = match out.last() {
+            Some((_, before)) if time <= before => continue,
+            Some((last, _)) => last + 1 + (in_bar - last - 1).rem_euclid(4),
+            None => in_bar,
+        };
+        out.push((number, *time));
+    }
+    // The tempo of half the beats, so a slow intro does not name the track.
+    let mut steps: Vec<f64> = out.windows(2).map(|pair| pair[1].1 - pair[0].1).collect();
+    steps.sort_by(f64::total_cmp);
+    let usual = steps.get(steps.len() / 2)?;
+    let mut tempos: Vec<u16> = beats.iter().map(|beat| beat.tempo).filter(|tempo| *tempo > 0).collect();
+    tempos.sort_unstable();
+    let bpm = tempos.get(tempos.len() / 2).map_or(60.0 / usual, |tempo| f64::from(*tempo) / 100.0);
+    Some(Grid::Beats { bpm, beats: out })
 }
 
 #[cfg(test)]
@@ -242,10 +265,20 @@ mod tests {
             beat.tempo = 10_000;
             beat.time = 2_000 + (index as u32 - 4) * 600;
         }
+        let Some(Grid::Beats { beats, bpm }) = fit(&list, 0.0) else {
+            panic!("two tempos");
+        };
+        assert_eq!(beats, [(0, 1.0), (1, 1.5), (2, 2.0), (3, 2.6), (4, 3.2), (5, 3.8)]);
+        assert_eq!(bpm, 100.0, "most of what is left");
+        // The new tempo starts on a first beat, two beats early.
+        for (index, beat) in list.iter_mut().enumerate().skip(4) {
+            beat.beat_number = (index % 4) as u16 + 1;
+        }
         let Some(Grid::Beats { beats, .. }) = fit(&list, 0.0) else {
             panic!("two tempos");
         };
-        assert_eq!(beats, [1.0, 1.5, 2.0, 2.6, 3.2, 3.8]);
+        let numbers: Vec<_> = beats.iter().map(|beat| beat.0).collect();
+        assert_eq!(numbers, [0, 1, 4, 5, 6, 7]);
     }
 
     #[test]

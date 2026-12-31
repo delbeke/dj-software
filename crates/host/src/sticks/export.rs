@@ -258,8 +258,8 @@ fn gather(library: &Library, id: i64, rate: Option<u32>) -> Result<Analysis, dj_
             first: origin_frame / rate,
         }),
         Grid::Flexible { bpm, beats } if beats.len() > 1 => {
-            let beats: Vec<f64> = beats.iter().map(|beat| beat / rate).collect();
-            let average = 60.0 * (beats.len() - 1) as f64 / (beats[beats.len() - 1] - beats[0]);
+            let beats: Vec<(i64, f64)> = beats.iter().map(|beat| (beat.number, beat.frame / rate)).collect();
+            let average = 60.0 * (beats.len() - 1) as f64 / (beats[beats.len() - 1].1 - beats[0].1);
             Some(dj_pioneer::Grid::Beats { bpm: bpm.unwrap_or(average), beats })
         }
         Grid::Flexible { .. } => None,
