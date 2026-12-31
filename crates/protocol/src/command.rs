@@ -205,6 +205,10 @@ pub enum Command {
     /// sync off when it is not. A paused deck always matches the other one.
     /// The playhead stays where it is.
     SetGrid(Option<BeatGrid>),
+    /// Undo a [`Command::SetGrid`] on a track whose tempo changes: the deck
+    /// plays on every tempo it was loaded with again. Without them it does
+    /// nothing.
+    FollowTempos,
     /// Remember a loop start at the playhead. With loop-in quantize on, a beat
     /// within the cue snap is taken instead. The playhead does not move.
     LoopIn,

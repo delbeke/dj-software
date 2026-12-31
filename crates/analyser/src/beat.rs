@@ -37,7 +37,7 @@ const EDGES: [f64; BANDS + 1] = [
 const SECTION_BEATS: f64 = 32.0;
 
 /// Frames of the band levels per second.
-const FRAMES_PER_SECOND: u32 = 100;
+pub(crate) const FRAMES_PER_SECOND: u32 = 100;
 
 /// The beat as a line: beats fall at `beat + n * period`, in samples.
 #[derive(Debug, Clone, Copy)]
@@ -97,6 +97,78 @@ impl Bands {
             levels,
             step: step as f64,
         }
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.levels.len()
+    }
+
+    /// How well a beat of each of these lengths, in frames, fits at each
+    /// frame. It is the score of one beat of a pattern, without the folding.
+    pub(crate) fn fit(&self, periods: &[f64]) -> Vec<Vec<f32>> {
+        const ROW: usize = BANDS * 2;
+        let frames = self.levels.len();
+        // The template about its mean, so the level of the music itself counts for
+        // nothing.
+        let mut wanted = [[0.0f32; ROW]; BINS];
+        for column in 0..ROW {
+            let mean = (0..BINS)
+                .map(|bin| TEMPLATE[bin * ROW + column])
+                .sum::<f32>()
+                / BINS as f32;
+            for bin in 0..BINS {
+                wanted[bin][column] = TEMPLATE[bin * ROW + column] - mean;
+            }
+        }
+        let mut heard = vec![[0.0f32; ROW]; frames];
+        let mut previous = self.levels.first().copied().unwrap_or([0.0; BANDS]);
+        for (row, levels) in heard.iter_mut().zip(&self.levels) {
+            for band in 0..BANDS {
+                row[band * 2] = levels[band] / 6.0;
+                row[band * 2 + 1] = (levels[band] - previous[band]).clamp(0.0, 20.0) / 2.0;
+            }
+            previous = *levels;
+        }
+        let mut out = vec![Vec::new(); periods.len()];
+        let share = periods.len().div_ceil(worker_budget()).max(1);
+        std::thread::scope(|scope| {
+            for (rows, periods) in out.chunks_mut(share).zip(periods.chunks(share)) {
+                let (wanted, heard) = (&wanted, &heard);
+                scope.spawn(move || {
+                    for (out, period) in rows.iter_mut().zip(periods) {
+                        let length = period.round() as usize;
+                        let kernel: Vec<[f32; ROW]> = (0..length)
+                            .map(|frame| {
+                                let place = frame as f64 / length as f64 * BINS as f64;
+                                let low = place as usize;
+                                let part = (place - low as f64) as f32;
+                                std::array::from_fn(|column| {
+                                    (wanted[low][column] * (1.0 - part)
+                                        + wanted[(low + 1) % BINS][column] * part)
+                                        * (BINS as f32 / length as f32)
+                                })
+                            })
+                            .collect();
+                        *out = (0..heard.len())
+                            .map(|at| {
+                                let mut sums = [0.0f32; 8];
+                                for (row, wanted) in heard[at..].iter().zip(&kernel) {
+                                    for (row, wanted) in
+                                        row.chunks_exact(8).zip(wanted.chunks_exact(8))
+                                    {
+                                        for lane in 0..8 {
+                                            sums[lane] += row[lane] * wanted[lane];
+                                        }
+                                    }
+                                }
+                                sums.iter().sum()
+                            })
+                            .collect();
+                    }
+                });
+            }
+        });
+        out
     }
 
     /// Each section folded onto one beat of `period` samples, counted from

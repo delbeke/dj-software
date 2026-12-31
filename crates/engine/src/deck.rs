@@ -4,7 +4,7 @@
 
 use crate::audio::{Audio, GAP_FADE_FRAMES};
 use dj_protocol::{
-    BeatGrid, Command, CueSlot, EqBand, Pad, Quantize, HOT_CUES, MEMORY_CUES,
+    BeatGrid, Command, CueSlot, Division, EqBand, Pad, Quantize, TempoMap, HOT_CUES, MEMORY_CUES,
 };
 
 use crate::eq::{Glide as GainGlide, Tone};
@@ -191,7 +191,18 @@ pub struct Deck {
     loop_in: Option<f64>,
     /// Set while a roll is held. [`Self::loop_region`] is then the roll.
     roll: Option<Roll>,
+    /// The grid under the playhead. On a track whose tempo changes it is the
+    /// line of one stretch, and [`Self::enter_stretch`] moves it to the next.
     grid: Option<BeatGrid>,
+    /// Every tempo of the track. It stays here when a grid set by hand takes
+    /// its place, because this thread cannot free it.
+    tempos: Option<Box<TempoMap>>,
+    /// The deck plays on `tempos`.
+    flexible: bool,
+    /// Which of the stretches `grid` is the line of.
+    stretch: usize,
+    /// The playhead was moved, and did not play its way there.
+    jumped: bool,
     quantize: Quantize,
     main_cue: Option<f64>,
     /// CUE is held on a paused deck that sat on its main cue, so the deck
@@ -242,6 +253,10 @@ impl Deck {
             loop_in: None,
             roll: None,
             grid: None,
+            tempos: None,
+            flexible: false,
+            stretch: 0,
+            jumped: false,
             quantize: Quantize::default(),
             main_cue: None,
             cue_preview: false,
@@ -368,6 +383,7 @@ impl Deck {
             | Command::JumpCue(_)
             | Command::ReturnToCue
             | Command::SetGrid(_)
+            | Command::FollowTempos
             | Command::SetQuantize(_)
             | Command::SetMaster
             | Command::ArmStartOnNextCue
@@ -485,6 +501,21 @@ impl Deck {
         if self.tempo != before {
             self.tempo_moves = self.tempo_moves.wrapping_add(1);
         }
+    }
+
+    /// Play `factor` times as fast, because the tempo of a track changes. A
+    /// glide on its way goes on to the same BPM.
+    pub(crate) fn scale_tempo(&mut self, factor: f64) {
+        if !factor.is_finite() || factor <= 0.0 {
+            return;
+        }
+        let glide = self.glide.map(|glide| Glide {
+            from: glide.from * factor,
+            to: glide.to * factor,
+            ..glide
+        });
+        self.move_tempo(self.tempo * factor);
+        self.glide = glide;
     }
 
     /// How often the tempo moved without the fader. A change of this number
@@ -609,12 +640,125 @@ impl Deck {
     /// Replace the beat grid. A grid whose BPM is not positive, or whose
     /// origin is not a number, is refused and leaves the deck without one.
     pub fn set_grid(&mut self, grid: Option<BeatGrid>) {
+        self.flexible = false;
         self.grid =
             grid.filter(|grid| grid.bpm.is_finite() && grid.bpm > 0.0 && grid.origin.is_finite());
     }
 
+    /// Play on a grid whose tempo changes, or with nothing on the one from
+    /// [`Self::set_grid`]. The map that was here comes back, so the caller can
+    /// free it off the audio thread.
+    pub fn set_tempos(&mut self, tempos: Option<Box<TempoMap>>) -> Option<Box<TempoMap>> {
+        let previous = std::mem::replace(&mut self.tempos, tempos);
+        self.flexible = false;
+        self.use_tempos();
+        previous
+    }
+
+    /// Back to the tempos the track came with, after a grid set by hand.
+    pub(crate) fn use_tempos(&mut self) {
+        if self.tempos.is_some() {
+            self.flexible = true;
+            self.stretch = usize::MAX;
+            if let Some((stretch, line)) = self.next_stretch() {
+                self.enter_stretch(stretch, line);
+            }
+        }
+    }
+
+    /// The tempo of the track changes along the way.
+    pub fn is_flexible(&self) -> bool {
+        self.flexible
+    }
+
+    /// The grid under the playhead: one tempo, and where its beats fall.
     pub fn grid(&self) -> Option<BeatGrid> {
         self.grid
+    }
+
+    fn tempos(&self) -> Option<&TempoMap> {
+        self.tempos.as_deref().filter(|_| self.flexible)
+    }
+
+    /// The grid at `position`, which can be in a stretch with another tempo.
+    pub(crate) fn grid_at(&self, position: f64) -> Option<BeatGrid> {
+        match (self.tempos(), self.sample_rate()) {
+            (Some(tempos), Some(rate)) => Some(tempos.line(tempos.index(position), rate)),
+            _ => self.grid,
+        }
+    }
+
+    /// The stretch the playhead is in now and its line, when the grid is
+    /// still that of another one.
+    pub(crate) fn next_stretch(&self) -> Option<(usize, BeatGrid)> {
+        let tempos = self.tempos()?;
+        let stretch = tempos.index(self.position);
+        let rate = self.sample_rate()?;
+        (stretch != self.stretch).then(|| (stretch, tempos.line(stretch, rate)))
+    }
+
+    pub(crate) fn enter_stretch(&mut self, stretch: usize, line: BeatGrid) {
+        self.stretch = stretch;
+        self.grid = Some(line);
+    }
+
+    /// Whether the playhead was moved since the last call.
+    pub(crate) fn take_jump(&mut self) -> bool {
+        std::mem::take(&mut self.jumped)
+    }
+
+    /// A hand is moving the playhead, so where it comes out is a jump.
+    pub(crate) fn note_jump(&mut self) {
+        self.jumped = true;
+    }
+
+    /// Output frames until the tempo of the track changes, at least 1 and at
+    /// most `room`.
+    pub(crate) fn frames_until_stretch(&self, room: usize, output_rate: u32) -> usize {
+        let step = self.playback_step(output_rate);
+        let Some(end) = self.tempos().and_then(|tempos| tempos.end(self.stretch)) else {
+            return room;
+        };
+        if !self.playing || step <= 1e-12 || end <= self.position {
+            return room;
+        }
+        (((end - self.position) / step).ceil() as usize).clamp(1, room)
+    }
+
+    /// The division boundary at or before `position`, and the next one.
+    pub(crate) fn neighbours(&self, position: f64, division: Division) -> Option<(f64, f64)> {
+        match self.tempos() {
+            Some(tempos) => tempos.neighbours(position, division),
+            None => self.grid?.neighbours(position, self.sample_rate()?, division),
+        }
+    }
+
+    /// The next boundary is closer than the previous one.
+    pub(crate) fn in_second_half(&self, position: f64, division: Division) -> bool {
+        self.neighbours(position, division)
+            .is_some_and(|(before, after)| position - before >= (after - before) * 0.5)
+    }
+
+    /// The source frame `beats` after `position`, or before it when negative.
+    fn beats_from(&self, position: f64, beats: f64) -> Option<f64> {
+        match self.tempos() {
+            Some(tempos) => Some(tempos.frame_of(tempos.beat_at(position) + beats)),
+            None => Some(position + beats * self.grid?.beat_frames(self.sample_rate()?)),
+        }
+    }
+
+    /// How many beats there are from `start` to `end`.
+    pub(crate) fn beats_between(&self, start: f64, end: f64) -> Option<f64> {
+        match self.tempos() {
+            Some(tempos) => Some(tempos.beat_at(end) - tempos.beat_at(start)),
+            None => Some((end - start) / self.grid?.beat_frames(self.sample_rate()?)),
+        }
+    }
+
+    /// Length of the active loop in beats, or nothing without one or a grid.
+    pub fn loop_beats(&self) -> Option<f64> {
+        let (start, end) = self.loop_region?;
+        self.beats_between(start, end).filter(|beats| *beats > 0.0)
     }
 
     pub fn set_quantize(&mut self, quantize: Quantize) {
@@ -657,6 +801,7 @@ impl Deck {
                 self.loop_region = None;
             }
         }
+        self.jumped = true;
         self.scheduled = None;
         self.join = None;
         // A jump lands where it says, also while the wheel is still settling.
@@ -1291,7 +1436,11 @@ impl Deck {
         let (Some(grid), Some(rate)) = (self.grid, self.sample_rate()) else {
             return position;
         };
-        let beat = grid.beat_within(position, rate, self.cue_snap * f64::from(rate));
+        let reach = self.cue_snap * f64::from(rate);
+        let beat = match self.tempos() {
+            Some(tempos) => tempos.beat_within(position, reach),
+            None => grid.beat_within(position, rate, reach),
+        };
         match (beat, self.track_end()) {
             (Some(beat), Some(end)) if beat > end => position,
             (Some(beat), _) => beat,
@@ -1416,17 +1565,12 @@ impl Deck {
     }
 
     fn jump_beats_now(&mut self, beats: f64) {
-        let Some(grid) = self.grid else {
-            return;
-        };
-        let Some(rate) = self.sample_rate() else {
-            return;
-        };
         if !beats.is_finite() {
             return;
         }
-        let target = self.position + beats * grid.beat_frames(rate);
-        self.seek_frames(target);
+        if let Some(target) = self.beats_from(self.position, beats) {
+            self.seek_frames(target);
+        }
     }
 
     /// Loop in and loop out take the beat within the cue snap of the
@@ -1562,18 +1706,16 @@ impl Deck {
     /// the playhead is already inside and does not move. Nothing when the
     /// length is not a positive number, or the deck has no grid or no file.
     fn beats_region(&self, beats: f64) -> Option<(f64, f64)> {
-        let grid = self.grid?;
-        let rate = self.sample_rate()?;
         if !beats.is_finite() || beats <= 0.0 {
             return None;
         }
         let start = if self.quantize.loops {
-            grid.neighbours(self.position + 1e-6, rate, self.quantize.division)
+            self.neighbours(self.position + 1e-6, self.quantize.division)
                 .map_or(self.position, |(prev, _)| prev.max(0.0))
         } else {
             self.position
         };
-        Some((start, start + beats * grid.beat_frames(rate)))
+        Some((start, self.beats_from(start, beats)?))
     }
 
     fn loop_roll_release(&mut self) {
@@ -1593,22 +1735,11 @@ impl Deck {
     }
 
     fn should_wait(&self, enabled: bool) -> bool {
-        if !enabled || !self.playing {
-            return false;
-        }
-        let Some(grid) = self.grid else {
-            return false;
-        };
-        let Some(rate) = self.sample_rate() else {
-            return false;
-        };
-        grid.in_second_half(self.position, rate, self.quantize.division)
+        enabled && self.playing && self.in_second_half(self.position, self.quantize.division)
     }
 
     fn next_boundary(&self) -> Option<f64> {
-        let grid = self.grid?;
-        let rate = self.sample_rate()?;
-        grid.neighbours(self.position, rate, self.quantize.division)
+        self.neighbours(self.position, self.quantize.division)
             .map(|(_, next)| next)
     }
 }

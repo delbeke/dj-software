@@ -78,7 +78,7 @@ Under each overview are the parts of the track, as our own analyser hears them: 
 - A build-up is a rise in energy of four bars or more at the end of a break. A shorter lift only announces the change.
 - High energy is a block that stands out from what is usual in the same track. A track that is equally loud all the way has none.
 
-They are worked out from the stored picture and the grid each time a track is shown, so nothing is stored, and a grid that is moved moves its parts. A track without a grid, or with a flexible one, has none. When rekordbox named the [phrases](#rekordbox-usb-sticks) of a track, the pointer shows that name beside ours, and they are drawn when there is nothing of our own. What the rules find and miss is in [10-phrases](research/10-phrases.md#in-the-app).
+They are worked out from the stored picture and the grid each time a track is shown, so nothing is stored, and a grid that is moved moves its parts. A track without a grid has none. When rekordbox named the [phrases](#rekordbox-usb-sticks) of a track, the pointer shows that name beside ours, and they are drawn when there is nothing of our own. What the rules find and miss is in [10-phrases](research/10-phrases.md#in-the-app).
 
 A click on the overview moves the playhead there, but only while that channel's fader is down, so a stray click never cuts what the room hears. The host checks the fader itself and drops the seek otherwise. A fader at -46 dB or below counts as down. The crossfader does not count. A click on a cue's head still opens that mark.
 
@@ -93,7 +93,7 @@ Tracks and their metadata live in SQLite. Playlists, search, and filters are que
 Stored with the track, in the database, not only in a side cache:
 
 - Path, tags, duration, musical key
-- Beat grid and which grid mode produced it (fixed or flexible)
+- Beat grid and which grid mode produced it (fixed or [flexible](#a-tempo-that-changes))
 - Cues and loops, as exact positions ([07-cues-quantize-slip](research/07-cues-quantize-slip.md))
 - Loudness, so replay gain is not recomputed every launch
 - Waveform summary, so the library can paint a row without opening the audio file
@@ -185,7 +185,7 @@ One narrow row between the decks and the library, for settings the hardware has 
 - Moving the in point of a loop that is sounding applies the next time it starts. Changing its length applies at once.
 - A glide moves both decks while sync is on or semi. Asked of a paused deck, it runs on the one that plays, so nothing jumps.
 - The controller reports its faders at the start. One that does not leaves the hardware fader unknown until it has moved once. Until then its box is empty and the glide to it is off.
-- A track with a flexible grid is not edited here: one tempo would replace its beat markers.
+- A [flexible grid](#a-tempo-that-changes) is not edited beat by beat. The BPM box shows the tempo at the playhead, and the One tempo key puts the usual tempo over the whole track, which can then be edited. Undo brings the changes back.
 - Quantize, the fader range, and the glide length last until the host stops. The config file does not hold them yet.
 
 ## Quantize
@@ -224,7 +224,17 @@ One state for both decks, and one button on each.
 - With sync off, a track started at the tempo that already plays makes it semi. Two presses and a start is how to share a tempo without aligning the beats.
 - Half and double time count as the same tempo everywhere.
 - The tempo never returns to the recorded one by itself.
+- Where the tempo of a track changes while both decks play and are linked, the two keep one BPM. The deck that adapted when it joined changes its speed, so the deck that leads does not wander with it. The deck a hand moved last, or the one that is not heard, goes before that. A playing deck never changes for a paused one.
 - A track without a grid is not held. A grid that arrives while both decks play moves nothing: sync becomes semi when the tempos already fit, and off when they do not.
+
+### A tempo that changes
+
+Nearly every track has one tempo, and one straight grid is better there than beats that each have a small error. A few do not: an old recording with a live drummer, or a track that goes to another tempo halfway. Those get a flexible grid, which is every beat with its place in the bar.
+
+- It comes from a rekordbox stick or from our own analyser, and it goes back to a stick.
+- The deck plays on the beat under the playhead. Quantize, loops, beat jumps, sync, and the bars on the screen all follow it.
+- The list and the search show one usual tempo.
+- The analyser only uses it when it is sure: the straight grid is audibly off the beat in a good part of the track, no other single tempo fits either, and the followed beats fit well. In doubt a track keeps one tempo. What that finds and misses is in [05-analysis](research/05-analysis.md#when-the-tempo-changes).
 
 ### Master
 

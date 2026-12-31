@@ -6,13 +6,14 @@
 //! way. The callback never waits for either. A track that leaves a deck is
 //! written back first, so its cues are not lost.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use dj_library::{Grid, Library};
 use serde::{Deserialize, Serialize};
-use dj_protocol::{AutoplayAsk, BeatGrid, Command, Control};
+use dj_protocol::{AutoplayAsk, Command, Control};
 
 use crate::booth::Stage;
 use crate::output::Directed;
@@ -58,7 +59,7 @@ impl OnDeck {
 
 /// An edit the catalogue does not have yet.
 enum Waiting {
-    Grid(i64, Option<BeatGrid>),
+    Grid(i64, Option<Grid>),
     /// The cues of the track on this deck, read when they are written.
     Cues(i64, usize),
 }
@@ -71,6 +72,8 @@ pub(crate) struct Desk {
     waiting: Mutex<(Option<Instant>, Vec<Waiting>)>,
     /// The cues each deck held at the last look, without its loop.
     seen: Mutex<[Option<(i64, DeckCues)>; 2]>,
+    /// Flexible grids that a hand edit replaced since the host started.
+    tempos: Mutex<HashMap<i64, Grid>>,
     /// What the screen asked of autoplay, until its thread takes it.
     asks: Mutex<Vec<AutoplayAsk>>,
 }
@@ -88,6 +91,7 @@ impl Desk {
             loaded: Mutex::new([None, None]),
             waiting: Mutex::new((None, Vec::new())),
             seen: Mutex::new([None, None]),
+            tempos: Mutex::default(),
             asks: Mutex::new(Vec::new()),
         }
     }
@@ -191,11 +195,27 @@ impl Desk {
                 grid,
             } => {
                 let usable = grid.is_none_or(|grid| BPM.contains(&grid.bpm));
-                if !usable || !self.holds(deck, track_id) || self.flexible(track_id) {
+                if !usable || !self.holds(deck, track_id) {
                     return;
                 }
+                self.keep_tempos(track_id);
                 self.send(deck, Command::SetGrid(grid));
+                let grid = grid.map(|grid| Grid::Fixed {
+                    bpm: grid.bpm,
+                    origin_frame: grid.origin,
+                });
                 self.later(Waiting::Grid(track_id, grid));
+            }
+            Control::FollowTempos { deck, track_id } => {
+                let kept = self
+                    .tempos
+                    .lock()
+                    .ok()
+                    .and_then(|tempos| tempos.get(&track_id).cloned());
+                if let (true, Some(grid)) = (self.holds(deck, track_id), kept) {
+                    self.send(deck, Command::FollowTempos);
+                    self.later(Waiting::Grid(track_id, Some(grid)));
+                }
             }
             Control::Mark {
                 deck,
@@ -312,18 +332,12 @@ impl Desk {
         }
     }
 
-    fn store_grid(&self, track: i64, grid: Option<BeatGrid>) {
+    fn store_grid(&self, track: i64, grid: Option<Grid>) {
         let Ok(mut library) = self.library.lock() else {
             return;
         };
         let stored = match grid {
-            Some(grid) => library.set_grid(
-                track,
-                &Grid::Fixed {
-                    bpm: grid.bpm,
-                    origin_frame: grid.origin,
-                },
-            ),
+            Some(grid) => library.set_grid(track, &grid),
             None => library.clear_grid(track),
         };
         if let Err(err) = stored {
@@ -331,12 +345,16 @@ impl Desk {
         }
     }
 
-    /// A deck plays a flexible grid as one tempo. Storing that would lose
-    /// every beat marker, so a hand edit leaves such a track alone.
-    fn flexible(&self, track: i64) -> bool {
-        self.library
-            .lock()
-            .is_ok_and(|library| matches!(library.grid(track), Ok(Some(Grid::Flexible { .. }))))
+    /// An edit puts one tempo in the place of every beat marker. Remember
+    /// them, so Undo can bring them back.
+    fn keep_tempos(&self, track: i64) {
+        let stored = match self.library.lock() {
+            Ok(library) => library.grid(track),
+            Err(_) => return,
+        };
+        if let (Ok(Some(grid @ Grid::Flexible { .. })), Ok(mut tempos)) = (stored, self.tempos.lock()) {
+            tempos.insert(track, grid);
+        }
     }
 
     fn holds(&self, deck: u8, track: i64) -> bool {

@@ -1,4 +1,6 @@
 //! A first beat grid: one tempo for the whole track, from the onset envelope.
+//! The few tracks whose tempo changes get their beats one by one, in
+//! `changes.rs`.
 //!
 //! This is the grid sync can lock to before a heavier model exists. It does
 //! not open the sound card and it does not write the library. A caller copies
@@ -17,6 +19,7 @@
 
 mod beat;
 mod beat_template;
+mod changes;
 mod fft;
 mod key;
 mod loudness;
@@ -25,7 +28,7 @@ mod waveform;
 
 pub use key::{estimate_key, Key};
 pub use loudness::{measure_loudness, Loudness};
-pub use parts::{find_parts, Part, PartKind};
+pub use parts::{find_parts, find_parts_along, Part, PartKind};
 pub use waveform::{
     decode_waveform, encode_waveform, measure_waveform, Waveform, SLICES_PER_SECOND, WAVEFORM_MAGIC,
 };
@@ -41,7 +44,9 @@ pub use waveform::{
 /// or 5/4 of the tempo.
 /// 5 finds the beat by the pattern of the whole beat in every section, fits
 /// one line through the sections, and takes a whole tempo when that fits.
-pub const GRID_VERSION: i64 = 5;
+/// 6 follows the beats of a track whose tempo clearly changes, in
+/// `changes.rs`. Every other track gets the grid of 5.
+pub const GRID_VERSION: i64 = 6;
 
 /// A fixed grid. `origin_frame` is the first beat that has an attack under
 /// it, on the phase that fits the onsets of the whole track.
@@ -55,6 +60,29 @@ pub struct EstimatedGrid {
 /// per 5 ms.
 const PARALLEL_HOPS: usize = 2_000;
 
+/// A fixed grid, and the frame of every beat when the track does not keep
+/// that tempo. The first of those is the first beat of a bar, as in a fixed
+/// grid.
+#[derive(Debug, Clone, PartialEq)]
+pub struct EstimatedBeats {
+    pub grid: EstimatedGrid,
+    pub changes: Option<Vec<f64>>,
+}
+
+/// The grid of [`estimate_grid`], and the beats one by one for the few tracks
+/// whose tempo clearly changes.
+pub fn estimate_beats(samples: &[f32], sample_rate: u32) -> Option<EstimatedBeats> {
+    let Measured {
+        grid,
+        bands,
+        attacks,
+        hop,
+    } = measure_grid(samples, sample_rate)?;
+    let rate = f64::from(sample_rate);
+    let changes = changes::follow(&bands, &attacks, hop, rate, grid.bpm, grid.origin_frame);
+    Some(EstimatedBeats { grid, changes })
+}
+
 /// Estimate a single BPM and the frame of the first beat.
 ///
 /// `samples` is mono, and the whole buffer is read. A downbeat after the
@@ -62,11 +90,19 @@ const PARALLEL_HOPS: usize = 2_000;
 /// Returns nothing when the buffer is shorter than a second or has no
 /// onsets, which is silence rather than a guess of 120.
 pub fn estimate_grid(samples: &[f32], sample_rate: u32) -> Option<EstimatedGrid> {
-    Some(measure_grid(samples, sample_rate)?.0)
+    Some(measure_grid(samples, sample_rate)?.grid)
 }
 
-/// The grid, and the band levels it was measured from.
-fn measure_grid(samples: &[f32], sample_rate: u32) -> Option<(EstimatedGrid, beat::Bands)> {
+/// The grid, and what it was measured from.
+struct Measured {
+    grid: EstimatedGrid,
+    bands: beat::Bands,
+    /// In hops of `hop` samples.
+    attacks: Vec<f64>,
+    hop: f64,
+}
+
+fn measure_grid(samples: &[f32], sample_rate: u32) -> Option<Measured> {
     if sample_rate < 1_000 || samples.len() < sample_rate as usize {
         return None;
     }
@@ -89,7 +125,12 @@ fn measure_grid(samples: &[f32], sample_rate: u32) -> Option<(EstimatedGrid, bea
         bpm,
         origin_frame: first * hop,
     };
-    Some((grid, bands))
+    Some(Measured {
+        grid,
+        bands,
+        attacks,
+        hop,
+    })
 }
 
 /// The energy of each hop, the samples in a hop, and the beat in hops.
@@ -140,7 +181,7 @@ fn envelope_tempo(samples: &[f32], sample_rate: u32) -> Option<Tempo> {
 /// `experiments/beat_template.py` learns the template from, and nothing in
 /// the app calls it.
 pub fn beat_pattern(samples: &[f32], sample_rate: u32) -> Option<(EstimatedGrid, Vec<f64>)> {
-    let (grid, bands) = measure_grid(samples, sample_rate)?;
+    let Measured { grid, bands, .. } = measure_grid(samples, sample_rate)?;
     let patterns = bands.patterns(60.0 * f64::from(sample_rate) / grid.bpm);
     let mean = (0..beat::PATTERN)
         .map(|index| patterns.iter().map(|p| p[index]).sum::<f64>() / patterns.len() as f64)
@@ -204,12 +245,33 @@ fn log_flux(energy: &[f64]) -> Vec<f64> {
 /// no run of four stands out falls back to the first beat with a third of
 /// a typical beat's attack.
 fn first_beat(flux: &[f64], period: f64, phase: f64) -> f64 {
+    let reach = (period / 16.0).max(2.0);
+    // A phase a hair under one period is a beat on the first frame.
+    let start = if phase - period >= -reach {
+        phase - period
+    } else {
+        phase
+    };
+    let mut beats = Vec::new();
+    let mut beat = start;
+    while beat < flux.len() as f64 {
+        beats.push(beat);
+        beat += period;
+    }
+    if beats.is_empty() {
+        return phase;
+    }
+    (start + first_attack(flux, &beats, period) as f64 * period).max(0.0)
+}
+
+/// The same for `beats` that are given, about `period` hops apart.
+fn first_attack(flux: &[f64], beats: &[f64], period: f64) -> usize {
     const RUN: usize = 4;
     let reach = (period / 16.0).max(2.0);
     let last = flux.len() - 1;
     let strength = |beat: f64| {
-        let low = (beat - reach).floor().max(0.0) as usize;
-        let high = ((beat + reach).ceil() as usize).min(last);
+        let low = ((beat - reach).floor().max(0.0) as usize).min(last);
+        let high = ((beat + reach).ceil().max(0.0) as usize).min(last);
         flux[low..=high].iter().copied().fold(0.0, f64::max)
     };
     let mut between = Vec::new();
@@ -221,37 +283,24 @@ fn first_beat(flux: &[f64], period: f64, phase: f64) -> f64 {
         let middle = between.len() / 2;
         *between.select_nth_unstable_by(middle, f64::total_cmp).1
     };
-    // A phase a hair under one period is a beat on the first frame.
-    let start = if phase - period >= -reach {
-        phase - period
-    } else {
-        phase
-    };
-    let mut strengths = Vec::new();
-    let mut stands_out = Vec::new();
-    let mut beat = start;
-    while beat < flux.len() as f64 {
-        let value = strength(beat);
-        strengths.push(value);
-        stands_out.push(value > 0.0 && value >= 4.0 * background(beat));
-        beat += period;
-    }
-    if strengths.is_empty() {
-        return phase;
-    }
+    let strengths: Vec<f64> = beats.iter().map(|beat| strength(*beat)).collect();
+    let stands_out: Vec<bool> = beats
+        .iter()
+        .zip(&strengths)
+        .map(|(beat, value)| *value > 0.0 && *value >= 4.0 * background(*beat))
+        .collect();
     let mut sorted = strengths.clone();
     sorted.sort_by(f64::total_cmp);
     let typical = match sorted[sorted.len() * 3 / 4] {
         value if value > 0.0 => value,
         _ => sorted[sorted.len() - 1],
     };
-    let index = (0..strengths.len().saturating_sub(RUN - 1))
+    (0..strengths.len().saturating_sub(RUN - 1))
         .find(|&index| {
             (index..index + RUN).all(|beat| stands_out[beat] && strengths[beat] >= typical / 6.0)
         })
         .or_else(|| strengths.iter().position(|value| *value >= typical / 3.0))
-        .unwrap_or(0);
-    (start + index as f64 * period).max(0.0)
+        .unwrap_or(0)
 }
 
 /// Hops summed into one block before the period search. The beat is a few

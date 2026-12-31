@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 
 use cpal::traits::{DeviceTrait, StreamTrait};
 use cpal::StreamConfig;
-use dj_engine::{Audio, BeatGrid, Command, CueSlot, Engine, Pad, HOT_CUES, MEMORY_CUES};
+use dj_engine::{Audio, BeatGrid, Command, CueSlot, Engine, Pad, TempoMap, HOT_CUES, MEMORY_CUES};
 use dj_protocol::{ColorFxState, CuePoint, DeckState, GainState, LiveState};
 use rtrb::Consumer;
 
@@ -60,6 +60,9 @@ pub struct Prepared {
     /// it replaced here to be freed off the callback.
     pub audio: Option<Audio>,
     pub grid: Option<BeatGrid>,
+    /// Every tempo of a track that changes it. As with `audio`, the callback
+    /// leaves what it replaced here.
+    pub tempos: Option<Box<TempoMap>>,
     /// The gain that brings the track to the common loudness.
     pub gain: f32,
     /// Whether `gain` comes from the track, not from what most tracks are.
@@ -173,6 +176,7 @@ impl Stage {
             };
             load.audio = deck.load(audio);
             deck.set_grid(load.grid);
+            load.tempos = deck.set_tempos(load.tempos.take());
             deck.clear_cue(CueSlot::Main);
             for slot in 0..HOT_CUES as u8 {
                 deck.clear_cue(CueSlot::Hot(slot));
@@ -396,6 +400,7 @@ fn deck_state(deck: &DeckShot, fader: Option<f64>) -> DeckState {
             None => Vec::new(),
         },
         grid: deck.grid,
+        flexible: deck.flexible,
         key_lock: deck.key_lock,
         gliding: deck.gliding,
         fader,
@@ -978,6 +983,7 @@ mod tests {
                     bpm: 120.0,
                     origin: 10.0,
                 }),
+                tempos: None,
                 gain: 1.0,
                 measured: true,
                 main: Some(50.0),
@@ -1031,6 +1037,7 @@ mod tests {
                 track_id: 8,
                 audio: Some(Audio::from_frames(48_000, vec![[0.0, 0.0]; 48_000])),
                 grid: None,
+                tempos: None,
                 gain: 1.0,
                 measured: true,
                 main: None,
@@ -1093,6 +1100,7 @@ mod tests {
                     bpm: 120.0,
                     origin: 0.0,
                 }),
+                tempos: None,
                 gain: 1.0,
                 measured: true,
                 main: None,
@@ -1151,6 +1159,7 @@ mod tests {
                     bpm: 120.0,
                     origin: 0.0,
                 }),
+                tempos: None,
                 gain: 1.0,
                 measured: true,
                 main: None,
@@ -1199,6 +1208,7 @@ mod tests {
                     bpm: 120.0,
                     origin: 0.0,
                 }),
+                tempos: None,
                 gain: 1.0,
                 measured: true,
                 main: Some(10_000.0),
@@ -1217,6 +1227,7 @@ mod tests {
                     bpm: 120.0,
                     origin: 0.0,
                 }),
+                tempos: None,
                 gain: 1.0,
                 measured: true,
                 main: Some(100.0),
@@ -1444,6 +1455,7 @@ mod tests {
             track_id,
             audio: Some(Audio::from_frames(48_000, vec![[0.0, 0.0]; 64])),
             grid: None,
+            tempos: None,
             gain: 1.0,
             measured: true,
             main: None,

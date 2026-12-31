@@ -1,13 +1,16 @@
 import type { CueMark, DeckLive, LoopMark } from "./api";
 import { FLAG_FONT, glsl, headAt, layered, layoutTags, MARK, paintTags, type Rgb, tagAt } from "./marks.ts";
+import { beatAt, frameOf, MAX_RUNS, stretchOf, type Stretch, visibleRuns } from "./tempos.ts";
 import { DEFAULT_BEATS } from "./zoom.ts";
 
 export type Wave = {
   peaks: Uint8Array;
   durationFrames: number | null;
   sampleRate: number | null;
+  /** The usual tempo and the first beat, when `tempos` has more than one. */
   bpm: number | null;
   originFrame: number | null;
+  tempos: Stretch[];
   cues: CueMark[];
   loops: LoopMark[];
 };
@@ -113,8 +116,11 @@ uniform int texelAt;
 uniform float texelPart;
 uniform float texelSpan;
 uniform int texels;
-uniform float beatOrigin;
-uniform float beatEvery;
+// Runs of beats at one tempo, from left to right.
+uniform int runs;
+uniform float runFrom[${MAX_RUNS}];
+uniform float beatOrigin[${MAX_RUNS}];
+uniform float beatEvery[${MAX_RUNS}];
 uniform float cueAt[24];
 uniform float cueKind[24];
 uniform float cueEnd[24];
@@ -229,25 +235,30 @@ void main() {
       shade = mix(shade, ${glsl(MARK.loop)}, onTrack * inMargin * 0.22);
     }
   }
-  if (beatEvery > 0.0) {
-    float along = (uv.x - beatOrigin) / beatEvery;
+  if (runs > 0) {
+    int run = 0;
+    for (int i = 1; i < runs; i++) {
+      if (uv.x >= runFrom[i]) run = i;
+    }
+    float every = beatEvery[run];
+    float along = (uv.x - beatOrigin[run]) / every;
     vec3 beatColor = vec3(0.62, 0.68, 0.76);
     vec3 barColor = vec3(0.18, 0.78, 0.70);
     float mark = 0.0;
     float barLine = 0.0;
     if (detailView > 0.5) {
       float phase = min(fract(along), 1.0 - fract(along));
-      mark = smoothstep(px * 1.35, 0.0, phase * beatEvery);
+      mark = smoothstep(px * 1.35, 0.0, phase * every);
       float barPhase = min(fract(along * 0.25), 1.0 - fract(along * 0.25));
-      barLine = smoothstep(px * 1.9, 0.0, barPhase * beatEvery * 4.0);
+      barLine = smoothstep(px * 1.9, 0.0, barPhase * every * 4.0);
       mark = max(mark, barLine);
     } else {
       // The overview has no bar marks. A line every 16 beats, or every 32
       // when 16 would sit closer than a few pixels.
       float division = 16.0;
-      if (beatEvery * division < px * 8.0) division = 32.0;
+      if (beatEvery[0] * division < px * 8.0) division = 32.0;
       float phase = min(fract(along / division), 1.0 - fract(along / division));
-      mark = smoothstep(px * 1.35, 0.0, phase * beatEvery * division);
+      mark = smoothstep(px * 1.35, 0.0, phase * every * division);
     }
     vec3 grid = mix(beatColor, barColor, barLine);
     float strength = mix(mix(0.18, 0.72, inMargin), mix(0.7, 1.0, inMargin), barLine);
@@ -341,7 +352,7 @@ export function attachWaveform(
     return {
       draw(_wave: Wave) {},
       marks(_cues: CueMark[]) {},
-      grid(_bpm: number | null, _originFrame: number | null) {},
+      grid(_bpm: number | null, _originFrame: number | null, _tempos: Stretch[]) {},
       edit(_edit: Edit) {},
       zoom(_beats: number) {},
       centre(_fraction: number | null) {},
@@ -433,6 +444,7 @@ export function attachWaveform(
     sampleRate: null,
     bpm: null,
     originFrame: null,
+    tempos: [],
     cues: [],
     loops: [],
   };
@@ -450,13 +462,13 @@ export function attachWaveform(
     gl.uniform1f(at("texelSpan"), texel.span);
     const duration = current.durationFrames ?? 0;
     const rate = current.sampleRate ?? 0;
-    const beatEvery =
-      duration > 0 && rate > 0 && current.bpm && current.bpm > 0
-        ? (rate * 60) / current.bpm / duration
-        : 0;
-    const origin = duration > 0 && current.originFrame != null ? current.originFrame / duration : 0;
-    gl.uniform1f(at("beatOrigin"), intoView(origin));
-    gl.uniform1f(at("beatEvery"), beatEvery / viewSpan);
+    const runs = visibleRuns(stretches(), duration, viewOrigin, viewSpan);
+    gl.uniform1i(at("runs"), runs.length);
+    if (runs.length > 0) {
+      gl.uniform1fv(at("runFrom"), runs.map((run) => run.from));
+      gl.uniform1fv(at("beatOrigin"), runs.map((run) => run.origin));
+      gl.uniform1fv(at("beatEvery"), runs.map((run) => run.every));
+    }
     gl.uniform1f(at("detailView"), detail ? 1 : 0);
     gl.uniform1f(at("banded"), parsed.bands ? 1 : 0);
     const cueAt = new Float32Array(MAX_CUES);
@@ -559,20 +571,29 @@ export function attachWaveform(
 
   /** The bars of an open grid, with their numbers. */
   function paintBars(on: CanvasRenderingContext2D, width: number, height: number) {
-    const { durationFrames: duration, sampleRate: rate, bpm, originFrame } = current;
-    if (!duration || !rate || !bpm || originFrame == null) return;
-    const bar = (rate * 240) / bpm / duration;
-    const first = originFrame / duration;
+    const duration = current.durationFrames;
+    const tempos = stretches();
+    if (!duration || !tempos.length) return;
+    const right = Math.min(1, viewOrigin + viewSpan);
     on.fillStyle = OPEN_BAR;
     on.font = BAR_FONT;
     on.textAlign = "left";
     on.textBaseline = "alphabetic";
-    for (let n = Math.ceil((viewOrigin - first) / bar); first + n * bar < Math.min(1, viewOrigin + viewSpan); n++) {
-      if (first + n * bar < 0) continue;
-      const x = ((first + n * bar - viewOrigin) / viewSpan) * width;
+    for (let n = Math.ceil(beatAt(tempos, Math.max(0, viewOrigin * duration)) / 4 - 1e-6); ; n++) {
+      const bar = frameOf(tempos, n * 4) / duration;
+      if (!(bar < right)) break;
+      if (bar < 0) continue;
+      const x = ((bar - viewOrigin) / viewSpan) * width;
       on.fillRect(x - 1, 0, 2, height);
       on.fillText(String(n + 1), x + 5, height - 5);
     }
+  }
+
+  /** The beats of the track. Empty without a grid. */
+  function stretches(): Stretch[] {
+    if (current.tempos.length) return current.tempos;
+    const { bpm, originFrame, sampleRate: rate } = current;
+    return bpm && bpm > 0 && rate ? [stretchOf({ bpm, origin: originFrame ?? 0 }, rate)] : [];
   }
 
   function visible(): View {
@@ -655,8 +676,8 @@ export function attachWaveform(
       paint();
     },
     /** The grid the deck plays on, which moves while it is edited. */
-    grid(bpm: number | null, originFrame: number | null) {
-      current = { ...current, bpm, originFrame };
+    grid(bpm: number | null, originFrame: number | null, tempos: Stretch[]) {
+      current = { ...current, bpm, originFrame, tempos };
       paint();
     },
     edit(next: Edit) {

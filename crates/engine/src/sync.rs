@@ -5,7 +5,7 @@
 //! already plays is left alone. The master says which deck leads the mix. It
 //! does not decide who adapts.
 
-use dj_protocol::{BeatGrid, Command, SyncMode};
+use dj_protocol::{Command, SyncMode};
 use crate::engine::Engine;
 use crate::grid::{beat_period, octave_ratio, phase_error, wrap_phase, Playhead};
 
@@ -73,6 +73,7 @@ impl Engine {
             return;
         }
         self.pending_plays[deck] = None;
+        self.follow_tempo(deck);
         // The arm was for the track that was there.
         if self.armed_deck() == Some(deck) {
             self.clear_start_on_next_cue();
@@ -179,22 +180,20 @@ impl Engine {
     /// How far `other` is ahead of `deck` if `deck` were at `position`, in
     /// beats of `deck`, on the grids alone.
     fn grid_error(&self, deck: usize, position: f64, other: usize) -> Option<f64> {
-        let leader = &self.decks[other];
-        let follower = &self.decks[deck];
-        Some(phase_error(
-            Playhead {
-                grid: &leader.grid()?,
-                position: leader.position_frames(),
-                tempo: leader.tempo(),
-                sample_rate: leader.sample_rate()?,
-            },
-            Playhead {
-                grid: &follower.grid()?,
+        let playhead = |deck: usize, position: f64| {
+            let side = &self.decks[deck];
+            let grid = side.grid_at(position)?;
+            Some(Playhead {
                 position,
-                tempo: follower.tempo(),
-                sample_rate: follower.sample_rate()?,
-            },
-        ))
+                // Where the track has another tempo, sync takes the deck to
+                // the BPM it has now.
+                tempo: self.heard_bpm(deck)? / grid.bpm,
+                sample_rate: side.sample_rate()?,
+                grid,
+            })
+        };
+        let leader = playhead(other, self.decks[other].position_frames())?;
+        Some(phase_error(leader, playhead(deck, position)?))
     }
 
     /// The same distance, past the offset a grid edit told sync to keep, and
@@ -209,17 +208,76 @@ impl Engine {
         Some(wrap_phase(error + later - keep, beat_period(ratio)))
     }
 
-    /// Source frames in one beat of `deck`.
-    fn beat_of(&self, deck: usize) -> Option<f64> {
+    /// Source frames in one beat of `deck` at `position`.
+    fn beat_of(&self, deck: usize, position: f64) -> Option<f64> {
         let deck = &self.decks[deck];
-        Some(deck.grid()?.beat_frames(deck.sample_rate()?))
+        Some(deck.grid_at(position)?.beat_frames(deck.sample_rate()?))
+    }
+
+    /// Notice the decks that came to another tempo of their track.
+    pub(crate) fn follow_tempos(&mut self) {
+        for deck in 0..self.decks.len() {
+            self.follow_tempo(deck);
+        }
+    }
+
+    /// Take the grid of the stretch `deck` is in now. While sync links two
+    /// decks, one of them changes speed so that both keep one BPM: the deck
+    /// that adapted to the other, or was just moved by hand, and never one
+    /// that is heard next to one that is not.
+    ///
+    /// Not under a hand on the platter, which can cross a change many times.
+    fn follow_tempo(&mut self, deck: usize) {
+        if self.decks[deck].is_scratching() {
+            self.decks[deck].note_jump();
+            return;
+        }
+        let jumped = self.decks[deck].take_jump();
+        let Some((stretch, line)) = self.decks[deck].next_stretch() else {
+            return;
+        };
+        let mates = self.mates(deck).unwrap_or(0);
+        let step = self.decks[deck].grid().map_or(1.0, |before| line.bpm / before.bpm);
+        self.decks[deck].enter_stretch(stretch, line);
+        let heard = |deck: &crate::Deck| deck.is_playing() && !deck.is_previewing_cue();
+        for other in (0..self.decks.len().min(32)).filter(|other| mates & (1 << other) != 0) {
+            let own = match (heard(&self.decks[deck]), heard(&self.decks[other])) {
+                (true, false) => false,
+                (false, true) => true,
+                _ => jumped || self.sync.anchor != Some(deck),
+            };
+            let (moves, stays) = if own { (deck, other) } else { (other, deck) };
+            self.decks[moves].scale_tempo(if own { 1.0 / step } else { step });
+            // Past a drift it is another tempo, and half or double time can
+            // be nearer now.
+            if (step - 1.0).abs() > MAX_BEND {
+                self.rematch_octave(moves, stays);
+            }
+            if own {
+                // The next deck is compared with the tempo it has now.
+                break;
+            }
+        }
+    }
+
+    fn rematch_octave(&mut self, moves: usize, stays: usize) {
+        let (Some(heard), Some(grid)) = (self.heard_bpm(stays), self.decks[moves].grid()) else {
+            return;
+        };
+        let before = self.ratio(moves, stays);
+        let ratio = octave_ratio(heard, grid.bpm);
+        if ratio != before {
+            self.sync.beats[moves] = self.sync.beats[stays] * ratio;
+            self.sync.offsets[moves] = self.sync.offsets[stays] * ratio;
+            self.decks[moves].scale_tempo(ratio / before);
+        }
     }
 
     /// Put `deck` on the nearest beat of `other`, at most half a beat away.
     fn land(&mut self, deck: usize, other: usize) {
         let position = self.decks[deck].position_frames();
         let error = self.error(deck, position, other, 0.0);
-        let (Some(error), Some(beat)) = (error, self.beat_of(deck)) else {
+        let (Some(error), Some(beat)) = (error, self.beat_of(deck, position)) else {
             return;
         };
         // A seek resets the stretcher and drops a waiting cue jump, so do not
@@ -232,6 +290,7 @@ impl Engine {
     /// A hand moved the playhead of a playing deck. While sync is on it goes
     /// back onto the beat, and it is the one that is corrected from now on.
     pub(crate) fn realign(&mut self, deck: usize) {
+        self.follow_tempo(deck);
         if self.sync.mode != SyncMode::On || !self.decks[deck].is_playing() {
             return;
         }
@@ -301,6 +360,7 @@ impl Engine {
     /// Start `deck` from `start` on the beat of `other`, with sync on.
     pub(crate) fn launch(&mut self, deck: usize, start: f64, other: usize) {
         self.decks[deck].seek_frames(start);
+        self.follow_tempo(deck);
         self.sync.mode = SyncMode::On;
         if self.engage(deck, other) {
             self.land(deck, other);
@@ -315,11 +375,16 @@ impl Engine {
         if !on || !self.decks[deck].is_playing() {
             return target;
         }
-        let (Some(other), Some(beat)) = (self.other_playing(deck), self.beat_of(deck)) else {
+        let position = self.decks[deck].position_frames();
+        let (Some(other), Some(now), Some(there)) = (
+            self.other_playing(deck),
+            self.beat_of(deck, position),
+            self.beat_of(deck, target),
+        ) else {
             return target;
         };
-        self.error(deck, target, other, wait / beat)
-            .map_or(target, |error| target + error * beat)
+        self.error(deck, target, other, wait / now)
+            .map_or(target, |error| target + error * there)
     }
 
     /// Apply a fader move or a glide to `deck`, and take the other deck along
@@ -378,17 +443,17 @@ impl Engine {
     /// Sync compares grids, so moving the lines looks like a phase error and
     /// the deck would bend to close it. While both decks play, the difference
     /// is kept as an offset. A paused deck starts on its new beat anyway.
-    pub(crate) fn edit_grid(&mut self, deck: usize, grid: Option<BeatGrid>) {
+    pub(crate) fn edit_grid(&mut self, deck: usize, edit: impl FnOnce(&mut crate::Deck)) {
         let other = match self.sync.mode {
             SyncMode::Off => None,
             SyncMode::Semi | SyncMode::On => self.other(deck),
         };
         let Some(other) = other else {
-            self.decks[deck].set_grid(grid);
+            edit(&mut self.decks[deck]);
             return;
         };
         if !self.decks[deck].is_playing() || !self.decks[other].is_playing() {
-            self.decks[deck].set_grid(grid);
+            edit(&mut self.decks[deck]);
             if self.decks[deck].is_playing() {
                 self.engage(other, deck);
             } else {
@@ -400,8 +465,8 @@ impl Engine {
         let before = self.decks[deck].grid().map(|grid| grid.bpm);
         let position = self.decks[deck].position_frames();
         let old = self.grid_error(deck, position, other);
-        self.decks[deck].set_grid(grid);
-        let (Some(grid), Some(_)) = (grid, self.decks[other].grid()) else {
+        edit(&mut self.decks[deck]);
+        let (Some(grid), Some(_)) = (self.decks[deck].grid(), self.decks[other].grid()) else {
             return;
         };
         if !was_linked {
@@ -491,10 +556,9 @@ impl Engine {
         let Some((start, end)) = self.decks[deck].loop_region() else {
             return false;
         };
-        let Some(beat) = self.beat_of(deck) else {
+        let Some(beats) = self.decks[deck].beats_between(start, end) else {
             return false;
         };
-        let beats = (end - start) / beat;
         beats < 0.99 || (beats - beats.round()).abs() > 0.01
     }
 

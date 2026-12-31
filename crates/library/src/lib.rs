@@ -43,6 +43,7 @@ pub enum Error {
     DuplicatePlaylist,
     HotCueSlot(u8),
     EmptyGrid,
+    BeatOrder,
     LoopOrder,
     UnknownLoop(i64),
     Schema(i64),
@@ -80,6 +81,7 @@ impl std::fmt::Display for Error {
             Error::DuplicatePlaylist => write!(f, "that folder already has that name"),
             Error::HotCueSlot(slot) => write!(f, "hot cue slot {slot} is outside 0..8"),
             Error::EmptyGrid => write!(f, "a flexible grid needs at least one beat"),
+            Error::BeatOrder => write!(f, "the beats of a flexible grid do not run forward"),
             Error::LoopOrder => write!(f, "a loop ends after it starts"),
             Error::UnknownLoop(id) => write!(f, "no loop {id}"),
             Error::Schema(version) => write!(f, "unsupported library schema {version}"),
@@ -225,7 +227,15 @@ pub struct Track {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Grid {
     Fixed { bpm: f64, origin_frame: f64 },
-    Flexible { bpm: Option<f64>, beats: Vec<f64> },
+    Flexible { bpm: Option<f64>, beats: Vec<Beat> },
+}
+
+/// One beat of a flexible grid. A `number` that divides by 4 is the first beat
+/// of a bar. The next beat is one higher, and more where a bar starts early.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Beat {
+    pub number: i64,
+    pub frame: f64,
 }
 
 /// Where a cue sits. The sample is exact. Quantize is a later decision.
@@ -823,10 +833,14 @@ impl Library {
                 if beats.is_empty() {
                     return Err(Error::EmptyGrid);
                 }
+                let forward = |pair: &[Beat]| pair[0].number < pair[1].number && pair[0].frame < pair[1].frame;
+                if !beats.iter().all(|beat| beat.frame.is_finite()) || !beats.windows(2).all(forward) {
+                    return Err(Error::BeatOrder);
+                }
                 (
                     "flexible",
                     *bpm,
-                    beats.first().copied(),
+                    beats.first().map(|beat| beat.frame),
                     Some(beats.as_slice()),
                 )
             }
@@ -840,11 +854,9 @@ impl Library {
             params![track_id, mode, bpm, origin, analyser],
         )?;
         if let Some(beats) = beats {
-            for (index, frame) in beats.iter().enumerate() {
-                tx.execute(
-                    "INSERT INTO beats (track_id, beat_index, frame) VALUES (?1, ?2, ?3)",
-                    params![track_id, index as i64, frame],
-                )?;
+            let mut insert = tx.prepare("INSERT INTO beats (track_id, beat_index, frame) VALUES (?1, ?2, ?3)")?;
+            for beat in beats {
+                insert.execute(params![track_id, beat.number, beat.frame])?;
             }
         }
         tx.commit()?;
@@ -886,10 +898,10 @@ impl Library {
         }
         let mut statement = self
             .conn
-            .prepare("SELECT frame FROM beats WHERE track_id = ?1 ORDER BY beat_index")?;
+            .prepare("SELECT beat_index, frame FROM beats WHERE track_id = ?1 ORDER BY beat_index")?;
         let beats = statement
-            .query_map([track_id], |row| row.get(0))?
-            .collect::<rusqlite::Result<Vec<f64>>>()?;
+            .query_map([track_id], |row| Ok(Beat { number: row.get(0)?, frame: row.get(1)? }))?
+            .collect::<rusqlite::Result<Vec<Beat>>>()?;
         Ok(Some(Grid::Flexible { bpm, beats }))
     }
 
@@ -1680,7 +1692,7 @@ mod tests {
                 id,
                 &Grid::Flexible {
                     bpm: Some(93.0),
-                    beats: vec![10.0, 20.5, 31.0],
+                    beats: beats(&[(0, 10.0), (1, 20.5), (4, 31.0)]),
                 },
             )
             .unwrap();
@@ -1688,9 +1700,24 @@ mod tests {
             library.grid(id).unwrap(),
             Some(Grid::Flexible {
                 bpm: Some(93.0),
-                beats: vec![10.0, 20.5, 31.0],
+                beats: beats(&[(0, 10.0), (1, 20.5), (4, 31.0)]),
             })
         );
+        for wrong in [[(0, 10.0), (1, 10.0)], [(1, 10.0), (1, 20.0)], [(0, 10.0), (1, f64::NAN)]] {
+            let grid = Grid::Flexible { bpm: None, beats: beats(&wrong) };
+            assert!(matches!(library.set_grid(id, &grid), Err(Error::BeatOrder)));
+        }
+        assert!(library.grid(id).unwrap().is_some(), "a refused grid leaves the old one");
+        library.set_grid(id, &Grid::Fixed { bpm: 120.0, origin_frame: 0.0 }).unwrap();
+        let left: i64 = library
+            .conn
+            .query_row("SELECT count(*) FROM beats", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(left, 0, "one tempo has no beats of its own");
+    }
+
+    fn beats(list: &[(i64, f64)]) -> Vec<Beat> {
+        list.iter().map(|&(number, frame)| Beat { number, frame }).collect()
     }
 
     #[test]

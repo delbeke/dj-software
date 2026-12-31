@@ -11,7 +11,7 @@ mod grid;
 pub use command::{
     ColorFx, Command, CueSlot, EqBand, FxTarget, Pad, SyncMode, HOT_CUES, MEMORY_CUES,
 };
-pub use grid::{BeatGrid, Division, Quantize};
+pub use grid::{BeatGrid, Division, Quantize, Stretch, TempoMap};
 
 /// Bump this when a message changes shape in a way an old peer would misread.
 pub const PROTOCOL_VERSION: u32 = 1;
@@ -42,7 +42,9 @@ pub const PROTOCOL_VERSION: u32 = 1;
 /// first, then the pads, then the memory cues.
 ///
 /// `grid` is the grid the deck plays on, which an edit moves before the
-/// catalogue has it. `gliding` is true while its tempo is on its way to
+/// catalogue has it. On a `flexible` one the tempo changes along the track, and
+/// `grid` is the part under the playhead: its BPM, and an origin from which
+/// counting beats gives the right numbers in that part. `gliding` is true while its tempo is on its way to
 /// another.
 ///
 /// `fader` is where the hardware tempo fader points, `-1` at the slow end and
@@ -69,6 +71,7 @@ pub struct DeckState {
     pub firing_cue: Option<f64>,
     pub cues: Vec<CuePoint>,
     pub grid: Option<BeatGrid>,
+    pub flexible: bool,
     pub key_lock: bool,
     pub gliding: bool,
     pub fader: Option<f64>,
@@ -272,11 +275,18 @@ pub enum Control {
     StopGlide {
         deck: u8,
     },
-    /// The whole grid. Without one the deck has no grid.
+    /// The whole grid. Without one the deck has no grid. On a track whose tempo
+    /// changes this puts one tempo in its place.
     Grid {
         deck: u8,
         track_id: i64,
         grid: Option<BeatGrid>,
+    },
+    /// Give a track back the changing tempo that a `Grid` took from it since it
+    /// was loaded.
+    FollowTempos {
+        deck: u8,
+        track_id: i64,
     },
     /// Put a mark. An `end_frame` makes a pad hold a loop.
     Mark {

@@ -207,19 +207,41 @@ pub(crate) fn beats(grid: &Grid, seconds: f64, late: f64) -> Vec<Beat> {
                 })
                 .collect()
         }
-        Grid::Beats { bpm, beats } => beats
-            .iter()
-            .enumerate()
-            .map(|(index, time)| {
-                let from = index.min(beats.len().saturating_sub(2));
-                let step = beats.get(from + 1).map(|next| next - beats[from]);
-                Beat {
-                    number: (index % 4) as u16 + 1,
-                    tempo: tempo(step.filter(|step| *step > 0.0).map_or(*bpm, |step| 60.0 / step)),
-                    ms: ms(*time),
-                }
-            })
-            .collect(),
+        Grid::Beats { bpm, beats } => {
+            let (Some(&(number, start)), Some(&(last, end))) = (beats.first(), beats.last()) else {
+                return Vec::new();
+            };
+            // The tempo from one beat to the next, over the few beats after it
+            // that keep it, because an imported beat is a whole millisecond.
+            let step = |from: usize| {
+                let gap = |at: usize| Some(beats.get(at + 1)?.1 - beats[at].1);
+                let first = gap(from)?;
+                let same = (from..from + 8)
+                    .take_while(|at| gap(*at).is_some_and(|gap| (gap - first).abs() < 0.003))
+                    .count();
+                Some((beats[from + same].1 - beats[from].1) / same as f64).filter(|step| *step > 0.0)
+            };
+            let usual = if bpm.is_finite() && *bpm > 0.0 { 60.0 / bpm } else { 0.5 };
+            let opening = step(0).unwrap_or(usual);
+            let closing = beats.len().checked_sub(2).and_then(step).unwrap_or(usual);
+            let beat = |number: i64, time: f64, step: f64| Beat {
+                number: number.rem_euclid(4) as u16 + 1,
+                tempo: tempo(60.0 / step),
+                ms: ms(time),
+            };
+            // The first and the last tempo run on to the ends of the track.
+            let before = (start / opening + 1e-6).floor().max(0.0) as i64;
+            let intro = (-before..0).map(|by| beat(number + by, (start + by as f64 * opening).max(0.0), opening));
+            let outro = (1..)
+                .map(|by| (last + by, end + by as f64 * closing))
+                .take_while(|(_, time)| *time < seconds)
+                .map(|(number, time)| beat(number, time, closing));
+            let inside = beats
+                .iter()
+                .enumerate()
+                .map(|(index, (number, time))| beat(*number, *time, step(index).unwrap_or(closing)));
+            intro.chain(inside).chain(outro).collect()
+        }
     }
 }
 
@@ -502,9 +524,37 @@ mod tests {
         assert_eq!(list[0], Beat { number: 3, tempo: 12_000, ms: 276 });
         assert_eq!(list[2], Beat { number: 1, tempo: 12_000, ms: 1_276 });
         assert_eq!(list.len(), 6);
-        let grid = Grid::Beats { bpm: 100.0, beats: vec![1.0, 1.5, 2.1] };
-        let tempos: Vec<_> = beats(&grid, 3.0, 0.0).iter().map(|beat| beat.tempo).collect();
-        assert_eq!(tempos, [12_000, 10_000, 10_000]);
+        let grid = Grid::Beats { bpm: 100.0, beats: vec![(0, 1.0), (1, 1.5), (4, 2.1)] };
+        let list = beats(&grid, 3.0, 0.0);
+        let tempos: Vec<_> = list.iter().map(|beat| beat.tempo).collect();
+        assert_eq!(tempos, [12_000, 12_000, 12_000, 10_000, 10_000, 10_000]);
+        let numbers: Vec<_> = list.iter().map(|beat| beat.number).collect();
+        assert_eq!(numbers, [3, 4, 1, 2, 1, 2], "a bar that starts early");
+        assert_eq!((list[0].ms, list[5].ms), (0, 2_700));
+    }
+
+    #[test]
+    fn a_tempo_that_changes_reads_back_beat_by_beat() {
+        // 100 BPM, then 125 BPM from a bar that starts two beats early.
+        let mut told: Vec<(i64, f64)> = (0..30).map(|beat| (beat, 2.0 + beat as f64 * 0.6)).collect();
+        told.extend((0..38).map(|beat| (32 + beat, 20.0 + beat as f64 * 0.48)));
+        let analysis = Analysis {
+            grid: Some(Grid::Beats { bpm: 125.0, beats: told.clone() }),
+            ..whole()
+        };
+        let found = read_back("tempos", &files(&analysis));
+        let Some(Grid::Beats { bpm, beats }) = found.grid else {
+            panic!("two tempos");
+        };
+        assert_eq!(bpm, 125.0);
+        // The file starts with three beats before the first bar here.
+        let bar = beats.iter().position(|(_, time)| close(*time, 2.0)).unwrap();
+        let from = beats[bar].0;
+        assert_eq!(from % 4, 0);
+        for ((number, time), (told, at)) in beats[bar..].iter().zip(&told) {
+            assert_eq!(number - from, *told);
+            assert!(close(*time, *at), "{time} {at}");
+        }
     }
 
     #[test]

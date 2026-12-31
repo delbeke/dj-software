@@ -30,7 +30,9 @@
   /** Boxes at the right end of General. Keys make room for them in a narrow window. */
   const warnings = $derived(Number(strip.outOfLine[0]) + Number(strip.outOfLine[1]) + Number(strip.limiter != null) + Number(strip.sound != null));
   const ms = $derived(deck ? deck.rate / 1000 : 0);
-  const beat = $derived(deck?.grid ? beatFrames(deck.grid, deck.rate) : 0);
+  /** The grid of the open mark, or the one at the playhead. */
+  const line = $derived(mark ? strip.gridAt(index, mark.frame) : (deck?.grid ?? null));
+  const beat = $derived(line && deck ? beatFrames(line, deck.rate) : 0);
 
   const title = $derived.by(() => {
     if (subject.kind === "general") return "General";
@@ -234,6 +236,7 @@
       {@render ending(false)}
     {:else if subject.kind === "grid" && deck}
       {@const grid = deck.grid}
+      {@const first = deck.flexible ? deck.usual : grid}
       {@const off = !grid || deck.flexible}
       {@const from = strip.firstGrid}
       {@const shift = grid && from ? (grid.origin - from.origin) / ms : 0}
@@ -242,8 +245,8 @@
         <Key text="−1" small="ms" {off} repeats press={(big, again) => strip.moveGrid(index, big ? -10 * ms : -ms, again)} />
         <StatusBox
           label="Beat 1"
-          value={grid ? moment(grid.origin / deck.rate, 3) : "—"}
-          state={grid ? "idle" : "none"}
+          value={first ? moment(first.origin / deck.rate, 3) : "—"}
+          state={first ? "idle" : "none"}
           note={Math.abs(shift) >= 0.5 ? `${signed(shift, 0)} ms` : ""}
           width={112}
         />
@@ -278,19 +281,24 @@
             value={grid ? grid.bpm.toFixed(2) : "—"}
             state={grid ? "idle" : "none"}
             note={deck.flexible ? "Flexible" : grid ? "" : "No grid"}
-            title={deck.flexible ? "This grid follows a tempo that changes, and is not edited here" : "Click to type"}
+            title={deck.flexible ? "The tempo of this track changes. This is the BPM at the playhead" : "Click to type"}
             width={96}
             press={deck.flexible ? undefined : () => (typing = true)}
           />
         {/if}
         <Key text="+.01" {off} repeats press={(big, again) => grid && strip.setBpm(index, grid.bpm + (big ? 0.1 : 0.01), again)} />
         <Key text="×2" {off} press={() => grid && strip.setBpm(index, grid.bpm * 2)} />
-        <Key
-          text="Tap"
-          small={strip.taps.length ? `${Math.min(strip.taps.length, 4)} of 4` : "Beat"}
-          off={deck.flexible}
-          press={() => strip.tap(index)}
-        />
+        {#if deck.flexible}
+          <Key
+            text="One"
+            small="tempo"
+            title={`Use ${deck.usual?.bpm.toFixed(2)} BPM for the whole track, so the grid can be edited. Undo brings the changes back`}
+            off={!deck.usual}
+            press={() => strip.oneTempo(index)}
+          />
+        {:else}
+          <Key text="Tap" small={strip.taps.length ? `${Math.min(strip.taps.length, 4)} of 4` : "Beat"} press={() => strip.tap(index)} />
+        {/if}
       </div>
       {@render ending(true)}
     {:else if subject.kind === "tempo" && deck}
@@ -325,7 +333,7 @@
           <Key text="Set here" small="Playhead" press={() => strip.setMark(index, slot, { ...slot, frame: strip.here(index) })} />
         </div>
       {:else}
-        {@const at = deck.grid ? place(deck.grid, deck.rate, mark.frame) : null}
+        {@const at = line ? place(line, deck.rate, mark.frame) : null}
         {@const on = !!at && Math.abs(at.off / ms) < 0.5}
         {@const beats = mark.endFrame != null && beat > 0 ? (mark.endFrame - mark.frame) / beat : null}
         <div class="set">

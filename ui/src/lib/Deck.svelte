@@ -10,11 +10,15 @@
   import type { Strip } from "./strip.svelte";
   import { bpmStatus, clock, gainStatus, keyStatus, pitchStatus, timeStatus } from "./status";
   import { heardBpm, tempoPercent } from "./tempo";
+  import type { Stretch } from "./tempos";
   import { drag } from "./pane/drag.svelte";
   import { attachWaveform, liveLoop, loopKey, type Edit } from "./waveform";
   import { zoomStep } from "./zoom";
 
   type Stamp = DeckLive & { at: number };
+
+  /** One list for every such track, so nothing is drawn again for a new empty one. */
+  const ONE_TEMPO: Stretch[] = [];
 
   let {
     index,
@@ -150,8 +154,9 @@
       peaks: loaded?.peaks ?? new Uint8Array(),
       durationFrames: loaded?.view.durationFrames ?? null,
       sampleRate: loaded?.view.sampleRate ?? null,
-      bpm: untrack(() => grid?.bpm ?? null),
-      originFrame: untrack(() => grid?.origin ?? null),
+      bpm: untrack(() => drawn?.bpm ?? null),
+      originFrame: untrack(() => drawn?.origin ?? null),
+      tempos: untrack(() => tempos),
       cues: untrack(() => cues),
       loops: loaded?.view.loops ?? [],
     };
@@ -164,11 +169,19 @@
   const phraseNames = $derived((parts.length ? parts : phrases).map((phrase) => PHRASE_NAME[phrase.kind]).join(", "));
   $effect(() => phraseStrip?.draw(parts, phrases, view?.durationFrames ?? 0));
 
-  const gridBpm = $derived(grid?.bpm ?? null);
-  const gridOrigin = $derived(grid?.origin ?? null);
+  // On a track whose tempo changes the zoom keeps to the usual one, so the
+  // wave does not breathe with the drummer.
+  const tempos = $derived.by((): Stretch[] => {
+    const deck = strip.deck(index);
+    const parts = deck ? deck.tempos : view?.tempos;
+    return parts?.length ? parts : ONE_TEMPO;
+  });
+  const drawn = $derived(tempos.length && view?.bpm != null ? { bpm: view.bpm, origin: view.originFrame ?? 0 } : grid);
+  const gridBpm = $derived(drawn?.bpm ?? null);
+  const gridOrigin = $derived(drawn?.origin ?? null);
   $effect(() => {
-    overview?.grid(gridBpm, gridOrigin);
-    detail?.grid(gridBpm, gridOrigin);
+    overview?.grid(gridBpm, gridOrigin, tempos);
+    detail?.grid(gridBpm, gridOrigin, tempos);
   });
 
   const open = $derived("deck" in strip.subject && strip.subject.deck === index ? strip.subject : null);
@@ -285,7 +298,8 @@
   function dragMark(id: MarkId, to: number, frames: number, free: boolean, again: boolean) {
     const mark = strip.mark(index, id);
     if (!mark) return;
-    const off = grid && rate > 0 ? place(grid, rate, to).off : Infinity;
+    const near = strip.gridAt(index, to);
+    const off = near && rate > 0 ? place(near, rate, to).off : Infinity;
     const snapped = !free && Math.abs(off) / frames < SNAP_PX ? to - off : to;
     strip.moveMark(index, id, snapped - mark.frame, again);
   }

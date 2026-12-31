@@ -15,6 +15,8 @@
 //! are in `docs/research/10-phrases.md`, and `experiments/phrases.py` has the
 //! same rules, so a change can be tried there against the marks first.
 
+use dj_protocol::TempoMap;
+
 use crate::{Waveform, SLICES_PER_SECOND};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -86,6 +88,41 @@ pub fn find_parts(wave: &Waveform, sample_rate: u32, bpm: f64, origin_frame: f64
             Some(last) if last.kind == kind => last.end_frame = end_frame,
             _ => parts.push(Part { kind, start_frame: track.frame(beat), end_frame }),
         }
+    }
+    parts
+}
+
+/// [`find_parts`] for a track whose tempo changes. The picture is laid out on
+/// an even beat first, so a bar is as long as any other.
+pub fn find_parts_along(wave: &Waveform, sample_rate: u32, tempos: &TempoMap) -> Vec<Part> {
+    let slice = f64::from((sample_rate / SLICES_PER_SECOND).max(1));
+    let length = wave.body.len() as f64 * slice;
+    let first = tempos.beat_at(0.0);
+    let last = tempos.beat_at(length);
+    let period = length / (last - first);
+    if !(period.is_finite() && period > 0.0) || sample_rate == 0 {
+        return Vec::new();
+    }
+    let frame_of = |even: f64| tempos.frame_of(first + even / period).clamp(0.0, length);
+    let from: Vec<usize> = (0..wave.body.len())
+        .map(|index| (frame_of(index as f64 * slice) / slice).round() as usize)
+        .collect();
+    let even = |band: &[u8]| -> Vec<u8> {
+        from.iter().map(|at| band.get(*at).copied().unwrap_or(0)).collect()
+    };
+    let straight = Waveform {
+        slices_per_second: wave.slices_per_second,
+        peak: even(&wave.peak),
+        body: even(&wave.body),
+        low: even(&wave.low),
+        mid: even(&wave.mid),
+        high: even(&wave.high),
+    };
+    let bpm = 60.0 * f64::from(sample_rate) / period;
+    let mut parts = find_parts(&straight, sample_rate, bpm, -first * period);
+    for part in &mut parts {
+        part.start_frame = frame_of(part.start_frame);
+        part.end_frame = frame_of(part.end_frame);
     }
     parts
 }
@@ -694,6 +731,43 @@ mod tests {
         }
         let nudged = find_parts(&wave, RATE, BPM, ORIGIN + 100.0);
         assert!((nudged[1].start_frame - here[1].start_frame - 100.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn a_tempo_that_changes_keeps_the_bars() {
+        let bars = song(&[(16, GROOVE), (8, BREAK), (16, GROOVE)]);
+        let wave = measure_waveform(&render(&bars), RATE);
+        let beat = f64::from(RATE) * 60.0 / BPM;
+        // The last 20 bars are played a quarter slower.
+        let turn = ORIGIN + 80.0 * beat;
+        let slice = f64::from(RATE / SLICES_PER_SECOND);
+        let heard = |frame: f64| if frame < turn { frame } else { turn + (frame - turn) / 1.25 };
+        let slow = |band: &[u8]| -> Vec<u8> {
+            (0..)
+                .map(|index| (heard(f64::from(index) * slice) / slice).round() as usize)
+                .map_while(|at| band.get(at).copied())
+                .collect()
+        };
+        let wave = Waveform {
+            slices_per_second: wave.slices_per_second,
+            peak: slow(&wave.peak),
+            body: slow(&wave.body),
+            low: slow(&wave.low),
+            mid: slow(&wave.mid),
+            high: slow(&wave.high),
+        };
+        let frame = |number: i64| {
+            let even = number as f64 * beat;
+            ORIGIN + even.min(80.0 * beat) + (even - 80.0 * beat).max(0.0) * 1.25
+        };
+        let beats: Vec<(i64, f64)> = (0..160).map(|number| (number, frame(number))).collect();
+        let tempos = TempoMap::through(&beats).unwrap();
+        let found = find_parts_along(&wave, RATE, &tempos);
+        let kinds: Vec<_> = found.iter().map(|part| part.kind).collect();
+        assert_eq!(kinds, [Groove, Breakdown, Groove]);
+        assert!((found[1].start_frame - frame(64)).abs() < 200.0);
+        assert!((found[1].end_frame - frame(96)).abs() < 200.0);
+        assert!(found.windows(2).all(|pair| pair[0].end_frame == pair[1].start_frame));
     }
 
     #[test]

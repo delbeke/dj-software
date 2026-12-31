@@ -37,8 +37,8 @@ pub fn octave_ratio(leader_bpm: f64, follower_bpm: f64) -> f64 {
 }
 
 /// Where a deck is, for comparing two of them without a long argument list.
-pub struct Playhead<'a> {
-    pub grid: &'a BeatGrid,
+pub struct Playhead {
+    pub grid: BeatGrid,
     /// Source frames.
     pub position: f64,
     /// The fader, without the sync bend.
@@ -49,7 +49,7 @@ pub struct Playhead<'a> {
 
 /// How far ahead the leader is, in follower beats. Positive means speed up.
 /// Each grid is measured in its own file's sample rate.
-pub fn phase_error(leader: Playhead<'_>, follower: Playhead<'_>) -> f64 {
+pub fn phase_error(leader: Playhead, follower: Playhead) -> f64 {
     let leader_heard = leader.grid.bpm * leader.tempo;
     let follower_heard = follower.grid.bpm * follower.tempo;
     if leader_heard <= 0.0 || follower_heard <= 0.0 {
