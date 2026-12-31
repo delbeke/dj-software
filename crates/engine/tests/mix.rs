@@ -1373,13 +1373,13 @@ fn phase_between(engine: &Engine) -> f64 {
     let follower = engine.deck(1).unwrap();
     phase_error(
         Playhead {
-            grid: &leader.grid().unwrap(),
+            grid: leader.grid().unwrap(),
             position: leader.position_frames(),
             tempo: leader.tempo(),
             sample_rate: leader.sample_rate().unwrap(),
         },
         Playhead {
-            grid: &follower.grid().unwrap(),
+            grid: follower.grid().unwrap(),
             position: follower.position_frames(),
             tempo: follower.tempo(),
             sample_rate: follower.sample_rate().unwrap(),

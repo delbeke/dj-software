@@ -11,7 +11,7 @@ mod grid;
 pub use command::{
     ColorFx, Command, CueSlot, EqBand, FxTarget, Pad, SyncMode, HOT_CUES, MEMORY_CUES,
 };
-pub use grid::{BeatGrid, Division, Quantize};
+pub use grid::{BeatGrid, Division, Quantize, Stretch, TempoMap};
 
 /// Bump this when a message changes shape in a way an old peer would misread.
 pub const PROTOCOL_VERSION: u32 = 1;

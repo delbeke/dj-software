@@ -5,7 +5,7 @@ mod heap;
 
 use std::f64::consts::PI;
 
-use dj_engine::{Audio, BeatGrid, ColorFx, Command, CueSlot, Engine, EqBand, FxTarget};
+use dj_engine::{Audio, BeatGrid, ColorFx, Command, CueSlot, Engine, EqBand, FxTarget, TempoMap};
 use heap::counted;
 
 fn tone(frequency: f64, sample_rate: u32, frames: u32) -> Audio {
@@ -166,4 +166,44 @@ fn commands_and_rendering_do_not_allocate() {
         allocations, 0,
         "the audio path allocated {allocations} times"
     );
+}
+
+/// A track that changes tempo every bar, next to one that does not.
+#[test]
+fn following_a_tempo_that_changes_does_not_allocate() {
+    let rate = 48_000;
+    let mut engine = Engine::new(rate);
+    let mut frame = 0.0;
+    let beats: Vec<(i64, f64)> = (0..64)
+        .map(|beat| {
+            frame += if beat / 4 % 2 == 0 { 9_000.0 } else { 9_600.0 };
+            (beat, frame)
+        })
+        .collect();
+    let mut map = TempoMap::through(&beats).map(Box::new);
+    for index in 0..2 {
+        let deck = engine.deck_mut(index).unwrap();
+        deck.load(tone(440.0, rate, rate * 8));
+        deck.set_key_lock(true);
+        deck.set_grid(Some(BeatGrid { bpm: 320.0, origin: 0.0 }));
+    }
+    let mut buffer = [[0.0f32; 2]; 512];
+    let mut old = None;
+    let allocations = counted(|| {
+        old = engine.deck_mut(1).unwrap().set_tempos(map.take());
+        engine.loaded(1);
+        engine.apply(0, Command::Play);
+        engine.apply(1, Command::Play);
+        for _ in 0..200 {
+            engine.process(&mut buffer);
+        }
+        engine.apply(1, Command::BeatLoop(8.0));
+        engine.apply(1, Command::SetGrid(Some(BeatGrid { bpm: 300.0, origin: 0.0 })));
+        engine.apply(1, Command::FollowTempos);
+        engine.apply(1, Command::ClearLoop);
+        engine.process(&mut buffer);
+        old = engine.deck_mut(1).unwrap().set_tempos(None);
+    });
+    assert_eq!(allocations, 0);
+    assert!(old.is_some());
 }

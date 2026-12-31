@@ -23,7 +23,7 @@ pub use decode::{decode, decode_streaming, DecodeError};
 // What a caller hands the engine and reads back. The types are messages, so
 // they live in `protocol`, where a block that only sends them finds them too.
 pub use dj_protocol::{
-    crossover, BeatGrid, ColorFx, Command, CueSlot, Division, EqBand, FxTarget, Pad, Quantize,
+    crossover, BeatGrid, ColorFx, Command, CueSlot, Division, EqBand, FxTarget, Pad, Quantize, TempoMap,
     SyncMode, HOT_CUES, MEMORY_CUES,
 };
 pub use echo::FX_BEATS;

@@ -431,6 +431,12 @@ impl Engine {
     /// Sync, play, cue jumps, and the arm go through the engine because they
     /// need the master.
     pub fn apply(&mut self, deck: usize, command: Command) {
+        self.carry_out(deck, command);
+        // It may have moved a playhead to where a track has another tempo.
+        self.follow_tempos();
+    }
+
+    fn carry_out(&mut self, deck: usize, command: Command) {
         match command {
             Command::SetCrossfader(position) => self.move_crossfader(position),
             Command::SetCrossfaderOn(on) => self.set_crossfader_on(on),
@@ -489,7 +495,8 @@ impl Engine {
                 self.decks[deck].apply(command);
                 self.realign(deck);
             }
-            Command::SetGrid(grid) => self.edit_grid(deck, grid),
+            Command::SetGrid(grid) => self.edit_grid(deck, |deck| deck.set_grid(grid)),
+            Command::FollowTempos => self.edit_grid(deck, Deck::use_tempos),
             // Play during a cue hold keeps the deck going when CUE comes up.
             // The deck is already moving, so there is no start to delay.
             Command::Play | Command::Pause if self.decks[deck].is_previewing_cue() => {
@@ -499,7 +506,7 @@ impl Engine {
             Command::CuePress
                 if self.decks[deck].is_playing() && !self.decks[deck].is_previewing_cue() =>
             {
-                self.apply(deck, Command::ReturnToCue);
+                self.carry_out(deck, Command::ReturnToCue);
             }
             Command::CuePress => {
                 self.pending_plays[deck] = None;
@@ -566,6 +573,7 @@ impl Engine {
         let len = master.len().min(cue.len());
         while offset < len {
             self.follow_queued();
+            self.follow_tempos();
             self.elect_master();
             self.refresh_armed_cue();
             self.fire_events();
@@ -738,13 +746,11 @@ impl Engine {
         if !leader.is_playing() {
             return None;
         }
-        let grid = leader.grid()?;
-        let rate = leader.sample_rate()?;
         let position = leader.position_frames();
-        if !grid.in_second_half(position, rate, self.quantize.division) {
+        if !leader.in_second_half(position, self.quantize.division) {
             return None;
         }
-        let (_, next) = grid.neighbours(position, rate, self.quantize.division)?;
+        let (_, next) = leader.neighbours(position, self.quantize.division)?;
         let wait = (next - position) / leader.playback_step(self.output_rate);
         (wait.is_finite() && wait > 0.0).then_some(wait)
     }
@@ -819,6 +825,9 @@ impl Engine {
         let mut take = self
             .frames_until_armed_cue(room)
             .min(self.frames_until_queued(room));
+        for deck in &self.decks {
+            take = take.min(deck.frames_until_stretch(room, self.output_rate));
+        }
         for &left in self.pending_plays.iter().flatten() {
             take = take.min(left.ceil().max(0.0) as usize);
         }
