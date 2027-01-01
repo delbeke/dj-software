@@ -18,6 +18,7 @@ use dj_controllers::Map;
 
 use crate::booth::{card_present, Output, Stage};
 use crate::controller::{attach, Controller};
+use crate::mappings::Shelf;
 use crate::output::Directed;
 use crate::HostError;
 
@@ -56,6 +57,11 @@ impl<C> Search<C> {
         }
     }
 
+    /// Whether the next look is more than a comparison of the time.
+    fn due(&self, now: Instant) -> bool {
+        self.next.is_none_or(|next| now >= next)
+    }
+
     fn look(
         &mut self,
         now: Instant,
@@ -63,7 +69,7 @@ impl<C> Search<C> {
         broken: impl FnOnce(&C) -> bool,
         connect: impl FnOnce() -> Result<C, HostError>,
     ) -> Change<C> {
-        if self.next.is_some_and(|next| now < next) {
+        if !self.due(now) {
             return Change::Nothing;
         }
         self.next = Some(now + LOOK);
@@ -102,10 +108,22 @@ impl<C> Search<C> {
     }
 }
 
-/// The controller of one map, connected or still awaited. Dropping it closes
-/// the controller.
+/// Where the sound goes.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Sound {
+    /// To the card of the controller.
+    Controller,
+    /// To the card the user named, which can be that of the controller.
+    Named,
+}
+
+/// One controller, connected or still awaited, with the map that fits it.
+/// Dropping it closes the controller.
 pub(crate) struct Plug {
+    shelf: Shelf,
+    /// The map in use. While no controller is there it is that of the last one.
     map: Map,
+    sound: Sound,
     producer: Arc<Mutex<rtrb::Producer<Directed>>>,
     stage: Arc<Stage>,
     search: Search<Controller>,
@@ -123,16 +141,21 @@ pub(crate) struct Plug {
 
 impl Plug {
     pub(crate) fn new(
+        shelf: Shelf,
         map: Map,
         producer: Arc<Mutex<rtrb::Producer<Directed>>>,
         stage: Arc<Stage>,
-        with_sound: bool,
+        sound: Sound,
+        decks: &Output,
     ) -> Self {
         if let Some(range) = map.tempo_range() {
             stage.panel().set_tempo_range(range);
         }
+        let with_sound = sound == Sound::Controller || decks.is_on(&map.port);
         Self {
+            shelf,
             map,
+            sound,
             producer,
             stage,
             search: Search::new(),
@@ -151,9 +174,52 @@ impl Plug {
         &self.map.port
     }
 
+    /// Read the mapping files again and use the one for the controller that is
+    /// there. False when a controller is awaited and no map fits any port.
+    fn choose(&mut self, decks: &mut Output) -> bool {
+        self.shelf.refresh();
+        // A second controller does not take over from the one in use.
+        let ports = match &self.search.found {
+            Some(controller) => vec![controller.port().to_string()],
+            None => crate::midi::inputs(),
+        };
+        let Some(map) = self.shelf.choose(&ports) else {
+            return self.is_connected();
+        };
+        if *map != self.map {
+            let map = map.clone();
+            self.take(map, decks);
+        }
+        true
+    }
+
+    fn take(&mut self, map: Map, decks: &mut Output) {
+        // A range chosen on the screen stays when only other rows changed.
+        if let Some(range) = map.tempo_range().filter(|_| map.tempo_range() != self.map.tempo_range()) {
+            self.stage.panel().set_tempo_range(range);
+        }
+        if map.port != self.map.port {
+            decks.follow(&map.port);
+            self.with_sound = self.sound == Sound::Controller || decks.is_on(&map.port);
+            self.card = None;
+            self.returning = false;
+        }
+        if let Some(controller) = &self.search.found {
+            println!("{} has another mapping now.", controller.port());
+            controller.swap(map.clone());
+        }
+        self.map = map;
+    }
+
     /// Called many times a second. Most calls only compare the time.
     pub(crate) fn look(&mut self, decks: &mut Output) {
         let now = Instant::now();
+        let fits = self.search.due(now) && self.choose(decks);
+        let port = self
+            .search
+            .found
+            .as_ref()
+            .map_or_else(|| self.map.port.clone(), |controller| controller.port().to_string());
         let Self {
             map,
             producer,
@@ -162,7 +228,7 @@ impl Plug {
         } = self;
         let change = self.search.look(
             now,
-            || crate::midi::input_present(&map.port),
+            || fits && crate::midi::input_present(&port),
             Controller::is_lost,
             || attach(map.clone(), &map.port, Arc::clone(producer), stage.panel()),
         );

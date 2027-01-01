@@ -10,6 +10,7 @@ A block keeps its number, because other files refer to it. This list says what c
 
 Open, in this order:
 
+- [ ] 28: Mapping screen
 - [ ] 16: Loading and analysis that keep up with a real library
 - [ ] 17: The rest of the controller
 - [ ] 18: Config file
@@ -454,8 +455,27 @@ Background music before a party. How it behaves is in [direction.md](direction.m
 - [ ] Try it on the FLX4: a closed fader, the crossfader to one side, a load on the free deck, and taking over
 - [ ] Pieter leaves it on for an evening, with a playlist that repeats
 
+## 28. Mapping screen
+
+Anybody can map their own controller and share the file. One file is one device. How the files are chosen is in [direction.md](direction.md#controllers).
+
+- [x] Mapping files in `Controllers`, beside the settings. The one that fits the connected MIDI port is used, and the user's own goes before the one that came with the app
+- [x] A file that is added or saved works at once, also while a deck plays. What a hand holds is let go first, and a file with a mistake keeps its last good version
+- [x] An own file tried on the FLX4: a saved change works at once, and removing the file brings back the one that came with the app
+- [ ] Try that on the FLX4: save a change while a deck plays and a platter or a roll pad is held
+- [ ] What other controllers need: buttons that send a CC, a shift that leaves the numbers as they are, pitch bend, a 14-bit fader that sends its low byte first, and a light with a colour value
+- [ ] The app writes mapping files, and works out a row from what a control sends
+- [ ] A working example of the screen in `design`
+- [ ] The screen: learn one control or all of them, copy deck 1 to deck 2, count the steps of the wheel, and test a light
+- [ ] The screen says that a connected controller has no mapping, and what is wrong with a file
+- [ ] Import and export. A file with rows this version does not know is used without them, and a setup message is mentioned before it is sent
+- [ ] A short guide for somebody who sends us a mapping
+- [ ] Pieter maps the FLX4 from nothing on the screen, and the result is compared with our own file
+
 ## Later
 
+- HID controllers, and two controllers at once
+- A controller whose sound card has another name than its MIDI port
 - The library list shows key and tempo as chips, compared with the leading deck
 - Import from Traktor and Serato
 - Record the mix to a file

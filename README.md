@@ -62,7 +62,7 @@ It is free and open source, and still in development. You can mix with it today 
 
 - It is new to live sets. The protection against gaps in the sound and lost cues is built, but no whole set has been played with it yet.
 - Your library and settings are in `DJ Library` in your music folder. A copy of the library is made there every day, and the last five are kept. They are on the same disk, so back up that folder yourself too.
-- The DDJ-FLX4 is the only controller with a mapping. The sampler, keyboard, key shift, and pad FX modes on its pads do nothing yet.
+- The DDJ-FLX4 is the only controller with a mapping. To use another one, put a mapping file in `DJ Library/Controllers`; a screen to make one is being built. The sampler, keyboard, key shift, and pad FX modes on its pads do nothing yet.
 - It is developed and used on Windows. macOS and Linux are untested.
 - Automatic beat detection expects a steady tempo. A live drummer or a tempo change can throw it off.
 - You can't import from Traktor or Serato.

@@ -31,6 +31,7 @@ mod output;
 mod pane;
 mod panel;
 mod played;
+mod mappings;
 mod plug;
 mod priority;
 mod screen;
@@ -66,11 +67,13 @@ pub use screen::{serve as serve_screen, ScreenOptions};
 /// The mapping used when none is named, relative to the working directory.
 pub(crate) const DEFAULT_MAP: &str = "mappings/ddj-flx4.toml";
 
+pub(crate) const BUILT_IN_MAP: &str = include_str!("../../../mappings/ddj-flx4.toml");
+
 /// The text of [`DEFAULT_MAP`]. The file wins, so an edit works without a
 /// build. The app outside this repository has the one it was built with.
 pub(crate) fn default_map() -> String {
     std::fs::read_to_string(DEFAULT_MAP)
-        .unwrap_or_else(|_| include_str!("../../../mappings/ddj-flx4.toml").into())
+        .unwrap_or_else(|_| BUILT_IN_MAP.into())
 }
 
 pub const USAGE: &str = "\
@@ -99,7 +102,8 @@ is dj-library.sqlite in the folder \"DJ Library\" of your music folder when
 screen serves that catalogue at http://127.0.0.1:47321, opens the decks, and
 lets the window load a track onto one. The same queue runs in the background,
 off the audio callback, and a deck still starts from the first decoded chunk.
-The playhead follows the deck. MIDI uses mappings/ddj-flx4.toml. That
+The playhead follows the deck. MIDI uses the file in Controllers, beside the
+settings, that fits the connected port, or the one for the DDJ-FLX4. That
 controller can be plugged in before or after the start, and the sound goes to
 its sound card. --device names another one. Without the controller it is the
 default output. --app is for the desktop app, which stops the host it started.";

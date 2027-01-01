@@ -65,12 +65,17 @@ pub fn listen(options: &crate::ListenOptions) -> Result<(), HostError> {
     Ok(())
 }
 
-/// Whether an input whose name contains `query` is plugged in now.
-pub(crate) fn input_present(query: &str) -> bool {
+/// The names of the inputs that are plugged in now.
+pub(crate) fn inputs() -> Vec<String> {
     MidiInput::new("dj-host")
         .ok()
         .and_then(|midi| input_names(&midi).ok())
-        .is_some_and(|names| names.iter().any(|name| contains_ignore_case(name, query)))
+        .unwrap_or_default()
+}
+
+/// Whether an input whose name contains `query` is plugged in now.
+pub(crate) fn input_present(query: &str) -> bool {
+    inputs().iter().any(|name| contains_ignore_case(name, query))
 }
 
 /// Open the first output whose name contains `query`.
@@ -99,11 +104,11 @@ pub(crate) fn connect_output_first(
     Ok((name, connection))
 }
 
-/// Open the first input whose name contains `query`.
+/// Open the first input whose name contains `query`, and say which it was.
 pub(crate) fn connect_first<F>(
     query: &str,
     callback: F,
-) -> Result<MidiInputConnection<()>, HostError>
+) -> Result<(String, MidiInputConnection<()>), HostError>
 where
     F: FnMut(u64, &[u8], &mut ()) + Send + 'static,
 {
@@ -120,7 +125,7 @@ where
     };
     let (name, connection) = connect_at(index, callback)?;
     println!("{name}");
-    Ok(connection)
+    Ok((name, connection))
 }
 
 fn connect_at<F>(index: usize, callback: F) -> Result<(String, MidiInputConnection<()>), HostError>

@@ -37,7 +37,8 @@ use crate::snapshot::DeckCues;
 use crate::library::database_path;
 use crate::output::Directed;
 use crate::played::{crossfader_gain, DeckSample, PlayWatch};
-use crate::plug::Plug;
+use crate::mappings::Shelf;
+use crate::plug::{Plug, Sound};
 use crate::ws::{accept_key, Client};
 use crate::HostError;
 
@@ -136,17 +137,25 @@ pub fn serve(options: &ScreenOptions) -> Result<(), HostError> {
         command: Command::SetAutoGainOn(config.mixer.auto_gain),
     });
     let stop = Arc::new(AtomicBool::new(false));
-    let map = controller_map();
+    let shelf = Shelf::open(&options.config);
+    let map = shelf
+        .choose(&crate::midi::inputs())
+        .unwrap_or_else(|| shelf.usual())
+        .clone();
     let mut decks = DeckOutput::open(
         options.device.as_deref(),
-        map.as_ref().map(|map| map.port.as_str()),
+        Some(&map.port),
         Arc::clone(&stage),
         consumer,
     );
     let producer = Arc::new(Mutex::new(producer));
-    let mut plug = map.filter(|_| options.midi).map(|map| {
-        let with_sound = options.device.is_none() || decks.is_on(&map.port);
-        Plug::new(map, Arc::clone(&producer), Arc::clone(&stage), with_sound)
+    let mut plug = options.midi.then(|| {
+        let sound = if options.device.is_none() {
+            Sound::Controller
+        } else {
+            Sound::Named
+        };
+        Plug::new(shelf, map, Arc::clone(&producer), Arc::clone(&stage), sound, &decks)
     });
     if let Some(plug) = plug.as_mut() {
         plug.look(&mut decks);
@@ -689,17 +698,6 @@ fn deck_index(path: &str) -> Option<usize> {
         "0" => Some(0),
         "1" => Some(1),
         _ => None,
-    }
-}
-
-/// The mapping file, or nothing after saying what is wrong with it.
-fn controller_map() -> Option<dj_controllers::Map> {
-    match dj_controllers::Map::parse(&crate::default_map()) {
-        Ok(map) => Some(map),
-        Err(err) => {
-            eprintln!("{}: {err}", crate::DEFAULT_MAP);
-            None
-        }
     }
 }
 
