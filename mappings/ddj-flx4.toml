@@ -8,9 +8,9 @@
 # A row looks like this. Channel and deck are numbered from 1.
 #
 # [[input]]
-# message = "note"     # or "cc"
+# message = "note"     # "note", "cc", or "bend" for a fader that sends pitch bend
 # channel = 1
-# number = 11
+# number = 11          # not for a bend
 # deck = 1             # omit for the crossfader, master-cue, cue-mix, browse,
 #                      # browse-press, color-fx, color-fx-list, fx,
 #                      # fx-depth, and fx-beats
@@ -22,7 +22,11 @@
 #                      # browse, browse-press, load, pad-mode, color-fx,
 #                      # color-fx-list, fx,
 #                      # fx-depth, fx-beats, fx-target
-# sign = -1            # fx-beats: places to go, back negative
+# shift = true         # only while the shift of this deck is held, for a controller
+#                      # that sends the same number with and without shift. The row
+#                      # without it then works only while shift is up. Not for the wheel
+# sign = -1            # fx-beats: places to go, back negative. On a wheel: it counts
+#                      # the other way round
 # edge = "press"       # press, release, or change
 # invert = true        # Pioneer tempo: up on the fader is slower
 # range = 0.08         # tempo throw, ±8% around 1.0
@@ -34,7 +38,18 @@
 # beats = 4.0          # loop length, or jump distance with back negative
 # band = "low"         # eq: low, mid, or high
 # fine = 32            # the low byte's CC, for a 14-bit fader or knob
+# fine_first = true    # the low byte is sent before the high one
 # mode = "hot-cue"     # pad-mode: the mode this button selects, any name
+#
+# [[light]]
+# channel = 1
+# number = 11
+# deck = 1
+# show = "play"        # play, cue, sync, headphone-cue, master-cue, fx, color-fx,
+#                      # level, hot-cue, beat-loop, pad-mode
+# message = "cc"       # "note" or "cc". Left out, level is a cc and the rest are notes
+# on = 127             # the value for lit, a colour on some controllers
+# off = 0              # the value for dark while the app runs
 
 name = "DDJ-FLX4"
 match = "FLX4"

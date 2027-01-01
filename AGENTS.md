@@ -64,6 +64,6 @@ Read [docs/style.md](docs/style.md) before adding or changing anything in `ui/`,
 
 ## Controller mappings
 
-`crates/host/src/mappings.rs` chooses the file, and `crates/host/src/plug.rs` swaps it while the host runs. A file in `Controllers`, beside the settings, goes before `mappings/ddj-flx4.toml`, so look there first when an edit of ours seems to do nothing.
+`crates/host/src/mappings.rs` chooses the file, and `crates/host/src/plug.rs` swaps it while the host runs. A file in `Controllers`, beside the settings, goes before `mappings/ddj-flx4.toml`, so look there first when an edit of ours seems to do nothing. `MapFile` is the file as text and can be changed and saved; `Map` is the checked form that runs. `crates/controllers/src/learn.rs` turns a gesture into a row. Shift on the wheel is not a row with `shift`: the wheel follows the shift button by itself.
 
 MIDI message numbers come from the hardware vendor, so they can be looked up in vendor MIDI documentation, public references, or another project's mapping file, including GPL ones. Take the numbers only. Write our own rows and comments, and respect the licence of whatever you read. Then confirm the behaviour with `dj-host listen`, because documentation lists numbers and not the order of messages. Before binding anything that uses shift, read the FLX4 shift section in [docs/research/08-controllers.md](docs/research/08-controllers.md#shift-on-the-ddj-flx4). The FLX4 shifts in hardware: a shifted control sends a different number, which needs its own row.

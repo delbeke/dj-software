@@ -105,7 +105,7 @@ fn read(path: PathBuf, old: Option<Own>) -> Own {
     };
     match std::fs::read_to_string(&path) {
         Ok(text) => {
-            let map = match Map::parse(text.trim_start_matches('\u{feff}')) {
+            let map = match Map::parse(&text) {
                 Ok(map) => {
                     println!("mapping: {}", path.display());
                     Some(map)

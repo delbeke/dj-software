@@ -7,10 +7,11 @@
 use std::str::FromStr;
 
 use dj_protocol::{Command, CueSlot, EqBand, FxTarget};
-use serde::Deserialize;
 
+use crate::file::{LightRow, MapFile, Row};
 use crate::knob::{eq_gain, eq_position, filter_position, trim_gain, trim_position};
-use crate::lights::{Light, Show};
+use crate::learn::Kind;
+use crate::lights::{Light, Show, ON};
 use crate::midi::{centered_ticks, relative_ticks, MidiMessage};
 use crate::state::{same_beats, State};
 use crate::takeover::Takeover;
@@ -76,6 +77,10 @@ struct Bind {
     number: u8,
     deck: u8,
     action: Action,
+    /// Only while shift is held on this deck.
+    shift: bool,
+    /// Another row, or this one, has the same control with shift.
+    layered: bool,
     edge: Edge,
     invert: bool,
     /// Half-width of the tempo fader. `0.08` is ±8% around 1.0.
@@ -99,6 +104,8 @@ struct Bind {
     ticks: TickMode,
     /// Low byte of a 14-bit fader. The high byte is `number`.
     fine: Option<u8>,
+    /// The low byte comes first, so the high byte completes a move.
+    fine_first: bool,
     /// Hot-cue index, 0..7.
     slot: u8,
     /// Loop length or jump distance, in beats. A jump back is negative.
@@ -106,6 +113,13 @@ struct Bind {
     band: EqBand,
     /// Pad mode number, for a pad-mode button.
     mode: u8,
+}
+
+impl Bind {
+    /// Whether both rows are about the same control.
+    fn shares(&self, other: &Self) -> bool {
+        (self.message, self.channel, self.number) == (other.message, other.channel, other.number)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -120,6 +134,7 @@ enum TickMode {
 enum MessageKind {
     Note,
     Control,
+    Bend,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -188,93 +203,21 @@ enum Action {
     PadMode,
 }
 
-#[derive(Debug, Deserialize)]
-struct FileMap {
-    name: String,
-    #[serde(rename = "match")]
-    port: String,
-    /// The pad mode the controller is in when it powers up.
-    #[serde(default)]
-    pad_mode: Option<String>,
-    #[serde(default)]
-    hello: Vec<u8>,
-    #[serde(default)]
-    input: Vec<FileBind>,
-    #[serde(default)]
-    light: Vec<FileLight>,
-}
-
-#[derive(Debug, Deserialize)]
-struct FileLight {
-    channel: u8,
-    number: u8,
-    #[serde(default)]
-    deck: Option<u8>,
-    show: String,
-    #[serde(default)]
-    slot: Option<u8>,
-    #[serde(default)]
-    beats: Option<f64>,
-    #[serde(default)]
-    mode: Option<String>,
-}
-
-#[derive(Debug, Deserialize)]
-struct FileBind {
-    message: String,
-    channel: u8,
-    number: u8,
-    #[serde(default)]
-    deck: Option<u8>,
-    action: String,
-    #[serde(default)]
-    edge: Option<String>,
-    #[serde(default)]
-    invert: bool,
-    #[serde(default)]
-    range: Option<f64>,
-    #[serde(default)]
-    scale: Option<f64>,
-    /// Jog ticks in one full turn of the wheel. Omitted means 720.
-    #[serde(default)]
-    steps: Option<f64>,
-    /// Multiplier for `scale` while shift is held. Omitted means `1`.
-    #[serde(default)]
-    fast: Option<f64>,
-    /// The shifted copy of a platter touch or turn, for controllers that
-    /// shift in hardware.
-    #[serde(default)]
-    search: bool,
-    #[serde(default)]
-    sign: Option<i32>,
-    /// `offset` or `center`. Jog wheels that step away from 64 use `center`.
-    #[serde(default)]
-    ticks: Option<String>,
-    /// Controller number of the low byte, when the fader sends two messages.
-    #[serde(default)]
-    fine: Option<u8>,
-    /// Hot-cue pad, numbered from 1.
-    #[serde(default)]
-    slot: Option<u8>,
-    /// Loop length or jump distance, in beats.
-    #[serde(default)]
-    beats: Option<f64>,
-    /// `low`, `mid`, or `high`, for an EQ knob.
-    #[serde(default)]
-    band: Option<String>,
-    /// The pad mode a pad-mode button selects. Any name; a light row uses
-    /// the same name.
-    #[serde(default)]
-    mode: Option<String>,
-}
-
 impl Map {
     pub fn parse(text: &str) -> Result<Self, String> {
-        let file: FileMap = toml::from_str(text).map_err(|err| err.to_string())?;
+        Self::from_file(MapFile::parse(text)?)
+    }
+
+    /// Check a file and make it ready to run.
+    pub fn from_file(file: MapFile) -> Result<Self, String> {
         let mut modes = Vec::new();
         let mut binds = Vec::with_capacity(file.input.len());
         for bind in file.input {
             binds.push(bind.into_bind(&mut modes)?);
+        }
+        // A control with a row for shift has to choose between its rows.
+        for index in 0..binds.len() {
+            binds[index].layered = binds.iter().any(|other| other.shift && binds[index].shares(other));
         }
         let mut lights = Vec::with_capacity(file.light.len());
         for light in file.light {
@@ -369,17 +312,42 @@ fn mode_number(modes: &mut Vec<String>, name: &str) -> Result<u8, String> {
     Ok((modes.len() - 1) as u8)
 }
 
-impl FileBind {
+impl Row {
     fn into_bind(self, modes: &mut Vec<String>) -> Result<Bind, String> {
         let message = match self.message.as_str() {
             "note" => MessageKind::Note,
             "cc" => MessageKind::Control,
+            "bend" => MessageKind::Bend,
             other => return Err(format!("unknown message \"{other}\"")),
         };
         if !(1..=16).contains(&self.channel) {
             return Err(format!("MIDI channel {} is not 1..=16", self.channel));
         }
         let action = Action::parse(&self.action)?;
+        let number = match (message, self.number) {
+            (MessageKind::Bend, None) => 0,
+            (MessageKind::Bend, Some(_)) => return Err("bend has no number".into()),
+            (_, Some(number)) if number <= 127 => number,
+            (_, _) => return Err(format!("{} needs a number from 0 to 127", self.action)),
+        };
+        match (action.kind(), message) {
+            (Kind::Fader, MessageKind::Note) => {
+                return Err(format!("{} is a fader or a knob, so it needs cc or bend", self.action))
+            }
+            (Kind::Button | Kind::Switch | Kind::Wheel, MessageKind::Bend) => {
+                return Err(format!("{} cannot be a bend", self.action))
+            }
+            _ => {}
+        }
+        if self.shift && matches!(action, Action::Shift | Action::JogTouch | Action::JogTicks) {
+            return Err(format!("{} follows shift by itself, without a row for it", self.action));
+        }
+        if self.fine_first && self.fine.is_none() {
+            return Err("fine_first needs fine".into());
+        }
+        if self.fine.is_some() && message != MessageKind::Control {
+            return Err("fine only applies to cc".into());
+        }
         let needs_deck = !matches!(
             action,
             Action::Crossfader
@@ -473,9 +441,11 @@ impl FileBind {
         Ok(Bind {
             message,
             channel: self.channel - 1,
-            number: self.number,
+            number,
             deck,
             action,
+            shift: self.shift,
+            layered: false,
             edge,
             invert: self.invert,
             range: self.range.unwrap_or(0.08),
@@ -486,6 +456,7 @@ impl FileBind {
             sign: self.sign.unwrap_or(1),
             ticks,
             fine: self.fine,
+            fine_first: self.fine_first,
             slot,
             beats,
             band,
@@ -494,7 +465,7 @@ impl FileBind {
     }
 }
 
-impl FileLight {
+impl LightRow {
     fn into_light(self, modes: &mut Vec<String>) -> Result<Light, String> {
         if !(1..=16).contains(&self.channel) {
             return Err(format!("MIDI channel {} is not 1..=16", self.channel));
@@ -527,16 +498,50 @@ impl FileLight {
             },
             other => return Err(format!("unknown light \"{other}\"")),
         };
+        let control = match self.message.as_deref() {
+            None => show == Show::Level,
+            Some("note") => false,
+            Some("cc") => true,
+            Some(other) => return Err(format!("a light cannot be a \"{other}\"")),
+        };
+        let (on, off) = (self.on.unwrap_or(ON), self.off.unwrap_or(0));
+        if self.number > 127 || on > 127 || off > 127 {
+            return Err("the number and the values of a light go from 0 to 127".into());
+        }
         Ok(Light {
             channel: self.channel - 1,
             number: self.number,
             deck,
             show,
+            control,
+            on,
+            off,
         })
     }
 }
 
+/// What kind of control an action needs, by its name in a file.
+pub(crate) fn kind_of(action: &str) -> Result<Kind, String> {
+    Action::parse(action).map(Action::kind)
+}
+
 impl Action {
+    fn kind(self) -> Kind {
+        match self {
+            Self::Tempo
+            | Self::Crossfader
+            | Self::Level
+            | Self::Eq
+            | Self::Trim
+            | Self::Filter
+            | Self::CueMix
+            | Self::FxDepth => Kind::Fader,
+            Self::JogTicks | Self::Browse => Kind::Wheel,
+            Self::FxTarget => Kind::Switch,
+            _ => Kind::Button,
+        }
+    }
+
     fn parse(text: &str) -> Result<Self, String> {
         Ok(match text {
             "play" => Self::Play,
@@ -605,6 +610,9 @@ pub struct Session {
     /// Last high and low bytes of each 14-bit fader.
     high: Vec<u8>,
     low: Vec<u8>,
+    /// Buttons whose press was taken, for a control change that repeats itself
+    /// and for a row that has to get the release of its own press.
+    down: Vec<bool>,
 }
 
 impl Session {
@@ -623,6 +631,7 @@ impl Session {
             fx_decks: 0,
             high: vec![64; count],
             low: vec![0; count],
+            down: vec![false; count],
         }
     }
 
@@ -656,8 +665,7 @@ impl Session {
         self.fx_decks = old.fx_decks;
         for (index, bind) in self.map.binds.iter().enumerate() {
             let same_control = |was: &Bind| {
-                (was.message, was.channel, was.number, was.fine)
-                    == (bind.message, bind.channel, bind.number, bind.fine)
+                was.shares(bind) && (was.fine, was.fine_first) == (bind.fine, bind.fine_first)
             };
             let Some(from) = old.map.binds.iter().position(same_control) else {
                 continue;
@@ -666,8 +674,8 @@ impl Session {
             self.low[index] = old.low[from];
             let same_use = |was: &Bind| {
                 same_control(was)
-                    && (was.action, was.deck, was.band, was.invert)
-                        == (bind.action, bind.deck, bind.band, bind.invert)
+                    && (was.action, was.deck, was.band, was.invert, was.shift)
+                        == (bind.action, bind.deck, bind.band, bind.invert, bind.shift)
             };
             if let Some(from) = old.map.binds.iter().position(same_use) {
                 self.takeover[index] = old.takeover[from];
@@ -708,6 +716,9 @@ impl Session {
                 continue;
             }
             let bind = self.map.binds[index].clone();
+            if !self.admits(index, &bind, message) {
+                continue;
+            }
             if let Some(output) = self.fire(index, &bind, message, now) {
                 outputs.push(output);
             }
@@ -726,7 +737,51 @@ impl Session {
             (bind.message, message),
             (MessageKind::Note, MidiMessage::Note { .. })
                 | (MessageKind::Control, MidiMessage::Control { .. })
+                | (MessageKind::Bend, MidiMessage::Bend { .. })
         )
+    }
+
+    /// Whether this row gets the message: the right one of a control with two
+    /// rows, and a press or a release that is not a repeat.
+    fn admits(&mut self, index: usize, bind: &Bind, message: MidiMessage) -> bool {
+        let active = !bind.layered || self.in_layer(bind);
+        let control = bind.message == MessageKind::Control;
+        match bind.action.kind() {
+            Kind::Wheel => active,
+            Kind::Fader => {
+                if !active {
+                    // The knob moves for the other row. This one has to be
+                    // caught again, and knows the bytes that went by.
+                    self.fader_position(index, bind, message);
+                    self.takeover[index] = Takeover::default();
+                }
+                active
+            }
+            Kind::Button | Kind::Switch if !bind.layered && !control => true,
+            Kind::Button | Kind::Switch if pressed(bind, message) => {
+                if !active || (control && self.down[index]) {
+                    return false;
+                }
+                self.down[index] = true;
+                true
+            }
+            // Shift can change while a button is held, so the release goes to
+            // the row that had the press.
+            Kind::Button | Kind::Switch => std::mem::take(&mut self.down[index]),
+        }
+    }
+
+    /// The row with shift works while shift is held, and the plain one while no
+    /// row with shift does.
+    fn in_layer(&self, bind: &Bind) -> bool {
+        if bind.shift {
+            return self.shifted(bind.deck);
+        }
+        !self
+            .map
+            .binds
+            .iter()
+            .any(|other| other.shift && bind.shares(other) && self.shifted(other.deck))
     }
 
     fn fire(
@@ -736,10 +791,7 @@ impl Session {
         message: MidiMessage,
         now: &impl State,
     ) -> Option<Output> {
-        let pressed = match message {
-            MidiMessage::Note { velocity, .. } => velocity > 0,
-            MidiMessage::Control { .. } => true,
-        };
+        let pressed = pressed(bind, message);
         let edge_ok = match bind.edge {
             Edge::Press => pressed,
             Edge::Release => !pressed,
@@ -871,10 +923,13 @@ impl Session {
             }
             Action::JogTicks => {
                 let ticks = match message {
-                    MidiMessage::Control { value, .. } => match bind.ticks {
-                        TickMode::Offset => relative_ticks(value),
-                        TickMode::Center => centered_ticks(value),
-                    },
+                    MidiMessage::Control { value, .. } => {
+                        bind.sign
+                            * match bind.ticks {
+                                TickMode::Offset => relative_ticks(value),
+                                TickMode::Center => centered_ticks(value),
+                            }
+                    }
                     MidiMessage::Note { .. } if pressed => bind.sign,
                     _ => 0,
                 };
@@ -904,10 +959,7 @@ impl Session {
                 return Some(Output::Deck { deck, command });
             }
             Action::Tempo => {
-                let MidiMessage::Control { number, value, .. } = message else {
-                    return None;
-                };
-                let hardware = self.fader_position(index, bind, number, value)?;
+                let hardware = self.fader_position(index, bind, message)?;
                 if let Some(place) = self.tempo_fader.get_mut(deck as usize) {
                     let throw = if bind.invert { 1.0 - hardware } else { hardware };
                     *place = Some(throw * 2.0 - 1.0);
@@ -935,10 +987,7 @@ impl Session {
                 });
             }
             Action::Level => {
-                let MidiMessage::Control { number, value, .. } = message else {
-                    return None;
-                };
-                let mut hardware = self.fader_position(index, bind, number, value)?;
+                let mut hardware = self.fader_position(index, bind, message)?;
                 if bind.invert {
                     hardware = 1.0 - hardware;
                 }
@@ -951,10 +1000,7 @@ impl Session {
                 });
             }
             Action::Crossfader => {
-                let MidiMessage::Control { number, value, .. } = message else {
-                    return None;
-                };
-                let mut hardware = self.fader_position(index, bind, number, value)?;
+                let mut hardware = self.fader_position(index, bind, message)?;
                 if bind.invert {
                     hardware = 1.0 - hardware;
                 }
@@ -964,10 +1010,7 @@ impl Session {
                 return Some(Output::Crossfader(hardware as f32));
             }
             Action::Eq | Action::Trim | Action::Filter | Action::CueMix | Action::FxDepth => {
-                let MidiMessage::Control { number, value, .. } = message else {
-                    return None;
-                };
-                let mut hardware = self.fader_position(index, bind, number, value)?;
+                let mut hardware = self.fader_position(index, bind, message)?;
                 if bind.invert {
                     hardware = 1.0 - hardware;
                 }
@@ -997,17 +1040,26 @@ impl Session {
         Some(Output::Deck { deck, command })
     }
 
-    /// A plain fader is `value / 127`. A 14-bit fader waits for its low byte,
-    /// then uses both. The high byte alone changes nothing.
-    fn fader_position(&mut self, index: usize, bind: &Bind, number: u8, value: u8) -> Option<f64> {
+    /// A plain fader is `value / 127`. A 14-bit fader waits for the byte that
+    /// comes second, then uses both. The first one alone changes nothing.
+    fn fader_position(&mut self, index: usize, bind: &Bind, message: MidiMessage) -> Option<f64> {
+        let (number, value) = match message {
+            MidiMessage::Control { number, value, .. } => (number, value),
+            MidiMessage::Bend { value, .. } => return Some(f64::from(value) / 16383.0),
+            MidiMessage::Note { .. } => return None,
+        };
         if bind.fine.is_none() {
             return Some(f64::from(value) / 127.0);
         }
-        if number == bind.number {
+        let high = number == bind.number;
+        if high {
             self.high[index] = value;
+        } else {
+            self.low[index] = value;
+        }
+        if high != bind.fine_first {
             return None;
         }
-        self.low[index] = value;
         let wide = (u16::from(self.high[index]) << 7) | u16::from(self.low[index]);
         Some(f64::from(wide) / 16383.0)
     }
@@ -1040,6 +1092,18 @@ impl Session {
         if deck as usize >= flags.len() {
             flags.resize(deck as usize + 1, false);
         }
+    }
+}
+
+/// Whether a button goes down. A control change does at any value but 0, and
+/// one that carries a position is always a press.
+fn pressed(bind: &Bind, message: MidiMessage) -> bool {
+    match message {
+        MidiMessage::Note { velocity, .. } => velocity > 0,
+        MidiMessage::Control { value, .. } => {
+            value > 0 || !matches!(bind.action.kind(), Kind::Button | Kind::Switch)
+        }
+        MidiMessage::Bend { .. } => true,
     }
 }
 
@@ -1179,6 +1243,121 @@ scale = 0.02
 
     fn session() -> Session {
         Session::new(Map::parse(MAP).unwrap())
+    }
+
+    fn rows(text: &str) -> Session {
+        Session::new(Map::parse(&format!("name = \"T\"\nmatch = \"T\"\n{text}")).unwrap())
+    }
+
+    fn wrong(row: &str) -> String {
+        Map::parse(&format!("name = \"T\"\nmatch = \"T\"\n[[input]]\nchannel = 1\n{row}")).unwrap_err()
+    }
+
+    fn on_first(command: Command) -> Vec<Output> {
+        vec![Output::Deck { deck: 0, command }]
+    }
+
+    fn gain(outputs: &[Output]) -> f64 {
+        let [Output::Deck { command: Command::SetGain(gain), .. }] = outputs else {
+            panic!("{outputs:?}");
+        };
+        f64::from(*gain)
+    }
+
+    #[test]
+    fn a_button_that_sends_a_cc_fires_once_per_press() {
+        let mut session = rows(r#"
+input = [
+  { message = "cc", channel = 1, number = 5, deck = 1, action = "sync" },
+  { message = "cc", channel = 1, number = 6, deck = 1, action = "cue" },
+]"#);
+        assert_eq!(session.handle(cc(0, 5, 127), &rest()), on_first(Command::Sync));
+        assert_eq!(session.handle(cc(0, 5, 90), &rest()), [], "the pressure of one press");
+        assert_eq!(session.handle(cc(0, 5, 0), &rest()), []);
+        assert_eq!(session.handle(cc(0, 5, 127), &rest()), on_first(Command::Sync));
+        assert_eq!(session.handle(cc(0, 6, 127), &rest()), on_first(Command::CuePress));
+        assert_eq!(session.handle(cc(0, 6, 0), &rest()), on_first(Command::CueRelease));
+    }
+
+    const LAYERS: &str = r#"
+input = [
+  { message = "note", channel = 1, number = 1, deck = 1, action = "shift" },
+  { message = "note", channel = 1, number = 5, deck = 1, action = "cue" },
+  { message = "note", channel = 1, number = 5, deck = 1, action = "sync", shift = true },
+  { message = "cc", channel = 1, number = 7, deck = 1, action = "level" },
+  { message = "cc", channel = 1, number = 7, action = "cue-mix", shift = true },
+]"#;
+
+    #[test]
+    fn a_shift_that_leaves_the_numbers_chooses_the_row() {
+        let mut session = rows(LAYERS);
+        assert_eq!(session.handle(note(0, 5, 127), &rest()), on_first(Command::CuePress));
+        assert_eq!(session.handle(note(0, 5, 0), &rest()), on_first(Command::CueRelease));
+        session.handle(note(0, 1, 127), &rest());
+        assert_eq!(session.handle(note(0, 5, 127), &rest()), on_first(Command::Sync));
+        assert_eq!(session.handle(note(0, 5, 0), &rest()), []);
+        session.handle(note(0, 1, 0), &rest());
+        assert_eq!(session.handle(note(0, 5, 127), &rest()), on_first(Command::CuePress));
+    }
+
+    #[test]
+    fn a_held_button_is_released_by_its_own_row_when_shift_changes() {
+        let mut session = rows(LAYERS);
+        session.handle(note(0, 5, 127), &rest());
+        session.handle(note(0, 1, 127), &rest());
+        assert_eq!(session.handle(note(0, 5, 0), &rest()), on_first(Command::CueRelease));
+        session.handle(note(0, 5, 127), &rest());
+        session.handle(note(0, 1, 0), &rest());
+        assert_eq!(session.handle(note(0, 5, 0), &rest()), [], "sync had the press");
+    }
+
+    #[test]
+    fn a_knob_that_moved_with_shift_has_to_be_caught_again() {
+        let state = now(|_| false, |_| 1.0, |_| 0.2, |_| false, 0.5);
+        let mut session = rows(LAYERS);
+        assert_eq!(session.handle(cc(0, 7, 25), &state).len(), 1);
+        session.handle(note(0, 1, 127), &state);
+        // The cue mix is at 0, so it waits as well.
+        assert_eq!(session.handle(cc(0, 7, 100), &state), []);
+        session.handle(note(0, 1, 0), &state);
+        assert_eq!(session.handle(cc(0, 7, 101), &state), [], "the fader is at 0.2");
+        assert_eq!(session.handle(cc(0, 7, 24), &state).len(), 1);
+    }
+
+    #[test]
+    fn a_fader_can_be_a_pitch_bend() {
+        let mut session = rows(r#"
+input = [{ message = "bend", channel = 1, deck = 1, action = "level" }]"#);
+        session.believe(true);
+        let bend = |channel, value| MidiMessage::Bend { channel, value };
+        assert!((gain(&session.handle(bend(0, 8192), &rest())) - 0.5).abs() < 1e-3);
+        assert!((gain(&session.handle(bend(0, 16383), &rest())) - 1.0).abs() < 1e-6);
+        assert_eq!(session.handle(bend(1, 0), &rest()), []);
+    }
+
+    #[test]
+    fn a_low_byte_that_comes_first_waits_for_its_high_byte() {
+        let mut session = rows(r#"
+input = [{ message = "cc", channel = 1, number = 3, fine = 35, fine_first = true, deck = 1, action = "level" }]"#);
+        session.believe(true);
+        assert_eq!(session.handle(cc(0, 35, 127), &rest()), []);
+        assert!((gain(&session.handle(cc(0, 3, 20), &rest())) - f64::from(20 * 128 + 127) / 16383.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_wheel_can_run_the_other_way() {
+        let mut session = rows(r#"
+input = [{ message = "cc", channel = 1, number = 3, deck = 1, action = "jog-ticks", ticks = "center", sign = -1 }]"#);
+        let turned = session.handle(cc(0, 3, 65), &rest());
+        assert!(matches!(turned[..], [Output::Deck { command: Command::Jog(rate), .. }] if rate < 0.0), "{turned:?}");
+    }
+
+    #[test]
+    fn a_row_that_cannot_work_says_why() {
+        assert!(wrong("message = \"bend\"\ndeck = 1\naction = \"play\"").contains("cannot be a bend"));
+        assert!(wrong("message = \"note\"\nnumber = 1\ndeck = 1\naction = \"level\"").contains("fader"));
+        assert!(wrong("message = \"cc\"\ndeck = 1\naction = \"level\"").contains("needs a number"));
+        assert!(wrong("message = \"note\"\nnumber = 1\ndeck = 1\naction = \"shift\"\nshift = true").contains("by itself"));
     }
 
     fn rest() -> impl State {
