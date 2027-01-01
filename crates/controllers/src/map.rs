@@ -53,7 +53,7 @@ pub enum Output {
     PadMode { deck: u8, mode: u8 },
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Map {
     pub name: String,
     /// Case-insensitive substring of the MIDI port name.
@@ -69,7 +69,7 @@ pub struct Map {
     hello: Vec<u8>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 struct Bind {
     message: MessageKind,
     channel: u8,
@@ -317,6 +317,11 @@ impl Map {
             .iter()
             .position(|known| known == name)
             .map(|at| at as u8)
+    }
+
+    /// The name of pad mode `number`, which is another number in another map.
+    pub fn pad_mode_name(&self, number: u8) -> Option<&str> {
+        self.modes.get(usize::from(number)).map(String::as_str)
     }
 
     /// Half the travel of the tempo faders, from the first one in the file.
@@ -623,6 +628,53 @@ impl Session {
 
     pub fn map(&self) -> &Map {
         &self.map
+    }
+
+    /// Go on with another map for the same controller. What comes out lets go of
+    /// everything a hand may still hold, because the new map may not know the
+    /// release. A control that both maps read the same way stays caught, and a
+    /// 14-bit fader keeps its high byte: the controller may send only the low
+    /// one next.
+    pub fn swap(&mut self, map: Map) -> Vec<Output> {
+        let mut releases = Vec::new();
+        for bind in &self.map.binds {
+            let deck = bind.deck;
+            let command = match bind.action {
+                Action::JogTouch if self.touched(deck) => Command::ScratchRelease,
+                // The deck ignores these two when nothing is held.
+                Action::Cue => Command::CueRelease,
+                Action::LoopRoll => Command::LoopRollRelease,
+                _ => continue,
+            };
+            let release = Output::Deck { deck, command };
+            if !releases.contains(&release) {
+                releases.push(release);
+            }
+        }
+        let old = std::mem::replace(self, Self::new(map));
+        self.tempo_fader = old.tempo_fader;
+        self.fx_decks = old.fx_decks;
+        for (index, bind) in self.map.binds.iter().enumerate() {
+            let same_control = |was: &Bind| {
+                (was.message, was.channel, was.number, was.fine)
+                    == (bind.message, bind.channel, bind.number, bind.fine)
+            };
+            let Some(from) = old.map.binds.iter().position(same_control) else {
+                continue;
+            };
+            self.high[index] = old.high[from];
+            self.low[index] = old.low[from];
+            let same_use = |was: &Bind| {
+                same_control(was)
+                    && (was.action, was.deck, was.band, was.invert)
+                        == (bind.action, bind.deck, bind.band, bind.invert)
+            };
+            if let Some(from) = old.map.binds.iter().position(same_use) {
+                self.takeover[index] = old.takeover[from];
+                self.tempo_seen[index] = old.tempo_seen[from];
+            }
+        }
+        releases
     }
 
     /// While this is on, the engine takes every fader and knob where it is,
@@ -1127,6 +1179,80 @@ scale = 0.02
 
     fn session() -> Session {
         Session::new(Map::parse(MAP).unwrap())
+    }
+
+    fn rest() -> impl State {
+        now(|_| true, |_| 1.0, |_| 1.0, |_| false, 0.5)
+    }
+
+    #[test]
+    fn a_swap_lets_go_of_a_held_platter_once() {
+        let touch = |velocity| MidiMessage::Note { channel: 0, note: 20, velocity };
+        let mut session = session();
+        let held = Output::Deck { deck: 1, command: Command::ScratchRelease };
+        assert!(!session.swap(Map::parse(MAP).unwrap()).contains(&held));
+        session.handle(touch(127), &rest());
+        assert!(session.swap(Map::parse(MAP).unwrap()).contains(&held));
+        assert_eq!(session.handle(touch(0), &rest()), [], "it was let go already");
+    }
+
+    #[test]
+    fn a_swap_ends_a_cue_hold_and_a_roll_once_per_deck() {
+        let flx4 = || Map::parse(include_str!("../../../mappings/ddj-flx4.toml")).unwrap();
+        let releases = Session::new(flx4()).swap(flx4());
+        for deck in 0..2 {
+            for command in [Command::CueRelease, Command::LoopRollRelease] {
+                let release = Output::Deck { deck, command };
+                assert_eq!(releases.iter().filter(|out| **out == release).count(), 1);
+            }
+        }
+        assert_eq!(releases.len(), 4);
+    }
+
+    #[test]
+    fn a_swap_uses_the_new_rows() {
+        let mut session = session();
+        session.swap(Map::parse(&MAP.replace("number = 11", "number = 50")).unwrap());
+        let press = |note| MidiMessage::Note { channel: 0, note, velocity: 127 };
+        assert_eq!(session.handle(press(11), &rest()), []);
+        assert_eq!(session.handle(press(50), &rest()).len(), 1);
+    }
+
+    #[test]
+    fn a_swap_keeps_a_fader_caught_and_its_high_byte() {
+        const FADER: &str = r#"
+name = "Fader"
+match = "TEST"
+[[input]]
+message = "cc"
+channel = 1
+number = 19
+fine = 51
+deck = 1
+action = "level"
+"#;
+        let move_to = |number, value| MidiMessage::Control { channel: 0, number, value };
+        let state = now(|_| false, |_| 1.0, |_| 0.8, |_| false, 0.5);
+        let mut session = Session::new(Map::parse(FADER).unwrap());
+        session.believe(true);
+        session.handle(move_to(19, 20), &state);
+        assert_eq!(session.handle(move_to(51, 0), &state).len(), 1);
+        session.believe(false);
+        session.swap(Map::parse(FADER).unwrap());
+        // Far from the engine's 0.8, so only a fader that is caught is taken.
+        let moved = session.handle(move_to(51, 9), &state);
+        let [Output::Deck { command: Command::SetGain(gain), .. }] = moved[..] else {
+            panic!("{moved:?}");
+        };
+        assert!((f64::from(gain) - f64::from(20 * 128 + 9) / 16383.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_pad_mode_is_found_by_name_in_another_map() {
+        let map = Map::parse(include_str!("../../../mappings/ddj-flx4.toml")).unwrap();
+        let number = map.pad_mode("hot-cue").unwrap();
+        assert_eq!(map.pad_mode_name(number), Some("hot-cue"));
+        assert_eq!(map.pad_mode_name(u8::MAX), None);
     }
 
     #[test]

@@ -361,7 +361,13 @@ A mapping is data: a hardware message in, a control write out, and the reverse f
 
 We write our own FLX4 map and check it on the device. The message numbers come from the vendor, so they can be looked up in Pioneer's documentation or in another project's mapping. We do not copy Mixxx's or openDJ's mapping files, which are GPL. The control names can look familiar (`play`, `loop_in`, a beat-loop size) because that is a good vocabulary, not because we import their table.
 
-The engine does not mention "FLX4". It mentions controls. Which device is plugged in is config, with the FLX4 as the default match when that USB device is present.
+The engine does not mention "FLX4". It mentions controls. Which device is plugged in decides which mapping file is used:
+
+- A file names part of the MIDI port in `match`. The files are in `Controllers`, beside the settings, and the FLX4's comes with the app.
+- The user's own file goes before the one that came with the app, so a copy can be changed and the original stays. Between two own files for one device, the longer `match` is used, and then the first by name.
+- The folder is read again every second. A file that is added, changed, or removed works at once, also during a set. Held platters, CUE, and rolls are let go first. A fader that was caught stays caught.
+- A file with a mistake is not used. When it was good before, the last good version goes on.
+- One controller works at a time. A second one that is plugged in does not take over.
 
 ## What we are not taking from the references
 

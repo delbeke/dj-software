@@ -116,6 +116,11 @@ impl Panel {
         }
     }
 
+    /// The mode of the pads on `deck` is not known.
+    pub fn forget_pad_mode(&self, deck: u8) {
+        self.set_pad_mode(deck, NO_MODE);
+    }
+
     pub fn set_tempo_range(&self, range: f64) {
         self.tempo_range.store(range.to_bits(), Ordering::Relaxed);
     }

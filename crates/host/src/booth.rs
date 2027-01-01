@@ -537,6 +537,12 @@ impl Output {
         output
     }
 
+    /// Another controller, from now on. Its card is the one that has to be
+    /// woken. The sound stays where it is.
+    pub fn follow(&mut self, controller: &str) {
+        self.sleeper = Some(controller.to_lowercase());
+    }
+
     /// The rig is at home and nothing asks for buffers yet.
     fn idle(stage: Arc<Stage>, commands: Consumer<Directed>) -> Self {
         let home = sync_channel(1);
