@@ -1,7 +1,7 @@
 //! Short MIDI messages. Running status is not accepted: a controller packet
 //! carries its own status byte.
 
-/// One note or control change.
+/// One note, control change, or pitch bend.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MidiMessage {
     /// `velocity` 0 is a release, including a note-on sent with velocity 0.
@@ -15,20 +15,25 @@ pub enum MidiMessage {
         number: u8,
         value: u8,
     },
+    /// 14 bits in one message. Some controllers send a fader this way.
+    Bend { channel: u8, value: u16 },
 }
 
 impl MidiMessage {
     pub fn channel(self) -> u8 {
         match self {
-            MidiMessage::Note { channel, .. } | MidiMessage::Control { channel, .. } => channel,
+            MidiMessage::Note { channel, .. }
+            | MidiMessage::Control { channel, .. }
+            | MidiMessage::Bend { channel, .. } => channel,
         }
     }
 
-    /// Note number or controller number.
+    /// Note number or controller number. Pitch bend has none, and says 0.
     pub fn number(self) -> u8 {
         match self {
             MidiMessage::Note { note, .. } => note,
             MidiMessage::Control { number, .. } => number,
+            MidiMessage::Bend { .. } => 0,
         }
     }
 }
@@ -53,6 +58,10 @@ pub fn parse_midi(bytes: &[u8]) -> Option<MidiMessage> {
             channel,
             number: *bytes.get(1)?,
             value: *bytes.get(2)?,
+        }),
+        0xE0 => Some(MidiMessage::Bend {
+            channel,
+            value: u16::from(*bytes.get(1)? & 0x7F) | (u16::from(*bytes.get(2)? & 0x7F) << 7),
         }),
         _ => None,
     }
@@ -94,6 +103,13 @@ mod tests {
         assert!(matches!(off, MidiMessage::Note { velocity: 0, .. }));
         let off = parse_midi(&[0x81, 4, 0]).unwrap();
         assert_eq!(off.channel(), 1);
+    }
+
+    #[test]
+    fn a_pitch_bend_has_its_low_byte_first() {
+        let bend = |low, high| parse_midi(&[0xE2, low, high]);
+        assert_eq!(bend(127, 127), Some(MidiMessage::Bend { channel: 2, value: 16383 }));
+        assert_eq!(bend(1, 64), Some(MidiMessage::Bend { channel: 2, value: 8193 }));
     }
 
     #[test]

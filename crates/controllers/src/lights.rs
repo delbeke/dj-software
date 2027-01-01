@@ -48,25 +48,30 @@ pub struct Light {
     /// Deck from 0.
     pub(crate) deck: u8,
     pub(crate) show: Show,
+    /// Sent as a control change, not as a note.
+    pub(crate) control: bool,
+    /// The values for lit and for dark.
+    pub(crate) on: u8,
+    pub(crate) off: u8,
 }
 
 /// The level at the bottom of a meter. Full scale is the top.
 const METER_FLOOR_DB: f64 = -30.0;
 
 /// A meter value for a peak, a straight line in decibels.
-fn meter(peak: f64) -> u8 {
+fn meter(peak: f64, full: u8) -> u8 {
     let db = 20.0 * peak.max(1e-9).log10();
-    ((1.0 - db / METER_FLOOR_DB).clamp(0.0, 1.0) * f64::from(ON)).round() as u8
+    ((1.0 - db / METER_FLOOR_DB).clamp(0.0, 1.0) * f64::from(full)).round() as u8
 }
 
-/// Fully lit. The FLX4 lights a pad at any non-zero value.
-const ON: u8 = 127;
+/// Fully lit, when the map does not say. The FLX4 lights a pad at any non-zero
+/// value.
+pub(crate) const ON: u8 = 127;
 
 impl Light {
-    /// The message for this light at `value`: a control change for a meter,
-    /// and a note-on for everything else.
+    /// The message for this light at `value`.
     pub fn message(&self, value: u8) -> [u8; 3] {
-        let kind = if self.show == Show::Level { 0xB0 } else { 0x90 };
+        let kind = if self.control { 0xB0 } else { 0x90 };
         [
             kind | (self.channel & 0x0F),
             self.number & 0x7F,
@@ -79,7 +84,7 @@ impl Light {
         let deck = self.deck;
         let paused_with_track = state.loaded(deck) && !state.playing(deck);
         let lit = match self.show {
-            Show::Level => return meter(state.level(deck)),
+            Show::Level => return meter(state.level(deck), self.on),
             Show::Play if state.playing(deck) => true,
             Show::Play => paused_with_track && blink,
             Show::Cue if state.armed(deck) => !blink,
@@ -101,9 +106,9 @@ impl Light {
             Show::PadMode(mode) => state.pad_mode(deck) == Some(mode),
         };
         if lit {
-            ON
+            self.on
         } else {
-            0
+            self.off
         }
     }
 }
@@ -192,6 +197,29 @@ mod tests {
                 None
             }
         }
+    }
+
+    #[test]
+    fn a_light_sends_the_values_and_the_message_its_row_names() {
+        let map = Map::parse(
+            r#"
+name = "T"
+match = "T"
+light = [
+  { channel = 1, number = 5, deck = 1, show = "play", on = 21, off = 3 },
+  { message = "cc", channel = 2, number = 6, deck = 1, show = "play" },
+  { channel = 1, number = 7, deck = 1, show = "level", on = 10 },
+]"#,
+        )
+        .unwrap();
+        let mut board = Board::new();
+        let mut deck = Deck::default();
+        let dark = board.frame(map.lights(), &deck, true);
+        assert_eq!(dark, [[0x90, 5, 3], [0xB1, 6, 0], [0xB0, 7, 0]]);
+        deck.playing = true;
+        assert_eq!(board.frame(map.lights(), &deck, true), [[0x90, 5, 21], [0xB1, 6, 127]]);
+        assert_eq!(Board::dark(map.lights())[0], [0x90, 5, 0], "off at the end, not dim");
+        assert_eq!(meter(1.0, 10), 10);
     }
 
     fn flx4() -> Map {

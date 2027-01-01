@@ -367,6 +367,7 @@ The engine does not mention "FLX4". It mentions controls. Which device is plugge
 - The user's own file goes before the one that came with the app, so a copy can be changed and the original stays. Between two own files for one device, the longer `match` is used, and then the first by name.
 - The folder is read again every second. A file that is added, changed, or removed works at once, also during a set. Held platters, CUE, and rolls are let go first. A fader that was caught stays caught.
 - A file with a mistake is not used. When it was good before, the last good version goes on.
+- A file that the app writes has no comments of its own. The FLX4's explains every row.
 - One controller works at a time. A second one that is plugged in does not take over.
 
 ## What we are not taking from the references

@@ -463,8 +463,9 @@ Anybody can map their own controller and share the file. One file is one device.
 - [x] A file that is added or saved works at once, also while a deck plays. What a hand holds is let go first, and a file with a mistake keeps its last good version
 - [x] An own file tried on the FLX4: a saved change works at once, and removing the file brings back the one that came with the app
 - [ ] Try that on the FLX4: save a change while a deck plays and a platter or a roll pad is held
-- [ ] What other controllers need: buttons that send a CC, a shift that leaves the numbers as they are, pitch bend, a 14-bit fader that sends its low byte first, and a light with a colour value
-- [ ] The app writes mapping files, and works out a row from what a control sends
+- [x] What other controllers need: buttons that send a CC, a shift that leaves the numbers as they are, pitch bend, a 14-bit fader that sends its low byte first, and a light with a colour value
+- [x] A mapping file can be changed row by row and written back, and a row is worked out from what a control sends
+- [ ] Try the new kinds of messages on a controller that is not the FLX4
 - [ ] A working example of the screen in `design`
 - [ ] The screen: learn one control or all of them, copy deck 1 to deck 2, count the steps of the wheel, and test a light
 - [ ] The screen says that a connected controller has no mapping, and what is wrong with a file

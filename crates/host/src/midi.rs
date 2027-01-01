@@ -177,6 +177,7 @@ fn describe(bytes: &[u8]) -> String {
             number,
             value,
         }) => format!("ch{} cc {number} {value}", channel + 1),
+        Some(MidiMessage::Bend { channel, value }) => format!("ch{} bend {value}", channel + 1),
         None => bytes
             .iter()
             .map(|byte| format!("{byte:02X}"))
